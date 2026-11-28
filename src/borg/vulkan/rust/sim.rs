@@ -714,6 +714,7 @@ pub fn run_pass(
     }
     let changed = if placed { 0 } else { copy_out(&s, &l, 0..h, &t, &b) };
     for r in wb {
+        crate::heap::get().inspect(|h| h.wrote(r.host, r.host_size()));
         let host = unsafe { std::slice::from_raw_parts_mut(r.host, r.host_size()) };
         let win = unsafe { std::slice::from_raw_parts(s.mem(s.heap + r.off), r.size as usize) };
         if r.pf == PIPE_FORMAT_NONE {

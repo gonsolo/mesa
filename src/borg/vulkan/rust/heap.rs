@@ -27,6 +27,8 @@ struct Board {
     sent: Vec<u64>,
     mirror: Vec<u64>,
     stale: Vec<u64>,
+    /// Pages the driver wrote with raw copies since the last upload.
+    wrote: Vec<u64>,
 }
 
 /// The word a page repeats, if it is one word over and over (a clear, fresh memory).
@@ -91,7 +93,7 @@ pub fn get() -> Option<&'static Heap> {
                 return None;
             }
             let pages = vec![0; BYTES / PAGE / 64];
-            Some(Mutex::new(Board { copy: c.cast(), sent: pages.clone(), mirror: pages.clone(), stale: pages }))
+            Some(Mutex::new(Board { copy: c.cast(), sent: pages.clone(), mirror: pages.clone(), stale: pages.clone(), wrote: pages }))
         } else {
             None
         };
@@ -143,9 +145,24 @@ impl Heap {
     pub fn to_board(&self, d: &mut crate::dev::Dev) {
         let Some(b) = &self.board else { return };
         let mut b = b.lock().unwrap_or_else(|e| e.into_inner());
+        // Only pages the host can reach change on the host: mapped memory and what the driver
+        // touches through a Host, both in the mirror. BORGVK_HEAP_CHECK compares the others too.
+        let check = std::env::var_os("BORGVK_HEAP_CHECK").is_some();
+        let differs = |b: &Board, p: usize| unsafe {
+            std::slice::from_raw_parts(self.base.add(p), PAGE) != std::slice::from_raw_parts(b.copy.add(p), PAGE)
+        };
         let changed = |b: &Board, p: usize| {
-            b.sent[p / PAGE / 64] >> (p / PAGE % 64) & 1 == 0
-                || unsafe { std::slice::from_raw_parts(self.base.add(p), PAGE) != std::slice::from_raw_parts(b.copy.add(p), PAGE) }
+            if b.sent[p / PAGE / 64] >> (p / PAGE % 64) & 1 == 0 {
+                return true;
+            }
+            if bit(&b.mirror, p) || bit(&b.wrote, p) {
+                return differs(b, p);
+            }
+            let missed = check && differs(b, p);
+            if missed {
+                eprintln!("borgvk: heap page {:#x} changed outside the mirror", BORG_DEVICE_BASE as usize + p);
+            }
+            missed
         };
         for (off, len) in self.used() {
             let mut p = off;
@@ -164,6 +181,7 @@ impl Heap {
                 (start..p).step_by(PAGE).for_each(|q| b.sent[q / PAGE / 64] |= 1 << (q / PAGE % 64));
             }
         }
+        b.wrote.iter_mut().for_each(|w| *w = 0);
     }
 
     /// After a job on the board: the allocated pages Borg wrote, into the heap and the copy where
@@ -215,6 +233,15 @@ impl Heap {
 
     /// The host reads `size` bytes at `gpu` from now on: what Borg wrote there comes back, now
     /// and after every job.
+    /// The driver wrote `n` bytes at `p` past a Host: upload them with the next pass.
+    pub fn wrote(&self, p: *const u8, n: usize) {
+        let Some(board) = &self.board else { return };
+        let Some(off) = (p as usize).checked_sub(self.base as usize).filter(|&o| o < BYTES) else { return };
+        let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
+        let end = (off + n.max(1)).min(BYTES);
+        (off / PAGE * PAGE..end).step_by(PAGE).for_each(|q| set(&mut b.wrote, q, true));
+    }
+
     pub fn touch(&self, gpu: u32, size: usize) {
         let Some(off) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize) else { return };
         let Some(board) = &self.board else { return };
@@ -238,7 +265,12 @@ impl Heap {
         unsafe { madvise(self.base.add(off).cast(), n, MADV_REMOVE as i32) };
         if let Some(b) = &self.board {
             let mut b = b.lock().unwrap_or_else(|e| e.into_inner());
-            (off..off + n).step_by(PAGE).for_each(|p| (set(&mut b.mirror, p, false), set(&mut b.stale, p, false)).1);
+            // MADV_REMOVE zeroes the pages: the next allocation sends them again.
+            (off..off + n).step_by(PAGE).for_each(|p| {
+                set(&mut b.mirror, p, false);
+                set(&mut b.stale, p, false);
+                set(&mut b.sent, p, false);
+            });
         }
         let mut f = self.free.lock().unwrap_or_else(|e| e.into_inner());
         let i = f.partition_point(|&(o, _)| o < off);

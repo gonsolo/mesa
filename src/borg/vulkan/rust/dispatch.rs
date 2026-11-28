@@ -401,12 +401,15 @@ fn apply(bufs: &[CsBuf], merged: &[Vec<u8>]) {
     for (b, m) in bufs.iter().zip(merged) {
         if b.wb {
             unsafe { std::ptr::copy_nonoverlapping(m[b.skip as usize..].as_ptr(), b.host, (b.size - b.skip) as usize) };
+            crate::heap::get().inspect(|h| h.wrote(b.host, (b.size - b.skip) as usize));
         }
     }
     for (b, m) in bufs.iter().zip(merged).filter(|(b, _)| !b.texels.is_null()) {
         let bs = fmt::blocksize(b.pf) as usize;
         let orig = b.data();
         let (per, lb) = (b.layer.0 as usize, b.layer.1 as usize);
+        let layers = (b.size - b.skip) as usize / 16 / per.max(1) + 1;
+        crate::heap::get().inspect(|h| h.wrote(b.texels, layers * lb.max(per * bs)));
         for t in b.skip as usize / 16..b.size as usize / 16 {
             if m[t * 16..t * 16 + 16] != orig[t * 16..t * 16 + 16] {
                 let k = t - b.skip as usize / 16;
