@@ -71,7 +71,7 @@ fn decoded(addr: u32, data: Vec<u8>, size: u32) -> CsBuf {
 
 fn mapped(mem: Option<&DeviceMemory>) -> Option<*mut u8> {
     mem.filter(|m| !m.map.is_null()).map(|m| {
-        crate::memory::host_reads(m);
+        crate::memory::driver_access(m);
         m.map.cast()
     })
 }

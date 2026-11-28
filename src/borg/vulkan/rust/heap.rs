@@ -242,6 +242,26 @@ impl Heap {
         (off / PAGE * PAGE..end).step_by(PAGE).for_each(|q| set(&mut b.wrote, q, true));
     }
 
+    /// The driver reads or writes `size` bytes at `gpu` now: their pages come from the board if Borg
+    /// wrote them, and are compared before the next pass. Unlike `touch`, later passes do not
+    /// download them.
+    pub fn access(&self, gpu: u32, size: usize) {
+        let Some(off) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize) else { return };
+        let Some(board) = &self.board else { return };
+        let n = size.max(1).next_multiple_of(PAGE).min(BYTES.saturating_sub(off));
+        let stale = {
+            let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
+            (off..off + n).step_by(PAGE).for_each(|p| set(&mut b.wrote, p, true));
+            (off..off + n).step_by(PAGE).any(|p| bit(&b.stale, p))
+        };
+        if stale {
+            crate::dev::with(|d| {
+                let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
+                self.fetch(d, &mut b, off, n, |b, p| bit(&b.stale, p));
+            });
+        }
+    }
+
     pub fn touch(&self, gpu: u32, size: usize) {
         let Some(off) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize) else { return };
         let Some(board) = &self.board else { return };

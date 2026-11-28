@@ -70,7 +70,7 @@ pub struct Host<'a> {
 impl<'a> Host<'a> {
     pub(crate) fn of(mem: Option<&'a DeviceMemory>, offset: VkDeviceSize) -> Option<Self> {
         let m = mem.filter(|m| !m.map.is_null())?;
-        host_reads(m);
+        driver_access(m);
         let off = offset as usize;
         Some(Host { base: m.map.cast::<u8>().wrapping_add(off), len: m.size.saturating_sub(off), mem: PhantomData })
     }
@@ -154,6 +154,13 @@ pub trait ViewBuffer {
 impl ViewBuffer for vk_buffer_view {
     fn buffer(&self) -> Option<&Buffer> {
         unsafe { self.buffer.cast::<Buffer>().as_ref() }
+    }
+}
+
+/// The driver reads or writes `m` now (heap::Heap::access).
+pub fn driver_access(m: &DeviceMemory) {
+    if m.gpu != 0 {
+        crate::heap::get().inspect(|h| h.access(m.gpu, m.size));
     }
 }
 
