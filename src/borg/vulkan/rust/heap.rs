@@ -18,6 +18,95 @@ pub struct Heap {
     base: *mut u8,
     free: Mutex<Vec<(usize, usize)>>, // (offset, length), sorted, never adjacent
     board: Option<Mutex<Board>>,
+    /// The kernel's record of the pages written since the last upload, where it keeps one.
+    writes: Option<writes::Writes>,
+}
+
+/// Writes to the heap as the kernel tracks them: userfaultfd write protection resolved by the
+/// kernel itself (UFFD_FEATURE_WP_ASYNC), read and protected again by PAGEMAP_SCAN, so an upload
+/// compares only written pages instead of every page the host can reach.
+#[cfg(target_arch = "x86_64")]
+mod writes {
+    use std::os::raw::{c_char, c_int, c_long, c_ulong};
+
+    unsafe extern "C" {
+        fn syscall(n: c_long, ...) -> c_long;
+        fn ioctl(fd: c_int, req: c_ulong, ...) -> c_int;
+        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    }
+
+    #[repr(C)]
+    struct Api { api: u64, features: u64, ioctls: u64 }
+    #[repr(C)]
+    struct Register { start: u64, len: u64, mode: u64, ioctls: u64 }
+    #[repr(C)]
+    struct Scan { size: u64, flags: u64, start: u64, end: u64, walk_end: u64, vec: u64, vec_len: u64, max_pages: u64,
+                  inverted: u64, mask: u64, anyof: u64, ret: u64 }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Region { start: u64, end: u64, categories: u64 }
+
+    const SYS_USERFAULTFD: c_long = 323;
+    const UFFD_FLAGS: c_long = 0x80000 | 0x800 | 1; // O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY
+    const UFFDIO_API: c_ulong = 0xc018aa3f;
+    const UFFDIO_REGISTER: c_ulong = 0xc020aa00;
+    const FEATURES: u64 = 0x8000 | 0x1000 | 0x2000; // WP_ASYNC | WP_HUGETLBFS_SHMEM | WP_UNPOPULATED
+    const PAGEMAP_SCAN: c_ulong = 0xc0606610;
+    const WP_MATCHING_CHECK_WPASYNC: u64 = 1 | 2;
+    const PAGE_IS_WRITTEN: u64 = 2;
+
+    pub struct Writes { _uffd: c_int, pagemap: c_int, start: u64, end: u64 }
+
+    impl Writes {
+        pub fn track(base: *mut u8, len: usize) -> Option<Self> {
+            let uffd = unsafe { syscall(SYS_USERFAULTFD, UFFD_FLAGS) } as c_int;
+            let pagemap = unsafe { open(c"/proc/self/pagemap".as_ptr(), 0x80000) };
+            let mut api = Api { api: 0xaa, features: FEATURES, ioctls: 0 };
+            let mut reg = Register { start: base as u64, len: len as u64, mode: 2, ioctls: 0 };
+            if uffd < 0 || pagemap < 0 || unsafe { ioctl(uffd, UFFDIO_API, &mut api) } != 0
+                || unsafe { ioctl(uffd, UFFDIO_REGISTER, &mut reg) } != 0
+            {
+                return None;
+            }
+            let w = Writes { _uffd: uffd, pagemap, start: base as u64, end: base as u64 + len as u64 };
+            w.scan(|_, _| ())?;
+            Some(w)
+        }
+
+        /// Each run of pages written since the last scan, as offsets from the base; they are
+        /// write-protected again. None when the kernel refuses.
+        pub fn scan(&self, mut f: impl FnMut(usize, usize)) -> Option<()> {
+            let mut vec = [Region::default(); 256];
+            let mut at = self.start;
+            while at < self.end {
+                let mut a = Scan { size: size_of::<Scan>() as u64, flags: WP_MATCHING_CHECK_WPASYNC, start: at, end: self.end,
+                                   walk_end: 0, vec: vec.as_mut_ptr() as u64, vec_len: vec.len() as u64, max_pages: 0,
+                                   inverted: 0, mask: PAGE_IS_WRITTEN, anyof: 0, ret: PAGE_IS_WRITTEN };
+                let n = unsafe { ioctl(self.pagemap, PAGEMAP_SCAN, &mut a) };
+                if n < 0 {
+                    return None;
+                }
+                vec[..n as usize].iter().for_each(|r| f((r.start - self.start) as usize, (r.end - r.start) as usize));
+                at = a.walk_end.max(at + 1);
+            }
+            Some(())
+        }
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+mod writes {
+    pub struct Writes;
+
+    impl Writes {
+        pub fn track(_: *mut u8, _: usize) -> Option<Self> {
+            None
+        }
+
+        pub fn scan(&self, _: impl FnMut(usize, usize)) -> Option<()> {
+            None
+        }
+    }
 }
 
 /// What the board holds of the heap: a copy of every page it got, which pages those are, the
@@ -97,7 +186,8 @@ pub fn get() -> Option<&'static Heap> {
         } else {
             None
         };
-        Some(Heap { fd, base: m.cast(), free: Mutex::new(vec![(0, BYTES)]), board })
+        let writes = board.as_ref().and_then(|_| writes::Writes::track(m.cast(), BYTES));
+        Some(Heap { fd, base: m.cast(), free: Mutex::new(vec![(0, BYTES)]), board, writes })
     })
     .as_ref()
 }
@@ -148,6 +238,8 @@ impl Heap {
         // Only pages the host can reach change on the host: mapped memory and what the driver
         // touches through a Host, both in the mirror. BORGVK_HEAP_CHECK compares the others too.
         let check = std::env::var_os("BORGVK_HEAP_CHECK").is_some();
+        // With the kernel's record, a page changed only if it was written: mapped or not.
+        let tracked = self.writes.as_ref().and_then(|w| w.scan(|o, n| (o..o + n).step_by(PAGE).for_each(|p| set(&mut b.wrote, p, true)))).is_some();
         let differs = |b: &Board, p: usize| unsafe {
             std::slice::from_raw_parts(self.base.add(p), PAGE) != std::slice::from_raw_parts(b.copy.add(p), PAGE)
         };
@@ -155,7 +247,7 @@ impl Heap {
             if b.sent[p / PAGE / 64] >> (p / PAGE % 64) & 1 == 0 {
                 return true;
             }
-            if bit(&b.mirror, p) || bit(&b.wrote, p) {
+            if bit(&b.wrote, p) || !tracked && bit(&b.mirror, p) {
                 return differs(b, p);
             }
             let missed = check && differs(b, p);
