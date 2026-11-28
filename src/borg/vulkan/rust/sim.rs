@@ -706,6 +706,9 @@ pub fn run_pass(
         copy_in(&s, &l, 0..h, &t, &mut b);
     }
     if hw {
+        if let Some(i) = shadow_due() {
+            shadow(i, &l, &t, prog, wp, hp, placed);
+        }
         crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, wb, occ, placed));
     } else if !run_sim(&mut s, prog) {
         lose("the simulator stopped answering");
@@ -735,6 +738,77 @@ pub fn run_pass(
         log(MESA_LOG_INFO, format!("borgvk: pass changed {changed} of {npx} pixels (format {fmt})"));
     }
     occ.iter().map(|&o| unsafe { s.mem(s.heap + o).cast::<u32>().read_unaligned() } as u64).collect()
+}
+
+/// BORGVK_SHADOW=<seconds>[:<passes>]: after that long on the board, the next passes (default 3)
+/// also run on a direct_sim (BORGVK_SHADOW_SIM) recording DIRECT_TIMELINE to
+/// BORGVK_SHADOW_OUT-<n>.bin. It starts from a copy of the board's memory and the heap, so it
+/// renders the board's frame without touching the board's state.
+fn shadow_due() -> Option<u32> {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static DONE: AtomicU32 = AtomicU32::new(0);
+    let spec = std::env::var("BORGVK_SHADOW").ok()?;
+    let (secs, n) = spec.split_once(':').unwrap_or((&spec, "3"));
+    let (secs, n) = (secs.parse::<u64>().ok()?, n.parse::<u32>().ok()?);
+    if T0.get_or_init(std::time::Instant::now).elapsed().as_secs() < secs {
+        return None;
+    }
+    let i = DONE.fetch_add(1, Relaxed);
+    (i < n).then_some(i)
+}
+
+fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed: bool) {
+    let Some(bin) = std::env::var_os("BORGVK_SHADOW_SIM") else { return };
+    let out = std::env::var("BORGVK_SHADOW_OUT").unwrap_or_else(|_| "/tmp/borg-shadow".into());
+    let heap = crate::heap::get().and_then(|h| Some((h.fd(), h.host(BORG_DEVICE_BASE)?)));
+    let Some((_, heap_base)) = heap else { return };
+    let t0 = std::time::Instant::now();
+    let prot = (PROT_READ | PROT_WRITE) as i32;
+    let share = |name: &std::ffi::CStr, bytes: usize| -> Option<(i32, *mut u8)> {
+        let fd = unsafe { memfd_create(name.as_ptr(), 0) };
+        if fd < 0 || unsafe { ftruncate(fd, bytes as _) } < 0 {
+            return None;
+        }
+        let m = unsafe { mmap(std::ptr::null_mut(), bytes as _, prot, MAP_SHARED as i32, fd, 0) };
+        (m as usize != usize::MAX).then_some((fd, m.cast()))
+    };
+    let heap_bytes = BORG_DEVICE_BYTES as usize;
+    let (Some((lfd, low)), Some((hfd, hmem))) = (share(c"borg-shadow", MEM_BYTES), share(c"borg-shadow-heap", heap_bytes)) else {
+        return;
+    };
+    let lowm = unsafe { std::slice::from_raw_parts_mut(low, MEM_BYTES) };
+    crate::dev::with(|d| lowm.chunks_mut(1 << 20).enumerate().for_each(|(k, c)| d.mem_read((k << 20) as u32, c)));
+    unsafe { std::ptr::copy_nonoverlapping(heap_base, hmem, heap_bytes) };
+    let read_s = t0.elapsed().as_secs_f32();
+    let child = Command::new(&bin)
+        .args([lfd.to_string(), hfd.to_string()])
+        .env("DIRECT_TIMELINE", format!("{out}-{i}.bin:64"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut ok = false;
+    if let Ok(mut child) = child {
+        let mut sh = Server { to: child.stdin.take(), from: child.stdout.take(), mem: low, memfd: lfd, ..Server::new() };
+        sh.child = Some(child);
+        if sh.set_size(wp, hp) {
+            if !placed {
+                let n = (l.w * l.h * l.ms) as usize;
+                let mut b = Before { c: vec![0; n * 16], z: vec![0; n * 4], s: vec![0; n], e: vec![0; (l.w * l.h) as usize * 3] };
+                copy_in(&sh, l, 0..l.h, t, &mut b);
+            }
+            ok = run_sim(&mut sh, prog);
+        }
+        sh.stop();
+    }
+    unsafe {
+        munmap(low.cast(), MEM_BYTES);
+        munmap(hmem.cast(), heap_bytes);
+        close(lfd);
+        close(hfd);
+    }
+    log(MESA_LOG_INFO, format!("borgvk: shadow pass {i} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
+        bin.to_string_lossy(), if ok { "done" } else { "failed" }, t0.elapsed().as_secs_f32()));
 }
 
 #[cfg(test)]
