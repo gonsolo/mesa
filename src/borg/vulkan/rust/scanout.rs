@@ -116,6 +116,29 @@ entrypoint! {
         let r = wsi_QueuePresentKHR(queue, info);
         IN_PLACE.with(|c| c.set(false));
         present(desc);
+        if crate::hw::env_set("BORGVK_FRAMETIME") {
+            frame_time();
+        }
         r
+    }
+}
+
+/// BORGVK_FRAMETIME: per present, the wall time since the last one and how much of it the driver
+/// waited for Borg's windows (trigger to end, register writes queued before them included).
+fn frame_time() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let now = std::time::Instant::now();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (wait, n) = (crate::list::WAIT_US.swap(0, Relaxed), crate::list::WINDOWS.swap(0, Relaxed));
+    if let Some(t) = last.replace(now) {
+        eprintln!("[frame] {} ms, waiting on Borg {} ms in {n} windows", (now - t).as_millis(), wait / 1000);
+        let parts: Vec<String> = crate::sim::PHASES.iter().zip(crate::sim::PHASE_NAMES).map(|(p, name)| {
+            let [us, up, down] = [0, 1, 2].map(|i| p[i].swap(0, Relaxed));
+            format!("{name} {} ms {} KB up {} KB down", us / 1000, up / 1024, down / 1024)
+        }).collect();
+        eprintln!("[frame]   {}", parts.join(", "));
+    } else {
+        crate::sim::PHASES.iter().flatten().for_each(|c| { c.swap(0, Relaxed); });
     }
 }

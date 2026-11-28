@@ -601,16 +601,49 @@ fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets, prog: &Prog, 
         }
     }
     let heap = crate::heap::get();
+    let mut ph = Phase::start();
     heap.inspect(|h| h.to_board(d));
+    ph.next(0);
     hw_upload(d, s, &ranges);
+    ph.next(1);
     prog.run(d);
+    ph.next(2);
     hw_download(d, s, &ranges);
+    ph.next(3);
     heap.inspect(|h| h.from_board(d));
+    ph.next(4);
     for r in wb {
         let (a0, a1) = ((s.heap + r.off) & !3, (s.heap + r.off + r.size + 3) & !3);
         hw_download(d, s, &[(a0, a1 - a0)]);
     }
     hw_download(d, s, &occ.iter().map(|&o| (s.heap + o, 4)).collect::<Vec<_>>());
+    ph.next(5);
+}
+
+/// Per phase of a board pass, for BORGVK_FRAMETIME: microseconds, bytes sent, bytes received.
+pub static PHASES: [[std::sync::atomic::AtomicU64; 3]; 6] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 6];
+pub const PHASE_NAMES: [&str; 6] = ["heap up", "attachments up", "lists and windows", "attachments down", "heap down", "write-backs"];
+
+struct Phase(std::time::Instant, u64, u64);
+
+impl Phase {
+    fn now() -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (crate::dev::SENT.load(Relaxed), crate::dev::RECEIVED.load(Relaxed))
+    }
+    fn start() -> Self {
+        let (s, r) = Self::now();
+        Phase(std::time::Instant::now(), s, r)
+    }
+    fn next(&mut self, k: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (s, r) = Self::now();
+        let p = &PHASES[k];
+        p[0].fetch_add(self.0.elapsed().as_micros() as u64, Relaxed);
+        p[1].fetch_add(s - self.1, Relaxed);
+        p[2].fetch_add(r - self.2, Relaxed);
+        *self = Phase(std::time::Instant::now(), s, r);
+    }
 }
 
 /// A pass's size; depth only: no colour attachment, nothing of it goes in or comes back.

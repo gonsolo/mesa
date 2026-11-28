@@ -24,6 +24,10 @@ enum Link {
     Pipe(Box<dyn Write + Send>, Box<dyn Read + Send>, Child),
 }
 
+/// Bytes over the link, for BORGVK_FRAMETIME.
+pub static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static RECEIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub struct Dev {
     link: Link,
     regs: Vec<[u32; 2]>,
@@ -82,12 +86,14 @@ impl Dev {
     }
 
     fn put(&mut self, b: &[u8]) {
+        SENT.fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
         if let Link::Pipe(to, ..) = &mut self.link {
             self.ok &= to.write_all(b).is_ok();
         }
     }
 
     fn get(&mut self, b: &mut [u8]) {
+        RECEIVED.fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
         if let Link::Pipe(_, from, _) = &mut self.link {
             self.ok &= from.read_exact(b).is_ok();
         }
