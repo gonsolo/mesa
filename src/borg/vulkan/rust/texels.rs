@@ -62,6 +62,8 @@ pub struct Texels<'a> {
     is3d: bool,
     extent: [u32; 3],
     kind: Kind,
+    /// The last linear level and layer: key, offset, row, slice and sample plane bytes.
+    lin: std::cell::Cell<[u64; 5]>,
 }
 
 impl<'a> Texels<'a> {
@@ -80,6 +82,7 @@ impl<'a> Texels<'a> {
             is3d: img.vk.image_type == VK_IMAGE_TYPE_3D,
             extent: [e.width, e.height, e.depth],
             kind,
+            lin: std::cell::Cell::new([u64::MAX; 5]),
         })
     }
 
@@ -96,11 +99,18 @@ impl<'a> Texels<'a> {
     }
 
     fn linear(&self, s: &Shape, b: Blocks, level: u32, layer: u32, [x, y, z]: [u32; 3], smp: u32) -> usize {
-        let (off, stride) = s.level_offset(level, if self.is3d { 0 } else { layer }, b);
-        let w = |e: u32, block: u32| e.checked_shr(level).unwrap_or(0).max(1).div_ceil(block) as u64;
-        let row = stride as u64 * b.bs as u64;
-        let slice = row * w(self.extent[1], b.bh);
-        (off + z as u64 * slice + y as u64 * row + x as u64 * b.bs as u64 + smp as u64 * s.sample_plane_size(b)) as usize
+        // A copy walks one level and layer texel by texel: its offsets are computed once.
+        let key = (level as u64) << 32 | layer as u64;
+        let mut c = self.lin.get();
+        if c[0] != key {
+            let (off, stride) = s.level_offset(level, if self.is3d { 0 } else { layer }, b);
+            let w = |e: u32, block: u32| e.checked_shr(level).unwrap_or(0).max(1).div_ceil(block) as u64;
+            let row = stride as u64 * b.bs as u64;
+            c = [key, off, row, row * w(self.extent[1], b.bh), s.sample_plane_size(b)];
+            self.lin.set(c);
+        }
+        let [_, off, row, slice, plane] = c;
+        (off + z as u64 * slice + y as u64 * row + x as u64 * b.bs as u64 + smp as u64 * plane) as usize
     }
 
     fn at(&self, t: &Tiled, p: usize, level: u32, layer: u32, xyz: [u32; 3], smp: u32) -> usize {
