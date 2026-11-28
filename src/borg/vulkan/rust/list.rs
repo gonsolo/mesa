@@ -421,6 +421,12 @@ impl Builder {
         a
     }
 
+    /// The sampler caches a descriptor by its 64-byte line.
+    fn alloc_desc(&mut self, bytes: u32) -> u32 {
+        self.list.top = (self.list.top + 63) & !63;
+        self.alloc(bytes)
+    }
+
     fn block(&mut self, g: &mut Prog, regs: &[[u32; 2]]) -> u32 {
         let a = self.alloc(4 + regs.len() as u32 * 8);
         g.mem(a, regs.len() as u32);
@@ -525,7 +531,7 @@ impl Builder {
         self.list_stage(g, 0);
         self.list_stage(g, 1);
         if self.vtab_dirty || self.list.vtab_addr == 0 {
-            let a = self.alloc((BORG_MAX_VATTRS + self.tex_n) * 64);
+            let a = self.alloc_desc((BORG_MAX_VATTRS + self.tex_n) * 64);
             for s in 0..BORG_MAX_VATTRS {
                 for w in 0..16 {
                     g.mem(a + s * 64 + w * 4, if w < 4 { self.vtab[s as usize][w as usize] } else { 0 });
@@ -540,7 +546,7 @@ impl Builder {
         }
         // Each draw reads the descriptors bound when it was recorded, so a new binding needs no new list.
         if self.ftab_dirty || self.list.ftab_addr == 0 {
-            let a = self.alloc(self.tex_n * 64 + self.samp_n * 16);
+            let a = self.alloc_desc(self.tex_n * 64 + self.samp_n * 16);
             for k in 0..self.tex_n {
                 for w in 0..16 {
                     g.mem(a + k * 64 + w * 4, self.tex_desc[k as usize][w as usize]);
