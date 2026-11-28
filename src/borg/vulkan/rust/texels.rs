@@ -30,10 +30,14 @@ enum Kind {
 
 /// Whether and how an image of format `f` is stored tiled. Storage images stay linear: shaders
 /// address them by rows.
-pub fn planes(f: VkFormat, tiling: VkImageTiling, usage: VkImageUsageFlags) -> Option<Planes> {
+pub fn planes(f: VkFormat, tiling: VkImageTiling, usage: VkImageUsageFlags, flags: VkImageCreateFlags) -> Option<Planes> {
     let pf = fmt::pipe(f);
     let b = blocks(f);
-    if tiling != VK_IMAGE_TILING_OPTIMAL || usage & VK_IMAGE_USAGE_STORAGE_BIT != 0 || fmt::is_compressed(pf) || b.bw * b.bh * b.bd != 1 {
+    // A storage image is tiled only where shaders address it in place (storage_layout): not a 16-byte
+    // texel, whose halves lie 128 bytes apart in a tile, nor views in other formats.
+    let linear_storage = usage & VK_IMAGE_USAGE_STORAGE_BIT != 0
+        && (b.bs == 16 || flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT != 0 || !unsafe { borg_lower_image_in_place(pf) });
+    if tiling != VK_IMAGE_TILING_OPTIMAL || linear_storage || fmt::is_compressed(pf) || b.bw * b.bh * b.bd != 1 {
         return None;
     }
     let (z, s) = (fmt::vk_has_depth(f), fmt::vk_has_stencil(f));
@@ -70,7 +74,7 @@ impl<'a> Texels<'a> {
     pub fn of(img: &'a Image) -> Option<Self> {
         let shape = crate::image::shape(img);
         let tiling = crate::modifier::effective(img.vk.tiling, img.vk.drm_format_mod);
-        let kind = match planes(img.vk.format, tiling, img.vk.usage as VkImageUsageFlags) {
+        let kind = match planes(img.vk.format, tiling, img.vk.usage as VkImageUsageFlags, img.vk.create_flags as VkImageCreateFlags) {
             Some(p) => Kind::Tiled(Tiled { plane1: img.plane1, ..tiled_layout(shape, img.vk.format, p) }, p),
             None => Kind::Linear(shape, blocks(img.vk.format)),
         };
@@ -286,6 +290,28 @@ fn walk_linear(img: &Image, mut f: impl FnMut(&Texels, (u32, u32, [u32; 3], u32)
 
 /// A tiled image's texels in the linear layout, for code that reads linear images; None when
 /// the image is linear already.
+/// How a shader addresses level `lvl`, layer `l0` of a storage image in place (borgc: borg_image_addr):
+/// the offset of its first texel, the bytes per row of texels or of 4x4 tiles, per layer or 3D
+/// slice, per texel or tile along x, and the tile shift (0 linear, 2 tiled).
+pub fn storage_layout(img: &Image, lvl: u32, l0: u32) -> Option<[u64; 5]> {
+    let mip = |e: u32| (e >> lvl).max(1) as u64;
+    let solid = img.vk.image_type == VK_IMAGE_TYPE_3D;
+    match Texels::of(img)?.kind {
+        Kind::Linear(sh, b) => {
+            let (off, stride) = sh.level_offset(lvl, l0, b);
+            let row = stride as u64 * b.bs as u64;
+            Some([off, row, if solid { row * mip(img.vk.extent.height) } else { sh.layer_size(b) }, b.bs as u64, 0])
+        }
+        Kind::Tiled(t, Planes::Color) if t.planes[0].bs != 16 && t.shape.samples <= 1 => {
+            let (tile, tpr) = (t.tile_bytes(0), mip(img.vk.extent.width).div_ceil(4));
+            let row = tpr * tile;
+            let step = if solid { row * mip(img.vk.extent.height).div_ceil(4) } else { t.layer_size(0) };
+            Some([t.level_base(0, lvl, if solid { 0 } else { l0 }), row, step, tile, 2])
+        }
+        _ => None,
+    }
+}
+
 pub fn linear_copy(img: &Image) -> Option<Vec<u8>> {
     let mut lin = vec![0u8; Texels::of(img).filter(|t| t.tiled().is_some()).map(|_| crate::image::shape(img).size(blocks(img.vk.format)))? as usize];
     let mut texel = [0u8; 16];
@@ -312,12 +338,13 @@ mod tests {
     #[test]
     fn which_images_tile() {
         let (opt, u) = (VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT);
-        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, opt, u), Some(Planes::Color));
-        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TILING_LINEAR, u), None);
-        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, opt, VK_IMAGE_USAGE_STORAGE_BIT), None);
-        assert_eq!(planes(VK_FORMAT_R8G8B8_UNORM, opt, u), None);
-        assert_eq!(planes(VK_FORMAT_D24_UNORM_S8_UINT, opt, u), Some(Planes::Depth { z16: false, stencil: true }));
-        assert_eq!(planes(VK_FORMAT_D16_UNORM, opt, u), Some(Planes::Depth { z16: true, stencil: false }));
-        assert_eq!(planes(VK_FORMAT_S8_UINT, opt, u), Some(Planes::Stencil));
+        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, opt, u, 0), Some(Planes::Color));
+        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TILING_LINEAR, u, 0), None);
+        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, opt, VK_IMAGE_USAGE_STORAGE_BIT, 0), Some(Planes::Color));
+        assert_eq!(planes(VK_FORMAT_R32G32B32A32_SFLOAT, opt, VK_IMAGE_USAGE_STORAGE_BIT, 0), None);
+        assert_eq!(planes(VK_FORMAT_R8G8B8_UNORM, opt, u, 0), None);
+        assert_eq!(planes(VK_FORMAT_D24_UNORM_S8_UINT, opt, u, 0), Some(Planes::Depth { z16: false, stencil: true }));
+        assert_eq!(planes(VK_FORMAT_D16_UNORM, opt, u, 0), Some(Planes::Depth { z16: true, stencil: false }));
+        assert_eq!(planes(VK_FORMAT_S8_UINT, opt, u, 0), Some(Planes::Stencil));
     }
 }

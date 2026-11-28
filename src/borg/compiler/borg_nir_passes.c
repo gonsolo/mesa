@@ -198,7 +198,9 @@ borg_image_desc(nir_builder *b, nir_deref_instr *deref, nir_variable *var, unsig
    return nir_load_ssbo(b, n, 32, nir_channel(b, desc, 0), nir_imm_int(b, 4 * word), .align_mul = 4);
 }
 
-/* The texel's address: base + layer or slice * stride + y * pitch + x * texel size. */
+/* The texel's address: base + layer or slice * stride + (y >> s) * row + (x >> s) * x stride
+ * + ((y & m) * 4 + (x & m)) * texel size, m = (1 << s) - 1. A linear image has s = 0 and the texel
+ * size as x stride; one in 4x4 tiles has s = 2 and a tile's bytes (texels::storage_layout). */
 static nir_def *
 borg_image_addr(nir_builder *b, nir_intrinsic_instr *i, nir_variable *var)
 {
@@ -216,8 +218,15 @@ borg_image_addr(nir_builder *b, nir_intrinsic_instr *i, nir_variable *var)
    nir_def *l = nc == 2 && dim == GLSL_SAMPLER_DIM_1D ? nir_channel(b, c, 1)
                 : nc >= 3                            ? nir_channel(b, c, 2) : nir_imm_int(b, 0);
    const unsigned bpp = util_format_get_blocksize(var->data.image.format);
-   nir_def *at = nir_iadd(b, nir_imul(b, l, nir_channel(b, d, 2)), nir_imul(b, y, nir_channel(b, d, 1)));
-   return nir_iadd(b, nir_channel(b, d, 0), nir_iadd(b, at, nir_imul_imm(b, x, bpp)));
+   if (buf)
+      return nir_iadd(b, nir_channel(b, d, 0), nir_imul_imm(b, x, bpp));
+   nir_def *t = borg_image_desc(b, deref, var, 6, 2);
+   nir_def *sh = nir_channel(b, t, 1);
+   nir_def *m = nir_iadd_imm(b, nir_ishl(b, nir_imm_int(b, 1), sh), -1);
+   nir_def *in = nir_iadd(b, nir_ishl_imm(b, nir_iand(b, y, m), 2), nir_iand(b, x, m));
+   nir_def *at = nir_iadd(b, nir_imul(b, l, nir_channel(b, d, 2)), nir_imul(b, nir_ushr(b, y, sh), nir_channel(b, d, 1)));
+   at = nir_iadd(b, at, nir_imul(b, nir_ushr(b, x, sh), nir_channel(b, t, 0)));
+   return nir_iadd(b, nir_channel(b, d, 0), nir_iadd(b, at, nir_imul_imm(b, in, bpp)));
 }
 
 /* A texel's words from the shader's RGBA value, in the image's format. */

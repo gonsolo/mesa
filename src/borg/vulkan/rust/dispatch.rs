@@ -176,15 +176,14 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                     continue;
                 }
                 // In place (borgc: borg_lower_image_in_place): the window holds the view's descriptor,
-                // base, row pitch, slice or layer stride, width, height, depth or layers.
-                if unsafe { borg_lower_image_in_place(fmt::pipe(vf)) } && lin.is_none() {
-                    let (off, stride) = sh.level_offset(lvl, l0, blk);
-                    let pitch = stride * blk.bs;
-                    let solid = img.vk.image_type == VK_IMAGE_TYPE_3D;
-                    let step = if solid { pitch as u64 * h as u64 } else { sh.layer_size(blk) };
-                    let n = if solid { d } else { nl };
+                // base, row stride, slice or layer stride, width, height, depth or layers, x stride
+                // and tile shift (texels::storage_layout).
+                let layout = crate::texels::storage_layout(img, lvl, l0);
+                if let Some([off, row, step, xs, shift]) = layout.filter(|_| unsafe { borg_lower_image_in_place(fmt::pipe(vf)) }) {
+                    let n = if img.vk.image_type == VK_IMAGE_TYPE_3D { d } else { nl };
                     let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-                    let mut data: Vec<u8> = [gpu + (img.offset + off) as u32, pitch, step as u32, w, h, n].iter().flat_map(|v| v.to_ne_bytes()).collect();
+                    let words = [gpu + (img.offset + off) as u32, row as u32, step as u32, w, h, n, xs as u32, shift as u32];
+                    let mut data: Vec<u8> = words.iter().flat_map(|v| v.to_ne_bytes()).collect();
                     data.resize(64, 0);
                     bufs.push(decoded(addr, data, 64));
                     continue;

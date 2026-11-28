@@ -1157,20 +1157,19 @@ fn in_place_format(set: &DescriptorSet, b: usize, img: &Image) -> bool {
 }
 
 /// A storage image the fragment shader addresses itself (borgc: borg_lower_image_in_place): its
-/// window holds the view's descriptor, base, row pitch, layer stride, width, height, layers. The
-/// binding table entry.
+/// window holds the view's descriptor, base, row stride, layer stride, width, height, layers, x
+/// stride and tile shift (texels::storage_layout). The binding table entry.
 fn image_in_place(set: &DescriptorSet, b: usize, img: &Image, at: u32) -> Option<[u32; 2]> {
     if !in_place_format(set, b, img) {
         return None;
     }
     let (lvl, l0) = set.view(b).map_or((0, 0), |v| (v.base_mip_level, v.base_array_layer));
-    let (sh, blk) = (crate::image::shape(img), blocks(img.vk.format));
-    let (off, stride) = sh.level_offset(lvl, l0, blk);
+    let [off, row, step, xs, shift] = crate::texels::storage_layout(img, lvl, l0)?;
     let mip = |e: u32| (e >> lvl).max(1);
-    let (w, h, pitch) = (mip(img.vk.extent.width), mip(img.vk.extent.height), stride * blk.bs);
+    let (w, h) = (mip(img.vk.extent.width), mip(img.vk.extent.height));
     let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-    send_mem(at, bytes_of(&[gpu + (img.offset + off) as u32, pitch, sh.layer_size(blk) as u32, w, h, 1]));
-    Some(entry(BORG_HEAP_SPI + at, 24))
+    send_mem(at, bytes_of(&[gpu + (img.offset + off) as u32, row as u32, step as u32, w, h, 1, xs as u32, shift as u32]));
+    Some(entry(BORG_HEAP_SPI + at, 32))
 }
 
 fn draw_one(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {

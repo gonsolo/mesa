@@ -74,7 +74,7 @@ pub fn aspect_blocks(fmt: VkFormat, aspect: VkImageAspectFlags) -> Blocks {
 fn size(i: &VkImageCreateInfo, tiling: VkImageTiling) -> u64 {
     let e = i.extent;
     let s = Shape { extent: [e.width, e.height, e.depth], levels: i.mipLevels, layers: i.arrayLayers, samples: i.samples };
-    match crate::texels::planes(i.format, tiling, i.usage) {
+    match crate::texels::planes(i.format, tiling, i.usage, i.flags) {
         Some(p) => crate::texels::tiled_layout(Shape { levels: s.levels.max(1), ..s }, i.format, p).size(),
         None => s.size(blocks(i.format)),
     }
