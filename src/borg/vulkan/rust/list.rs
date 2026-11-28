@@ -194,7 +194,10 @@ struct List {
     state: Vec<[u32; 2]>,
     state_addr: u32,
     table: u32,
+    state_ftab: u32,
     vtab_addr: u32,
+    /// The fragment stage's texture and sampler descriptors as this list holds them.
+    ftab_addr: u32,
     load: u32,
     shift: u32,
     tris: u32,
@@ -236,6 +239,9 @@ pub struct Builder {
     srgb: u32,
     flush_format: u32,
     tex_desc: Vec<[u32; 16]>,
+    samp: Vec<[u32; 4]>,
+    samp_n: u32,
+    ftab_dirty: bool,
     tex_slot: u32,
     samp_slot: u32,
     tex_base: u32,
@@ -280,6 +286,9 @@ impl Builder {
             srgb: 0,
             flush_format: 0,
             tex_desc: vec![[0; 16]; TEX_SLOTS as usize],
+            samp: vec![[0; 4]; TEX_SLOTS as usize],
+            samp_n: 1,
+            ftab_dirty: true,
             tex_slot: 0,
             samp_slot: 0,
             tex_base: 0,
@@ -373,9 +382,14 @@ impl Builder {
         }
         self.tex_n = self.tex_n.max(s + 1);
         self.vtab_dirty = true;
+        self.ftab_dirty = true;
     }
 
-    fn sampler_store(&self, g: &mut Prog, samp: &[u32]) {
+    fn sampler_store(&mut self, g: &mut Prog, samp: &[u32; 4]) {
+        let s = self.samp_slot;
+        self.samp[s as usize] = *samp;
+        self.samp_n = self.samp_n.max(s + 1);
+        self.ftab_dirty = true;
         for (i, &v) in samp.iter().enumerate() {
             g.mem(SAMPLER_DESC_TABLE_ADDR + self.samp_slot * 16 + i as u32 * 4, v);
         }
@@ -462,6 +476,7 @@ impl Builder {
         self.sh[0].code = 0;
         self.sh[1].code = 0;
         self.vtab_dirty = true;
+        self.ftab_dirty = true;
         self.push_at = 0;
     }
 
@@ -523,6 +538,22 @@ impl Builder {
             }
             (self.list.vtab_addr, self.vtab_dirty) = (a, false);
         }
+        // Each draw reads the descriptors bound when it was recorded, so a new binding needs no new list.
+        if self.ftab_dirty || self.list.ftab_addr == 0 {
+            let a = self.alloc(self.tex_n * 64 + self.samp_n * 16);
+            for k in 0..self.tex_n {
+                for w in 0..16 {
+                    g.mem(a + k * 64 + w * 4, self.tex_desc[k as usize][w as usize]);
+                }
+            }
+            for k in 0..self.samp_n {
+                for w in 0..4 {
+                    g.mem(a + self.tex_n * 64 + k * 16 + w * 4, self.samp[k as usize][w as usize]);
+                }
+            }
+            (self.list.ftab_addr, self.ftab_dirty) = (a, false);
+        }
+        let (ftex, fsamp) = (self.list.ftab_addr, self.list.ftab_addr + self.tex_n * 64);
         let blen = |b: &[u8]| blob_instrs(b);
         let mut st: Vec<[u32; 2]> = Vec::with_capacity(LIST_MAX_REGS);
         st.push([r!(seq_vert_addr), self.sh[0].code]);
@@ -573,14 +604,14 @@ impl Builder {
         }
         let dp = self.dp;
         st.push([r!(draw_cfg), 1 | dp.topology << 1 | dp.index_type << 3 | dp.restart << 5 | shift << 6 | dp.points << 10]);
-        if self.list.state_addr == 0 || self.list.state != st || self.list.table != dp.table {
-            (self.list.state, self.list.table) = (st.clone(), dp.table);
+        if self.list.state_addr == 0 || self.list.state != st || self.list.table != dp.table || self.list.state_ftab != ftex {
+            (self.list.state, self.list.table, self.list.state_ftab) = (st.clone(), dp.table, ftex);
             let at = self.alloc(16);
-            st[root_i][1] = Self::root_table(g, at, self.ls_base(1), TEX_DESC_TABLE_ADDR, SAMPLER_DESC_TABLE_ADDR, dp.table);
+            st[root_i][1] = Self::root_table(g, at, self.ls_base(1), ftex, fsamp, dp.table);
             self.list.state_addr = self.block(g, &st);
         }
         let at = self.alloc(16);
-        let root = Self::root_table(g, at, self.ls_base(0), self.list.vtab_addr - BORG_VATTR_SLOT0 * 64, SAMPLER_DESC_TABLE_ADDR, dp.table);
+        let root = Self::root_table(g, at, self.ls_base(0), self.list.vtab_addr - BORG_VATTR_SLOT0 * 64, fsamp, dp.table);
         let pr = [
             [r!(draw_vertex_count), self.vertex_count],
             [r!(draw_instance_count), dp.instance_count],
@@ -651,7 +682,7 @@ impl Builder {
 
     /// One command; false when it is malformed.
     pub fn apply(&mut self, g: &mut Prog, c: &Cmd) -> bool {
-        if matches!(c, Cmd::TexChunk(..) | Cmd::Target(..) | Cmd::Pass(..) | Cmd::Att(..) | Cmd::Occ(..) | Cmd::Place(..) | Cmd::TexDesc(..)) {
+        if matches!(c, Cmd::TexChunk(..) | Cmd::Target(..) | Cmd::Pass(..) | Cmd::Att(..) | Cmd::Occ(..) | Cmd::Place(..)) {
             self.flush(g);
         }
         match c {
