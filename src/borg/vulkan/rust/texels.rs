@@ -174,6 +174,39 @@ impl<'a> Texels<'a> {
         }
     }
 
+    /// Where the texels from `xyz` on along x lie one after the other in memory, and how many of
+    /// the next `n` do.
+    fn span(&self, level: u32, layer: u32, xyz: [u32; 3], n: u32) -> Option<(usize, u32)> {
+        match &self.kind {
+            Kind::Linear(s, b) => Some((self.linear(s, *b, level, layer, xyz, 0), n)),
+            Kind::Tiled(t, Planes::Color) if self.bs != 16 && t.shape.samples <= 1 => {
+                Some((self.at(t, 0, level, layer, xyz, 0), n.min(4 - (xyz[0] & 3))))
+            }
+            _ => None,
+        }
+    }
+
+    /// How many of the next `n` texels from `xyz` on, at most, one `read_run` or `write_run` moves.
+    pub fn run(&self, level: u32, layer: u32, xyz: [u32; 3], n: u32) -> u32 {
+        self.span(level, layer, xyz, n).map_or(1, |(_, k)| k.max(1))
+    }
+
+    /// The texels of sample 0 from `xyz` on into `out`, `run` of them at most.
+    pub fn read_run(&self, level: u32, layer: u32, xyz: [u32; 3], out: &mut [u8]) -> bool {
+        match self.span(level, layer, xyz, (out.len() / self.bs) as u32) {
+            Some((o, k)) => self.host.read(o, &mut out[..k as usize * self.bs]),
+            None => self.read(level, layer, xyz, 0, out),
+        }
+    }
+
+    /// The inverse of [`read_run`](Self::read_run).
+    pub fn write_run(&self, level: u32, layer: u32, xyz: [u32; 3], data: &[u8]) -> bool {
+        match self.span(level, layer, xyz, (data.len() / self.bs) as u32) {
+            Some((o, k)) => self.host.write(o, &data[..k as usize * self.bs]),
+            None => self.write(level, layer, xyz, 0, data),
+        }
+    }
+
     /// The inverse of [`read`](Self::read): `data` holds a texel in the image's format.
     pub fn write(&self, level: u32, layer: u32, xyz: [u32; 3], smp: u32, data: &[u8]) -> bool {
         let data = &data[..self.bs];

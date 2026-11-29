@@ -257,18 +257,25 @@ fn buffer_image(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) 
         let (layer, z) = if is3d { (0, oz as u32 + l) } else { (sub.layer + l, 0) };
         let bt = reg.buffer_offset as usize + l as usize * img_h * brow;
         for row in 0..h_blocks {
-            for col in 0..w_blocks {
+            let mut col = 0;
+            while col < w_blocks {
                 let xyz = [ox as u32 / ib.bw + col, oy as u32 / ib.bh + row, z];
                 let bo = bt + row as usize * brow + col as usize * abs;
                 if whole {
+                    let k = it.run(sub.level, layer, xyz, (w_blocks - col).min((t.len() / abs) as u32));
+                    let n = k as usize * abs;
                     if to_buffer {
-                        if it.read(sub.level, layer, xyz, 0, &mut t) {
-                            bh.write(bo, &t[..abs]);
+                        if it.read_run(sub.level, layer, xyz, &mut t[..n]) {
+                            bh.write(bo, &t[..n]);
                         }
-                    } else if bh.read(bo, &mut t[..abs]) {
-                        it.write(sub.level, layer, xyz, 0, &t);
+                    } else if bh.read(bo, &mut t[..n]) {
+                        it.write_run(sub.level, layer, xyz, &t[..n]);
                     }
-                } else if it.read(sub.level, layer, xyz, 0, &mut t) && bh.read(bo, &mut b[..abs]) {
+                    col += k;
+                    continue;
+                }
+                col += 1;
+                if it.read(sub.level, layer, xyz, 0, &mut t) && bh.read(bo, &mut b[..abs]) {
                     if to_buffer {
                         copy_depth_stencil(ipf, &t, bpf, &mut b, stencil);
                         bh.write(bo, &b[..abs]);
