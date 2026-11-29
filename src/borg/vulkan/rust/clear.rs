@@ -81,8 +81,41 @@ entrypoint! {
 }
 
 /// Clears `rect` of the attachment `view` in `aspect`, in layers from `base_layer` on.
+/// A clear of whole levels of a tiled image: the planes' pages are not fetched from the board first.
+fn discard_cleared(image: &Image, view: &vk_image_view, aspect: VkImageAspectFlags, rect: VkRect2D, base_layer: u32, layers: u32) {
+    let tiling = crate::modifier::effective(image.vk.tiling, image.vk.drm_format_mod);
+    let Some(planes) = crate::texels::planes(image.vk.format, tiling, image.vk.usage as _, image.vk.create_flags as _) else { return };
+    let (level, e) = (view.base_mip_level, image.vk.extent);
+    let whole = rect.offset.x == 0 && rect.offset.y == 0
+        && rect.extent.width == e.width.checked_shr(level).unwrap_or(0).max(1)
+        && rect.extent.height == e.height.checked_shr(level).unwrap_or(0).max(1);
+    let (Some(m), Some(heap)) = (image.memory(), crate::heap::get()) else { return };
+    // As mapped(): the clear below writes every texel.
+    if !whole || image.vk.image_type == VK_IMAGE_TYPE_3D || m.gpu == 0 || m.map.is_null() || blocks(image.vk.format).bd > 1 {
+        return;
+    }
+    let t = borg_layout::image::Tiled { plane1: image.plane1, ..crate::texels::tiled_layout(crate::image::shape(image), image.vk.format, planes) };
+    let ps: &[usize] = match planes {
+        crate::texels::Planes::Color | crate::texels::Planes::Stencil => &[0],
+        crate::texels::Planes::Depth { stencil, .. } => match (aspect & VK_IMAGE_ASPECT_DEPTH_BIT != 0, stencil && aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0) {
+            (true, true) => &[0, 1],
+            (true, false) => &[0],
+            (false, true) => &[1],
+            _ => &[],
+        },
+    };
+    for layer in (0..layers).map(|l| view.base_array_layer + base_layer + l) {
+        for &p in ps {
+            let off = t.level_base(p, level, layer);
+            let len = t.level_offset(p, level + 1) - t.level_offset(p, level);
+            heap.discard(m.gpu + image.offset as u32 + off as u32, len as usize);
+        }
+    }
+}
+
 pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
     let Some(image) = view.image() else { return };
+    discard_cleared(image, view, aspect, rect, base_layer, layers);
     let Some((t, pf)) = mapped(image) else { return };
     let mut pixel = [0u8; 16];
     let (color, ds) = (aspect & VK_IMAGE_ASPECT_COLOR_BIT != 0, value.depth_stencil());

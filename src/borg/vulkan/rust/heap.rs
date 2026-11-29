@@ -357,6 +357,18 @@ impl Heap {
         }
     }
 
+    /// The host overwrites the whole pages of `len` bytes at `gpu`: what Borg wrote there is not
+    /// fetched first, and they go to the board again.
+    pub fn discard(&self, gpu: u32, len: usize) {
+        let Some(off) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize) else { return };
+        let Some(board) = &self.board else { return };
+        let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
+        for p in (off.next_multiple_of(PAGE)..((off + len) / PAGE * PAGE).min(BYTES)).step_by(PAGE) {
+            set(&mut b.stale, p, false);
+            set(&mut b.sent, p, false);
+        }
+    }
+
     pub fn touch(&self, gpu: u32, size: usize) {
         let Some(off) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize) else { return };
         let Some(board) = &self.board else { return };
