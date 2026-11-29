@@ -33,7 +33,64 @@ pub struct Dev {
     regs: Vec<[u32; 2]>,
     mem: Vec<u32>,
     mem_off: u32,
+    shadow: Option<Shadow>,
     pub ok: bool,
+}
+
+/// The regions only the host writes: descriptor tables, push constants, uniforms and shader
+/// slots, render lists.
+const SHADOWED: [(u32, u32); 3] =
+    [(TEX_DESC_TABLE_ADDR, BORG_SCRATCH_SPI), (BORG_PUSH_CONST_SPI, BORG_HEAP_SPI), (BORG_LIST_SPI, BORG_LIST_SPI + BORG_LIST_BYTES)];
+const CHUNK: usize = 64;
+
+/// What the board holds in the SHADOWED regions, by 64-byte chunk: a list word the board already
+/// has is not sent again over the link.
+struct Shadow {
+    bytes: Vec<u8>,
+    valid: Vec<u64>,
+}
+
+impl Shadow {
+    fn new() -> Self {
+        let end = SHADOWED.iter().map(|r| r.1).max().unwrap() as usize;
+        Shadow { bytes: vec![0; end], valid: vec![0; end / CHUNK / 64 + 1] }
+    }
+
+    fn covers(off: u32, len: usize) -> bool {
+        SHADOWED.iter().any(|&(a, b)| off >= a && off as u64 + len as u64 <= b as u64)
+    }
+
+    fn set(&mut self, c: usize, on: bool) {
+        let (w, m) = (c / 64, 1u64 << (c % 64));
+        self.valid[w] = if on { self.valid[w] | m } else { self.valid[w] & !m };
+    }
+
+    /// The ranges of `data`, to be written at `off`, the board does not hold yet.
+    fn changed(&mut self, off: u32, data: &[u8]) -> Vec<(usize, usize)> {
+        let (o, n) = (off as usize, data.len());
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < n {
+            let a = o + i;
+            let len = ((a / CHUNK + 1) * CHUNK).min(o + n) - a;
+            let (c, full) = (a / CHUNK, len == CHUNK);
+            if !(full && self.valid[c / 64] >> (c % 64) & 1 != 0 && self.bytes[a..a + len] == data[i..i + len]) {
+                self.bytes[a..a + len].copy_from_slice(&data[i..i + len]);
+                self.set(c, full);
+                match out.last_mut() {
+                    Some(r) if r.1 == i => r.1 = i + len,
+                    _ => out.push((i, i + len)),
+                }
+            }
+            i += len;
+        }
+        out
+    }
+
+    fn forget(&mut self, off: u32, len: usize) {
+        let end = (off as usize + len).min(self.bytes.len());
+        (off as usize / CHUNK..end.div_ceil(CHUNK)).for_each(|c| self.set(c, false));
+    }
 }
 
 static DEV: Mutex<Option<Dev>> = Mutex::new(None);
@@ -54,6 +111,7 @@ fn open() -> Option<Dev> {
         let mut d = Dev::new(Link::Pipe(Box::new(to), Box::new(from), c));
         d.dirty(); // what an earlier session left
         crate::litedram::calibrate(&mut d);
+        d.shadow = Some(Shadow::new());
         return Some(d);
     } else {
         let node = std::env::var("BORG_HW_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
@@ -82,7 +140,7 @@ pub fn spawn(bin: &std::ffi::OsStr) -> Option<Dev> {
 
 impl Dev {
     fn new(link: Link) -> Self {
-        Dev { link, regs: Vec::with_capacity(MAX_REGS), mem: Vec::with_capacity(MAX_MEM), mem_off: 0, ok: true }
+        Dev { link, regs: Vec::with_capacity(MAX_REGS), mem: Vec::with_capacity(MAX_MEM), mem_off: 0, shadow: None, ok: true }
     }
 
     fn put(&mut self, b: &[u8]) {
@@ -133,7 +191,11 @@ impl Dev {
         }
         let mem = std::mem::take(&mut self.mem);
         let bytes = unsafe { std::slice::from_raw_parts(mem.as_ptr().cast::<u8>(), mem.len() * 4) };
-        self.write(self.mem_off, bytes);
+        let off = self.mem_off;
+        match self.shadow.as_mut().filter(|_| Shadow::covers(off, bytes.len())).map(|s| s.changed(off, bytes)) {
+            Some(runs) => runs.into_iter().for_each(|(a, b)| self.write(off + a as u32, &bytes[a..b])),
+            None => self.write(off, bytes),
+        }
         self.mem = mem;
         self.mem.clear();
     }
@@ -156,6 +218,9 @@ impl Dev {
     pub fn mem_write(&mut self, off: u32, p: &[u8]) {
         self.flush_regs();
         self.flush_mem();
+        if let Some(s) = self.shadow.as_mut() {
+            s.forget(off, p.len());
+        }
         self.write(off, p);
     }
 
@@ -163,6 +228,9 @@ impl Dev {
     pub fn mem_fill(&mut self, off: u32, len: u32, v: u32) {
         self.flush_regs();
         self.flush_mem();
+        if let Some(s) = self.shadow.as_mut() {
+            s.forget(off, len as usize);
+        }
         if matches!(self.link, Link::Drm(_)) {
             let words = vec![v; len as usize / 4];
             self.write(off, unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), len as usize) });
