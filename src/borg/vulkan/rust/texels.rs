@@ -174,6 +174,39 @@ impl<'a> Texels<'a> {
         }
     }
 
+    /// A `w` x `h` region at `x0, y0` of a single-sample colour image between the image and linear
+    /// rows of `pitch` bytes at `at` in `buf`, a tile row at a time; false where it does not apply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_region(&self, level: u32, layer: u32, [x0, y0]: [u32; 2], [w, h]: [u32; 2], buf: &Host, at: usize, pitch: usize, to_buffer: bool) -> bool {
+        let Kind::Tiled(t, Planes::Color) = &self.kind else { return false };
+        if self.bs == 16 || t.shape.samples > 1 || self.is3d || w == 0 || h == 0 {
+            return false;
+        }
+        let bs = self.bs;
+        let dim = |e: u32| e.checked_shr(level).unwrap_or(0).max(1) as usize;
+        let (lw, lh) = (dim(t.shape.extent[0]), dim(t.shape.extent[1]));
+        let (x0, y0, w, h) = (x0 as usize, y0 as usize, w as usize, h as usize);
+        if x0 + w > lw || y0 + h > lh {
+            return false;
+        }
+        let tpr = lw.div_ceil(4);
+        let base = t.level_base(0, level, layer) as usize;
+        let (Some(img), Some(lin)) = (self.host.span(base, tpr * lh.div_ceil(4) * 16 * bs), buf.span(at, (h - 1) * pitch + w * bs)) else { return false };
+        for y in y0..y0 + h {
+            let row = unsafe { lin.add((y - y0) * pitch) };
+            let mut x = x0;
+            while x < x0 + w {
+                let k = (4 - (x & 3)).min(x0 + w - x);
+                let o = ((y >> 2) * tpr + (x >> 2)) * 16 * bs + ((x & 3) | (y & 3) << 2) * bs;
+                let (i, l) = unsafe { (img.add(o), row.add((x - x0) * bs)) };
+                let (src, dst) = if to_buffer { (i, l) } else { (l, i) };
+                unsafe { std::ptr::copy(src, dst, k * bs) };
+                x += k;
+            }
+        }
+        true
+    }
+
     /// Where the texels from `xyz` on along x lie one after the other in memory, and how many of
     /// the next `n` do.
     fn span(&self, level: u32, layer: u32, xyz: [u32; 3], n: u32) -> Option<(usize, u32)> {

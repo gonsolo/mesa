@@ -95,6 +95,13 @@ impl<'a> Host<'a> {
         (off.checked_add(n)? <= self.len).then(|| self.base.wrapping_add(off))
     }
 
+    /// `ptr`, for a caller that reads or writes all `n` bytes itself.
+    pub fn span(&self, off: usize, n: usize) -> Option<*mut u8> {
+        let p = self.ptr(off, n)?;
+        touch();
+        Some(p)
+    }
+
     pub fn read(&self, off: usize, dst: &mut [u8]) -> bool {
         let Some(p) = self.ptr(off, dst.len()) else { return false };
         touch();

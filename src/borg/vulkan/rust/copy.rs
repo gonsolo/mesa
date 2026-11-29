@@ -256,6 +256,9 @@ fn buffer_image(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) 
     for l in 0..slices {
         let (layer, z) = if is3d { (0, oz as u32 + l) } else { (sub.layer + l, 0) };
         let bt = reg.buffer_offset as usize + l as usize * img_h * brow;
+        if whole && ib.bw == 1 && ib.bh == 1 && it.copy_region(sub.level, layer, [ox as u32, oy as u32], [w_blocks, h_blocks], &bh, bt, brow, to_buffer) {
+            continue;
+        }
         for row in 0..h_blocks {
             let mut col = 0;
             while col < w_blocks {
