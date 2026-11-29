@@ -193,6 +193,11 @@ struct List {
     top: u32,
     state: Vec<[u32; 2]>,
     state_addr: u32,
+    /// The state blocks, written at the end with the registers they all share left out.
+    blocks: Vec<Vec<[u32; 2]>>,
+    block_of: Vec<u32>,
+    block_bytes: u32,
+    shared: Vec<[u32; 2]>,
     table: u32,
     state_ftab: u32,
     vtab_addr: u32,
@@ -514,7 +519,7 @@ impl Builder {
         }
         let tris = self.vertex_count * self.dp.instance_count.max(1);
         let l = &self.list;
-        if l.n != 0 && (shift != l.shift || l.tris + tris > self.setup_room_tris(shift) || l.n >= BORG_LIST_ENTRY_BYTES / 8 - 1 || l.top + 0x4000 > BORG_LIST_BYTES) {
+        if l.n != 0 && (shift != l.shift || l.tris + tris > self.setup_room_tris(shift) || l.n >= BORG_LIST_ENTRY_BYTES / 8 - 1 || l.top + l.block_bytes + 0x4000 > BORG_LIST_BYTES) {
             self.flush(g);
         }
         if self.push_used && self.push_at == 0 {
@@ -614,7 +619,9 @@ impl Builder {
             (self.list.state, self.list.table, self.list.state_ftab) = (st.clone(), dp.table, ftex);
             let at = self.alloc(16);
             st[root_i][1] = Self::root_table(g, at, self.ls_base(1), ftex, fsamp, dp.table);
-            self.list.state_addr = self.block(g, &st);
+            self.list.block_bytes += 4 + st.len() as u32 * 8;
+            self.list.blocks.push(st);
+            self.list.state_addr = self.list.blocks.len() as u32;
         }
         let at = self.alloc(16);
         let root = Self::root_table(g, at, self.ls_base(0), self.list.vtab_addr - BORG_VATTR_SLOT0 * 64, fsamp, dp.table);
@@ -629,7 +636,7 @@ impl Builder {
             [r!(root), root],
         ];
         let params = self.block(g, &pr);
-        g.mem(BORG_LIST_SPI + self.list.n * 8, self.list.state_addr);
+        self.list.block_of.push(self.list.state_addr - 1);
         g.mem(BORG_LIST_SPI + self.list.n * 8 + 4, params);
         self.list.n += 1;
     }
@@ -653,6 +660,9 @@ impl Builder {
         g.reg(r!(sample_mask_cfg), self.sample_cfg());
         g.reg(r!(tile_load), load);
         g.reg(r!(draw_cfg), 1 | self.list.shift << 6);
+        for &[o, v] in &self.list.shared {
+            g.reg(o, v);
+        }
         g.reg(r!(render_list), list);
         g.reg(r!(att_cfg), if self.natt > 1 { (self.natt - 1) | 7 << 2 } else { 0 });
         if self.natt > 1 {
@@ -673,10 +683,27 @@ impl Builder {
     }
 
     /// Renders what is queued.
+    /// A register every block sets to the same value is written once before the trigger: a draw
+    /// switch plays fewer. DESC_FLUSH is a strobe, ROOT differs from the params block's.
+    fn write_blocks(&mut self, g: &mut Prog) {
+        let blocks = std::mem::take(&mut self.list.blocks);
+        let keep = |&[o, _]: &[u32; 2]| o == r!(desc_flush) || o == r!(root);
+        let shared: Vec<[u32; 2]> = blocks[0].iter().copied().filter(|p| !keep(p) && blocks.iter().all(|b| b.contains(p))).collect();
+        let addrs: Vec<u32> = blocks.iter().map(|b| {
+            let own: Vec<[u32; 2]> = b.iter().copied().filter(|p| !shared.contains(p)).collect();
+            self.block(g, &own)
+        }).collect();
+        for (k, &b) in self.list.block_of.iter().enumerate() {
+            g.mem(BORG_LIST_SPI + k as u32 * 8, addrs[b as usize]);
+        }
+        self.list.shared = shared;
+    }
+
     pub fn flush(&mut self, g: &mut Prog) {
         if self.list.n == 0 {
             return;
         }
+        self.write_blocks(g);
         g.mem(BORG_LIST_SPI + self.list.n * 8, 0);
         g.mem(BORG_LIST_SPI + self.list.n * 8 + 4, 0);
         self.trigger(g, BORG_LIST_SPI, self.list.load);
