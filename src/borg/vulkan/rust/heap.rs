@@ -343,7 +343,10 @@ impl Heap {
         let n = size.max(1).next_multiple_of(PAGE).min(BYTES.saturating_sub(off));
         let stale = {
             let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
-            (off..off + n).step_by(PAGE).for_each(|p| set(&mut b.wrote, p, true));
+            // The kernel's record has the driver's writes.
+            if self.writes.is_none() {
+                (off..off + n).step_by(PAGE).for_each(|p| set(&mut b.wrote, p, true));
+            }
             (off..off + n).step_by(PAGE).any(|p| bit(&b.stale, p))
         };
         if stale {
