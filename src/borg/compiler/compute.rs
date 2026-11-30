@@ -5,7 +5,7 @@
 use crate::Comp;
 use crate::{BorgInstr, NO_DST};
 use crate::isel::resolve_vm;
-use crate::state::{Selection, ShaderState};
+use crate::state::{Selection, ShaderState, Stage};
 use crate::Loc;
 use compiler::bindings::*;
 use compiler::nir::AsDef;
@@ -336,13 +336,33 @@ impl Selection<'_> {
         }
         let x = resolve_vm(&self.sel.vec_map, d.index, s.swizzle[0]);
         let (x, inf) = (Val::R(x.0, x.1), Val::K(0x7f80_0000));
+        // Vulkan lets a vertex or fragment shader assume no NaN; compute keeps them exact.
+        let nan = |s: &mut Self, m: Val| if s.stage == Stage::Compute { s.int(Op::Slt, inf, m) } else { Val::K(0) };
+        let nan_free = self.stage != Stage::Compute;
         if d.parent_instr().as_alu().is_some_and(|p| p.op == nir_op_fabs) {
-            return (x, self.int(Op::Slt, inf, x), false, true);
+            return (x, nan(self, x), false, !nan_free);
         }
         let m = self.bin(Op::And, x, Val::K(0x7fff_ffff));
         let sign = self.bin(Op::Sra, x, Val::K(31));
         let f = self.bin(Op::Xor, m, sign);
-        (self.bin(Op::Sub, f, sign), self.int(Op::Slt, inf, m), true, true)
+        (self.bin(Op::Sub, f, sign), nan(self, m), !nan_free, !nan_free)
+    }
+
+    fn positive_const(&self, s: &nir_alu_src) -> Option<u32> {
+        let d = s.src.as_def();
+        self.sel.nir.consts.get(&d.index).filter(|_| d.num_components == 1).copied().filter(|&b| b > 0 && b < 0x7f80_0000)
+    }
+
+    /// A float's raw bits as its key, for a compare against a positive constant.
+    fn raw_key(&mut self, s: &nir_alu_src) -> (Val, Val, bool, bool) {
+        let k = match self.positive_const(s) {
+            Some(b) => Val::K(b),
+            None => {
+                let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+                Val::R(x.0, x.1)
+            }
+        };
+        (k, Val::K(0), false, false)
     }
 
     /// Float compares on the bits: the FSTEP of a difference is wrong for NaN, equal infinities
@@ -350,8 +370,12 @@ impl Selection<'_> {
     pub(crate) unsafe fn exact_compare(&mut self, alu: &nir_alu_instr) {
         let s = alu.srcs_as_slice();
         let same = s[0].src.as_def().index == s[1].src.as_def().index && s[0].swizzle[0] == s[1].swizzle[0];
-        let (ka, na, alo, ahi) = self.float_key(&s[0]);
-        let (kb, nb, blo, bhi) = if same { (ka, na, alo, ahi) } else { self.float_key(&s[1]) };
+        // Without NaN, a float orders against a positive constant as its raw bits do as a signed
+        // word: a negative float, -0 among them, has the sign bit set.
+        let raw = self.stage != Stage::Compute && !same
+            && self.positive_const(&s[0]).is_some() != self.positive_const(&s[1]).is_some();
+        let (ka, na, alo, ahi) = if raw { self.raw_key(&s[0]) } else { self.float_key(&s[0]) };
+        let (kb, nb, blo, bhi) = if same { (ka, na, alo, ahi) } else if raw { self.raw_key(&s[1]) } else { self.float_key(&s[1]) };
         let unord = self.int(Op::Or, na, nb);
         let ord = self.int(Op::Xor, unord, Val::K(1));
         // NaN keys lie outside the numbers' keys: a NaN where it already makes the compare false
