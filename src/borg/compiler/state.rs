@@ -123,6 +123,17 @@ impl Stage {
     }
 }
 
+/// What selection learns about NIR defs: their constants, producers and bindings.
+#[derive(Default)]
+pub struct NirFacts {
+    /// The bits of each NIR def that is a constant.
+    pub consts: HashMap<u32, u32>,
+    /// The ALU op behind each def, for address and offset analysis.
+    pub prod: Producers,
+    /// The descriptor binding behind each resource-index def.
+    pub res_binding: HashMap<u32, u32>,
+}
+
 /// Compile state of one shader: selector, constant pool, window and output bookkeeping.
 pub struct ShaderState {
     /// Creates the instructions and holds the program.
@@ -133,8 +144,8 @@ pub struct ShaderState {
     pub win: Window,
     /// What the shader writes.
     pub outs: DrawOutputs,
-    /// The bits of each NIR def that is a constant.
-    pub consts: HashMap<u32, u32>,
+    /// What selection learns about NIR defs.
+    pub nir: NirFacts,
     /// Values the outputs read: the roots of dead-code removal and scheduling.
     pub out_roots: Vec<u32>,
     /// Which kind of shader.
@@ -147,10 +158,6 @@ pub struct ShaderState {
     pub pool: Vec<u32>,
     /// nir_opt_large_constants' data, fetched a row of four words per TEX.
     pub cdata: Vec<u32>,
-    /// The descriptor binding behind each resource-index def.
-    pub res_binding: HashMap<u32, u32>,
-    /// The ALU op behind each def, for address and offset analysis.
-    pub prod: Producers,
     /// TEX results: each takes a block of four registers.
     pub tex_dsts: HashSet<u32>,
     /// FATTR results: like TEX's, component c is register rd + c.
@@ -233,15 +240,13 @@ impl ShaderState {
             cp: ConstPool::new(regs),
             win: if stage == Stage::Vertex { Window::vertex() } else { Window::fragment() },
             outs: DrawOutputs::default(),
-            consts: HashMap::default(),
+            nir: NirFacts::default(),
             out_roots: Vec::new(),
             stage,
             flags,
             skipped: Default::default(),
             pool: Vec::new(),
             cdata: Vec::new(),
-            res_binding: Default::default(),
-            prod: Default::default(),
             tex_dsts: Default::default(),
             fattr_dsts: Default::default(),
             refused: None,

@@ -135,13 +135,13 @@ impl ShaderState {
     /// A source component as a register operand; a scalar constant gets its register here.
     pub(crate) fn operand(&mut self, d: u32, c: u8) -> Comp {
         if !self.sel.vec_map.contains_key(&d) {
-            if let Some(&bits) = self.consts.get(&d) {
+            if let Some(&bits) = self.nir.consts.get(&d) {
                 return (self.konst(bits), 0);
             }
         }
         let (v, c) = resolve_vm(&self.sel.vec_map, d, c);
         if !self.sel.vec_map.contains_key(&v) && !self.sel.loc.contains_key(&v) {
-            if let Some(&bits) = self.consts.get(&v) {
+            if let Some(&bits) = self.nir.consts.get(&v) {
                 return (self.konst(bits), 0);
             }
         }
@@ -154,7 +154,7 @@ impl ShaderState {
             return Some(b);
         }
         if !self.sel.vec_map.contains_key(&v) {
-            if let Some(&b) = self.consts.get(&v) {
+            if let Some(&b) = self.nir.consts.get(&v) {
                 return Some(b);
             }
         }
@@ -224,7 +224,7 @@ impl ShaderState {
 
     fn set(&mut self, d: u32, vals: &[Val]) {
         if let [Val::K(b)] = vals {
-            self.consts.insert(d, *b);
+            self.nir.consts.insert(d, *b);
             return;
         }
         let comps: Vec<Comp> = vals.iter().map(|&v| self.vreg(v)).collect();
@@ -255,7 +255,7 @@ impl ShaderState {
             nir_op_ixor => a ^ b,
             _ => return false,
         };
-        self.consts.insert(alu.def.index, r);
+        self.nir.consts.insert(alu.def.index, r);
         true
     }
 
@@ -320,7 +320,7 @@ impl ShaderState {
     /// whether a NaN key can lie below or above every number's key.
     unsafe fn float_key(&mut self, s: &nir_alu_src) -> (Val, Val, bool, bool) {
         let d = s.src.as_def();
-        if let Some(&b) = self.consts.get(&d.index).filter(|_| d.num_components == 1) {
+        if let Some(&b) = self.nir.consts.get(&d.index).filter(|_| d.num_components == 1) {
             let m = b & 0x7fff_ffff;
             let nan = m > 0x7f80_0000;
             return (Val::K(if b >> 31 != 0 { m.wrapping_neg() } else { m }), Val::K(nan as u32), nan, nan);

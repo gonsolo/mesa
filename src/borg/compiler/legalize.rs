@@ -133,7 +133,7 @@ impl ShaderState {
         let mut need: Vec<u32> = live
             .iter()
             .flat_map(|i| i.srcs.iter().copied())
-            .filter(|s| !defs.contains(s) && !self.sel.loc.contains_key(s) && self.consts.contains_key(s))
+            .filter(|s| !defs.contains(s) && !self.sel.loc.contains_key(s) && self.nir.consts.contains_key(s))
             .filter(|s| !self.tex_dsts.contains(s) && !self.fattr_dsts.contains(s))
             .collect::<HashSet<_>>()
             .into_iter()
@@ -144,8 +144,8 @@ impl ShaderState {
             let (v, c) = match self.sel.vec_map.get(&d) {
                 Some(_) => crate::isel::resolve_vm(&self.sel.vec_map, d, 0),
                 // A vertex shader's konst(0) is built where selection stands: here, after the uses.
-                None if self.consts[&d] == 0 && self.stage == Stage::Vertex => (self.materialize(&mut front, 0), 0),
-                None => (self.konst(self.consts[&d]), 0),
+                None if self.nir.consts[&d] == 0 && self.stage == Stage::Vertex => (self.materialize(&mut front, 0), 0),
+                None => (self.konst(self.nir.consts[&d]), 0),
             };
             for ins in self.sel.prog.iter_mut() {
                 for (s, sc) in ins.srcs.iter_mut().zip(ins.swz.iter_mut()) {

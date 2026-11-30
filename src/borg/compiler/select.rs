@@ -132,7 +132,7 @@ impl ShaderState {
             if float_bool { if lc.values()[c].b { 1.0f32.to_bits() } else { 0 } } else { lc.values()[c].u32_ }
         };
         if n == 1 {
-            self.consts.insert(lc.def.index, value(0));
+            self.nir.consts.insert(lc.def.index, value(0));
         } else {
             let comps: Vec<Comp> = (0..n).map(|c| (self.konst(value(c)), 0u8)).collect();
             self.sel.vec_map.insert(lc.def.index, comps);
@@ -150,7 +150,7 @@ impl ShaderState {
         self.frag.per_pixel_fixed.insert(wz);
         let (lv, lc) = match ld {
             Some(ld) => {
-                if let Some(&bits) = self.consts.get(&ld) {
+                if let Some(&bits) = self.nir.consts.get(&ld) {
                     if !self.sel.vec_map.contains_key(&ld) {
                         let v = self.konst(bits);
                         self.sel.vec_map.insert(ld, vec![(v, 0u8)]);
@@ -225,7 +225,7 @@ impl ShaderState {
             let dref = srcs.iter().find(|s| s.src_type == nir_tex_src_comparator && !is_fetch).map(|s| s.src.as_def().index);
             if is_txl || has_w || has_bias || is_ms || fetch_lod || fetch_w || dref.is_some() {
                 let ld = srcs.iter().find(|s| s.src_type == nir_tex_src_lod || s.src_type == nir_tex_src_bias).map(|s| s.src.as_def().index).unwrap_or(cd);
-                if let Some(&bits) = self.consts.get(&ld).filter(|_| is_txl || has_bias) {
+                if let Some(&bits) = self.nir.consts.get(&ld).filter(|_| is_txl || has_bias) {
                     if !self.sel.vec_map.contains_key(&ld) {
                         let v = self.konst(bits);
                         self.sel.vec_map.insert(ld, vec![(v, 0u8)]);
@@ -320,7 +320,7 @@ impl ShaderState {
 
     /// A def's constant bits, if it is a scalar constant.
     fn scalar_const(&self, d: u32) -> Option<u32> {
-        self.consts.get(&d).copied().filter(|_| !self.sel.vec_map.contains_key(&d))
+        self.nir.consts.get(&d).copied().filter(|_| !self.sel.vec_map.contains_key(&d))
     }
 
     /// Component `c` of `d` as (register, component), or the constant's bits.
@@ -363,7 +363,7 @@ impl ShaderState {
             let first = if alu.op == nir_op_bcsel { 1 } else { 0 };
             for sr in &alu.srcs_as_slice()[first..] {
                 let d = sr.src.as_def().index;
-                let bits = match self.consts.get(&d) {
+                let bits = match self.nir.consts.get(&d) {
                     Some(&b) if !self.sel.vec_map.contains_key(&d) => b,
                     _ => continue,
                 };
@@ -526,7 +526,7 @@ impl ShaderState {
                             .then(|| (0..2).find(|&k| zero(1 - k) && !zero(k)))
                             .flatten()
                             .map(|k| pairs[k]);
-                        self.prod.insert(alu.def.index, (alu.op, pairs));
+                        self.nir.prod.insert(alu.def.index, (alu.op, pairs));
                         match keep {
                             Some(v) => { self.sel.vec_map.insert(alu.def.index, vec![v]); }
                             None => self.sel.prog.push(BorgInstr { mnem, dst: alu.def.index, srcs, swz, imm: 0 }),
@@ -711,12 +711,12 @@ impl ShaderState {
             nir_intrinsic_load_input | nir_intrinsic_load_point_coord if self.stage != Stage::Vertex => self.frag_input(intr),
             nir_intrinsic_load_push_constant => self.push_constant(intr),
             nir_intrinsic_vulkan_resource_index => {
-                self.res_binding.insert(intr.def.index, intr.get_const_index(NIR_INTRINSIC_BINDING));
+                self.nir.res_binding.insert(intr.def.index, intr.get_const_index(NIR_INTRINSIC_BINDING));
             }
             nir_intrinsic_load_vulkan_descriptor => {
                 self.vert.descriptor_defs.insert(intr.def.index);
-                if let Some(&b) = self.res_binding.get(&intr.get_src(0).as_def().index) {
-                    self.res_binding.insert(intr.def.index, b);
+                if let Some(&b) = self.nir.res_binding.get(&intr.get_src(0).as_def().index) {
+                    self.nir.res_binding.insert(intr.def.index, b);
                 }
             }
             nir_intrinsic_load_ssbo | nir_intrinsic_store_ssbo => self.ssbo(intr),
@@ -826,7 +826,7 @@ impl ShaderState {
             (self.konst(1), 0)
         } else {
             let d = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0);
-            match self.consts.get(&d.0) {
+            match self.nir.consts.get(&d.0) {
                 Some(&b) if !self.sel.vec_map.contains_key(&d.0) => (self.konst(b), 0),
                 _ => d,
             }
@@ -1161,10 +1161,10 @@ impl ShaderState {
         let (bsrc, osrc) = if store { (1, 2) } else { (0, 1) };
         let mut bd = resolve_vm(&self.sel.vec_map, intr.get_src(bsrc).as_def().index, 0).0;
         for _ in 0..8 {
-            if self.res_binding.contains_key(&bd) { break; }
-            match self.prod.get(&bd) { Some((_, srcs)) if !srcs.is_empty() => bd = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0, _ => break }
+            if self.nir.res_binding.contains_key(&bd) { break; }
+            match self.nir.prod.get(&bd) { Some((_, srcs)) if !srcs.is_empty() => bd = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0, _ => break }
         }
-        let binding = self.res_binding.get(&bd).copied().unwrap_or(0);
+        let binding = self.nir.res_binding.get(&bd).copied().unwrap_or(0);
         let n = if store { intr.get_src(0).num_components() as u32 } else { intr.def.num_components as u32 };
         let (base, lim) = self.binding_regs(binding);
         // The descriptor's own offset component (a dynamic buffer's) is in the table's base: 0.
@@ -1344,7 +1344,7 @@ impl ShaderState {
         let (base_words, stride_words) = match input_slot
             .map(|l| Some((16 + 144 * l as i32, 4i32)))
             .unwrap_or_else(|| decompose_vertex_offset(
-                &self.sel.vec_map, &self.prod, &self.consts, &self.vert.descriptor_defs,
+                &self.sel.vec_map, &self.nir.prod, &self.nir.consts, &self.vert.descriptor_defs,
                 self.vert.vertex_id_def.unwrap_or(u32::MAX), offset_def,
             )) {
             Some(bs) => bs,
@@ -1357,10 +1357,10 @@ impl ShaderState {
         let base_words = if base_words >= 0 && !is_input {
             let mut d = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0).0;
             for _ in 0..8 {
-                if self.res_binding.contains_key(&d) { break; }
-                match self.prod.get(&d) { Some((_, srcs)) if !srcs.is_empty() => d = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0, _ => break }
+                if self.nir.res_binding.contains_key(&d) { break; }
+                match self.nir.prod.get(&d) { Some((_, srcs)) if !srcs.is_empty() => d = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0, _ => break }
             }
-            let b = self.res_binding.get(&d).copied().unwrap_or(0);
+            let b = self.nir.res_binding.get(&d).copied().unwrap_or(0);
             if b == 0 { base_words } else { base_words + 16384 * window_slot(b as u32) as i32 }
         } else {
             base_words
@@ -1431,7 +1431,7 @@ impl ShaderState {
         // A scalar constant stored directly has no register yet: give it a window word.
         for c in 0..ncomp {
             let d = resolve_vm(&self.sel.vec_map, src, c as u8).0;
-            let bits = match self.consts.get(&d) {
+            let bits = match self.nir.consts.get(&d) {
                 Some(&b) if !self.sel.vec_map.contains_key(&d) => b,
                 _ => continue,
             };
@@ -1600,7 +1600,7 @@ impl ShaderState {
                         self.loop_mark(m.mnem, id, lv[id], loops.uniform[id]);
                         continue;
                     }
-                    let cond = m.cond.map(|c| match self.consts.get(&c) {
+                    let cond = m.cond.map(|c| match self.nir.consts.get(&c) {
                         Some(&b) if !self.sel.vec_map.contains_key(&c) => (self.konst(b), 0),
                         _ => resolve_vm(&self.sel.vec_map, c, 0),
                     });
