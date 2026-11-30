@@ -12,6 +12,9 @@ pub(crate) type Comp = (u32, u8);
 /// Per NIR def, the value component each of its components stands for.
 pub(crate) type CompMap = crate::HashMap<u32, Vec<Comp>>;
 
+/// Per NIR def, the ALU op that produced it and that op's sources.
+pub(crate) type Producers = crate::HashMap<u32, (compiler::bindings::nir_op, Vec<Comp>)>;
+
 /// An instruction that changes memory or state: kept without a used result, never reordered.
 pub(crate) fn has_effect(i: &BorgInstr) -> bool {
     i.dst == NO_DST || matches!(i.mnem, Mnem::Op(Op::AmoaddW | Op::AmoswapW | Op::AmoxorW | Op::AmoandW | Op::AmoorW

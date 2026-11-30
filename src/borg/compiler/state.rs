@@ -1,7 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! ShaderState, the compile state of one shader, and the Selector that creates its instructions.
-use crate::{Comp, CompMap};
+use crate::{Comp, CompMap, Producers};
 use crate::config::Flags;
 use crate::opcodes::Op;
 use crate::Mnem;
@@ -119,7 +119,7 @@ pub struct ShaderState {
     /// nir_opt_large_constants' data, fetched a row of four words per TEX.
     pub cdata: Vec<u32>,
     pub res_binding: HashMap<u32, u32>,
-    pub prod: HashMap<u32, (nir_op, Vec<Comp>)>,
+    pub prod: Producers,
     pub tex_dsts: HashSet<u32>,
     pub fattr_dsts: HashSet<u32>,
     pub one_vreg: Option<u32>,

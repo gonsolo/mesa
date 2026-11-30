@@ -1,7 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Instruction selection: NIR ALU, texture and intrinsic instructions to BorgInstr.
-use crate::{Comp, CompMap};
+use crate::{Comp, CompMap, Producers};
 use crate::opcodes::{CSR_DISCARD, CSR_OUT_C0, CSR_OUT_DEPTH, CSR_OUT_POS0, CSR_SAMPLE_MASK};
 use crate::compute::Val;
 use crate::state::{ShaderState, Stage};
@@ -30,7 +30,7 @@ const fn window_slot(flat: u32) -> u32 {
 
 fn decompose_vertex_offset(
     vec_map: &CompMap,
-    prod: &crate::HashMap<u32, (nir_op, Vec<Comp>)>,
+    prod: &Producers,
     consts: &crate::HashMap<u32, u32>,
     descriptor_defs: &crate::HashSet<u32>,
     vertex_id_def: u32,
@@ -38,7 +38,7 @@ fn decompose_vertex_offset(
 ) -> Option<(i32, i32)> {
     fn walk(
         vec_map: &CompMap,
-        prod: &crate::HashMap<u32, (nir_op, Vec<Comp>)>,
+        prod: &Producers,
         consts: &crate::HashMap<u32, u32>,
         descriptor_defs: &crate::HashSet<u32>,
         vertex_id_def: u32,
