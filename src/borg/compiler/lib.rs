@@ -63,7 +63,6 @@ extern "C" {
     pub(crate) fn borgc_capture(nir: *const nir_shader, kind: u32, vfetch: u32, out_select: i32);
 }
 
-/// Self-test: confirms the Rust crate is linked and callable across the FFI.
 /// Little-endian words of `b`, the last one zero-padded.
 pub fn words(b: &[u8]) -> Vec<u32> {
     b.chunks(4).map(|c| {
@@ -73,6 +72,7 @@ pub fn words(b: &[u8]) -> Vec<u32> {
     }).collect()
 }
 
+/// Self-test: confirms the Rust crate is linked and callable across the FFI.
 #[no_mangle]
 pub extern "C" fn borgc_selftest() -> u32 {
     0xB0_06
