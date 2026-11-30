@@ -19,7 +19,8 @@ pub fn num_varyings(b: &[u8]) -> u32 {
     if b.len() < 6 || b[5] & 1 == 0 {
         return 0;
     }
-    let at = 6 + 4 * b[0] as usize + b[3] as usize + 5 * b[4] as usize;
+    let words = b[0] as usize | ((b[5] >> 1) as usize) << 8;
+    let at = 6 + 4 * words + b[3] as usize + 5 * b[4] as usize;
     b.get(at).map_or(0, |&n| n as u32)
 }
 
@@ -110,5 +111,14 @@ mod tests {
         b[5] = 0;
         assert_eq!(num_varyings(&b), 0);
         assert_eq!(num_varyings(&b[..4]), 0);
+    }
+
+    #[test]
+    fn varyings_follow_a_program_of_256_words_or_more() {
+        let mut b = vec![0u8; 6 + 4 * 300 + 1];
+        b[0] = 300u32 as u8;
+        b[5] = 1 | ((300 >> 8) << 1) as u8;
+        b[6 + 4 * 300] = 5;
+        assert_eq!(num_varyings(&b), 5);
     }
 }
