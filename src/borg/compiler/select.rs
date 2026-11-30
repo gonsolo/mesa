@@ -902,7 +902,9 @@ impl Selection<'_> {
     }
 
     /// Derivatives across the quad, one instruction per component.
+    /// DDX or DDY per component; the fine forms take each lane's own row or column (imm 1).
     unsafe fn derivative(&mut self, intr: &nir_intrinsic_instr, mnem: Op) {
+        let fine = matches!(intr.intrinsic, nir_intrinsic_ddx_fine | nir_intrinsic_ddy_fine) as u32;
         let src = intr.srcs_as_slice()[0].as_def().index;
         let n = intr.def.num_components as usize;
         let raw: Vec<u32> = (0..n)
@@ -910,7 +912,7 @@ impl Selection<'_> {
                 let (sd, sc) = resolve_vm(&self.sel.vec_map, src, c as u8);
                 let v = self.prog.next_vreg;
                 self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: v, srcs: vec![sd], swz: vec![sc], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: v, srcs: vec![sd], swz: vec![sc], imm: fine });
                 v
             })
             .collect();

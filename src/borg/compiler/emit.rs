@@ -6,7 +6,7 @@ use crate::encode::{emit_blob, encode, encode_csrw, encode_fattr, encode_imm, en
 use crate::state::{ShaderState, Stage};
 use crate::{BorgInstr, Loc};
 use crate::{HashMap, HashSet};
-use crate::opcodes::Op;
+use crate::opcodes::{Fields, Op};
 use crate::Mnem;
 
 pub struct Encoded {
@@ -58,9 +58,13 @@ impl Emitter<'_> {
     /// Any other instruction: a register per operand.
     fn instr(&mut self, i: &BorgInstr, rd: u8) {
         let o = operands(self.cx, self.alloc, i);
-        let w = match imm_form(i.mnem) {
-            Some(op) => encode_imm(op, rd, o.r[0], o.r[1], i.imm),
-            None => encode(i.mnem, rd, o.r[0], o.r[1], o.r[2]),
+        let w = match (imm_form(i.mnem), i.mnem) {
+            (Some(op), _) => encode_imm(op, rd, o.r[0], o.r[1], i.imm),
+            // DDX and DDY: imm 1 is the fine form.
+            (None, Mnem::Op(op @ (Op::Ddx | Op::Ddy))) => {
+                Some(op.encode(&Fields { rd: rd as u32, rs1: o.r[0] as u32, fine: i.imm, ..Default::default() }))
+            }
+            (None, _) => encode(i.mnem, rd, o.r[0], o.r[1], o.r[2]),
         };
         self.push(w);
     }

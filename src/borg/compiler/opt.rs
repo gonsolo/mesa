@@ -385,7 +385,7 @@ pub(crate) fn fuse_fmadd(
 pub(crate) fn classify_uniform(prog: &[BorgInstr], roots: &HashSet<u32>) -> HashSet<u32> {
     let mut uniform: HashSet<u32> = roots.clone();
     for i in prog {
-        if i.mnem == Op::Ddx || i.mnem == Op::Ddy {
+        if (i.mnem == Op::Ddx || i.mnem == Op::Ddy) && i.imm == 0 {
             uniform.insert(i.dst);
         } else if !i.srcs.is_empty() && i.srcs.iter().all(|s| uniform.contains(s)) {
             uniform.insert(i.dst);
