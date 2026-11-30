@@ -46,16 +46,7 @@ mod survey;
 
 use compiler::bindings::*;
 use config::Flags;
-use isel::resolve_vm;
 use state::ShaderState;
-
-/// Where a window shader finds its push words: the heap region's slot 33, past the 32 binding slots.
-pub(crate) const PUSH_WINDOW_WORDS: u32 = 16384 * 33;
-
-/// The heap region's slot of a flat descriptor: the 32 before the push words and spills (33, 34), then the rest.
-pub(crate) const fn window_slot(flat: u32) -> u32 {
-    if flat < 32 { 1 + flat } else { 3 + flat }
-}
 
 /// What the driver stages beside a graphics blob (borgc_info in borg_nir_passes.h).
 #[repr(C)]
@@ -65,65 +56,6 @@ pub struct BorgcInfo {
     pub spill_slots: u32,
     pub push_window: u32,
     pub sample_mask: u32,
-}
-
-fn decompose_vertex_offset(
-    vec_map: &crate::HashMap<u32, Vec<(u32, u8)>>,
-    prod: &crate::HashMap<u32, (nir_op, Vec<(u32, u8)>)>,
-    consts: &crate::HashMap<u32, u32>,
-    descriptor_defs: &crate::HashSet<u32>,
-    vertex_id_def: u32,
-    offset_def: u32,
-) -> Option<(i32, i32)> {
-    fn walk(
-        vec_map: &crate::HashMap<u32, Vec<(u32, u8)>>,
-        prod: &crate::HashMap<u32, (nir_op, Vec<(u32, u8)>)>,
-        consts: &crate::HashMap<u32, u32>,
-        descriptor_defs: &crate::HashSet<u32>,
-        vertex_id_def: u32,
-        d: u32,
-    ) -> Option<(i32, Option<i32>)> {
-        if d == vertex_id_def {
-            return Some((0, Some(1)));
-        }
-        if descriptor_defs.contains(&d) {
-            return Some((0, None));
-        }
-        if let Some(&v) = consts.get(&d) {
-            return Some((v as i32, None));
-        }
-        // A constant already mapped to a register by alu().
-        if let Some((&k, _)) = vec_map.iter().find(|(k, c)| consts.contains_key(k) && c.first() == Some(&(d, 0))) {
-            return Some((consts[&k] as i32, None));
-        }
-        let (op, srcs) = prod.get(&d)?;
-        match *op {
-            nir_op_iadd if srcs.len() == 2 => {
-                let (c0, s0) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, srcs[0].0)?;
-                let (c1, s1) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, srcs[1].0)?;
-                let stride = match (s0, s1) {
-                    (Some(s), None) | (None, Some(s)) => Some(s),
-                    (None, None) => None,
-                    (Some(_), Some(_)) => return None, // two dynamic terms: not this shape
-                };
-                Some((c0 + c1, stride))
-            }
-            nir_op_ishl if srcs.len() == 2 && srcs[0].0 == vertex_id_def => {
-                Some((0, Some(1i32 << *consts.get(&srcs[1].0)?)))
-            }
-            _ => None,
-        }
-    }
-    let (d, _) = resolve_vm(vec_map, offset_def, 0);
-    let (base, stride) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, d)?;
-    if base % 4 != 0 {
-        return None;
-    }
-    let stride = stride.unwrap_or(0);
-    if stride % 4 != 0 {
-        return None;
-    }
-    Some((base / 4, stride / 4))
 }
 
 extern "C" {

@@ -12,11 +12,79 @@ use crate::HashMap;
 const VB_SLOT0: u32 = 128;
 use crate::cf::{collect_cf_marks, CfMark};
 use crate::epilogue::packed_layout;
-use crate::{decompose_vertex_offset, resolve_vm, BorgInstr, Loc, NO_DST, PUSH_WINDOW_WORDS};
+use crate::isel::resolve_vm;
+use crate::{BorgInstr, Loc, NO_DST};
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 use crate::opcodes::Op;
 use crate::Mnem;
+
+/// Where a window shader finds its push words: the heap region's slot 33, past the 32 binding slots.
+const PUSH_WINDOW_WORDS: u32 = 16384 * 33;
+
+/// The heap region's slot of a flat descriptor: the 32 before the push words and spills (33, 34), then the rest.
+const fn window_slot(flat: u32) -> u32 {
+    if flat < 32 { 1 + flat } else { 3 + flat }
+}
+
+fn decompose_vertex_offset(
+    vec_map: &crate::HashMap<u32, Vec<(u32, u8)>>,
+    prod: &crate::HashMap<u32, (nir_op, Vec<(u32, u8)>)>,
+    consts: &crate::HashMap<u32, u32>,
+    descriptor_defs: &crate::HashSet<u32>,
+    vertex_id_def: u32,
+    offset_def: u32,
+) -> Option<(i32, i32)> {
+    fn walk(
+        vec_map: &crate::HashMap<u32, Vec<(u32, u8)>>,
+        prod: &crate::HashMap<u32, (nir_op, Vec<(u32, u8)>)>,
+        consts: &crate::HashMap<u32, u32>,
+        descriptor_defs: &crate::HashSet<u32>,
+        vertex_id_def: u32,
+        d: u32,
+    ) -> Option<(i32, Option<i32>)> {
+        if d == vertex_id_def {
+            return Some((0, Some(1)));
+        }
+        if descriptor_defs.contains(&d) {
+            return Some((0, None));
+        }
+        if let Some(&v) = consts.get(&d) {
+            return Some((v as i32, None));
+        }
+        // A constant already mapped to a register by alu().
+        if let Some((&k, _)) = vec_map.iter().find(|(k, c)| consts.contains_key(k) && c.first() == Some(&(d, 0))) {
+            return Some((consts[&k] as i32, None));
+        }
+        let (op, srcs) = prod.get(&d)?;
+        match *op {
+            nir_op_iadd if srcs.len() == 2 => {
+                let (c0, s0) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, srcs[0].0)?;
+                let (c1, s1) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, srcs[1].0)?;
+                let stride = match (s0, s1) {
+                    (Some(s), None) | (None, Some(s)) => Some(s),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => return None, // two dynamic terms: not this shape
+                };
+                Some((c0 + c1, stride))
+            }
+            nir_op_ishl if srcs.len() == 2 && srcs[0].0 == vertex_id_def => {
+                Some((0, Some(1i32 << *consts.get(&srcs[1].0)?)))
+            }
+            _ => None,
+        }
+    }
+    let (d, _) = resolve_vm(vec_map, offset_def, 0);
+    let (base, stride) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, d)?;
+    if base % 4 != 0 {
+        return None;
+    }
+    let stride = stride.unwrap_or(0);
+    if stride % 4 != 0 {
+        return None;
+    }
+    Some((base / 4, stride / 4))
+}
 
 /// Whether borgc selects texture op `op` in `stage`: what needs derivatives only in fragment
 /// shaders, compute only what it has been measured with.
@@ -1292,7 +1360,7 @@ impl ShaderState {
                 match self.prod.get(&d) { Some((_, srcs)) if !srcs.is_empty() => d = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0, _ => break }
             }
             let b = self.res_binding.get(&d).copied().unwrap_or(0);
-            if b == 0 { base_words } else { base_words + 16384 * crate::window_slot(b as u32) as i32 }
+            if b == 0 { base_words } else { base_words + 16384 * window_slot(b as u32) as i32 }
         } else {
             base_words
         };

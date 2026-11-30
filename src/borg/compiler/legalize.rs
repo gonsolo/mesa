@@ -141,7 +141,7 @@ impl ShaderState {
         let mut front = Vec::new();
         for d in need {
             let (v, c) = match self.sel.vec_map.get(&d) {
-                Some(_) => crate::resolve_vm(&self.sel.vec_map, d, 0),
+                Some(_) => crate::isel::resolve_vm(&self.sel.vec_map, d, 0),
                 // A vertex shader's konst(0) is built where selection stands: here, after the uses.
                 None if self.consts[&d] == 0 && self.stage == Stage::Vertex => (self.materialize(&mut front, 0), 0),
                 None => (self.konst(self.consts[&d]), 0),
