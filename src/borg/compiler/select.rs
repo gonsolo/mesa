@@ -10,7 +10,8 @@ use crate::HashMap;
 
 /// The first binding of a pulled vertex buffer (borg_nir_passes.h BORG_VB_SLOT0).
 const VB_SLOT0: u32 = 128;
-use crate::{collect_cf_marks, decompose_vertex_offset, packed_layout, CfMark, resolve_vm, BorgInstr, Loc, NO_DST, PUSH_WINDOW_WORDS};
+use crate::cf::{collect_cf_marks, CfMark};
+use crate::{decompose_vertex_offset, packed_layout, resolve_vm, BorgInstr, Loc, NO_DST, PUSH_WINDOW_WORDS};
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 use crate::opcodes::Op;
@@ -1473,7 +1474,7 @@ impl ShaderState {
     pub unsafe fn select_entry(&mut self, entry: *mut nir_function_impl) {
         let mut cf_marks: crate::HashMap<usize, Vec<CfMark>> =
             crate::HashMap::default();
-        let mut loops = crate::Loops::default();
+        let mut loops = crate::cf::Loops::default();
         // A quad may hold several workgroups, and lanes load at different times.
         nir_divergence_analysis_impl(entry, nir_divergence_multiple_workgroup_per_compute_subgroup | nir_divergence_uniform_load_tears);
         collect_cf_marks((*entry).iter_body(), &mut cf_marks, &mut loops, None);
