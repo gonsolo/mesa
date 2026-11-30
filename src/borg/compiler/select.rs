@@ -596,13 +596,13 @@ impl Selection<'_> {
             // a < b  ->  FSTEP(b - a)
             nir_op_flt | nir_op_slt => {
                 let d = self.prog.fsub(b, a);
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: alu.def.index, srcs: vec![d], swz: vec![0], imm: 0 });
+                self.fstep_into(alu.def.index, (d, 0));
             }
             nir_op_fge | nir_op_sge => {
                 let d = self.prog.fsub(b, a);
                 let st = self.prog.next_vreg; self.prog.next_vreg += 1;
                 let nst = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: st, srcs: vec![d], swz: vec![0], imm: 0 });
+                self.fstep_into(st, (d, 0));
                 self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: nst, srcs: vec![st], swz: vec![0], imm: 0 });
                 let one = self.one();
                 self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![one, nst], swz: vec![0, 0], imm: 0 });
@@ -612,8 +612,8 @@ impl Selection<'_> {
                 let dba = self.prog.fsub(b, a);
                 let s1 = self.prog.next_vreg; self.prog.next_vreg += 1;
                 let s2 = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s1, srcs: vec![dab], swz: vec![0], imm: 0 });
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s2, srcs: vec![dba], swz: vec![0], imm: 0 });
+                self.fstep_into(s1, (dab, 0));
+                self.fstep_into(s2, (dba, 0));
                 self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
             }
             // a == b  ->  1 - (a != b)
@@ -624,8 +624,8 @@ impl Selection<'_> {
                 let s2 = self.prog.next_vreg; self.prog.next_vreg += 1;
                 let ne = self.prog.next_vreg; self.prog.next_vreg += 1;
                 let nne = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s1, srcs: vec![dab], swz: vec![0], imm: 0 });
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s2, srcs: vec![dba], swz: vec![0], imm: 0 });
+                self.fstep_into(s1, (dab, 0));
+                self.fstep_into(s2, (dba, 0));
                 self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: ne, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
                 self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: nne, srcs: vec![ne], swz: vec![0], imm: 0 });
                 let one = self.one();
@@ -646,10 +646,10 @@ impl Selection<'_> {
             (d, 0u8)
         };
         let bits = match alu.op {
-            nir_op_ieq => self.prog.pair(Op::Iseq, a, b),
+            nir_op_ieq => self.iseq(a, b),
             nir_op_ilt | nir_op_ult => self.prog.pair(lt, a, b),
             nir_op_ine => {
-                let e = self.prog.pair(Op::Iseq, a, b);
+                let e = self.iseq(a, b);
                 not(self, e)
             }
             _ => {
@@ -1616,6 +1616,40 @@ impl ShaderState {
         (z, 0)
     }
 
+    /// a == b as an integer 0 or 1: SLTIU 1 of their XOR (RISC-V's seqz), XORI with a small
+    /// constant, or of one against 0.
+    pub(crate) fn iseq(&mut self, a: Comp, b: Comp) -> Comp {
+        let small = |b: Option<u32>| b.filter(|&b| (b as i32) >= -2048 && (b as i32) < 2048);
+        let x = match (small(self.bits_of(a.0)), small(self.bits_of(b.0))) {
+            (_, Some(0)) => a,
+            (Some(0), _) => b,
+            (_, Some(k)) | (Some(k), None) => {
+                let x = if small(self.bits_of(b.0)).is_some() { a } else { b };
+                let d = self.prog.fresh();
+                self.prog.instrs.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![x.0], swz: vec![x.1], imm: k & 0xFFF });
+                (d, 0)
+            }
+            (None, None) => self.prog.pair(Op::Ixor, a, b),
+        };
+        let d = self.prog.fresh();
+        self.prog.instrs.push(BorgInstr { mnem: Op::Sltiu.into(), dst: d, srcs: vec![x.0], swz: vec![x.1], imm: 1 });
+        (d, 0)
+    }
+
+    /// 1.0 where x is above zero, else 0.0: a float is, exactly when its bits as a signed word are
+    /// (SLT x0 < x, then I2F).
+    pub(crate) fn fstep_into(&mut self, dst: u32, x: Comp) {
+        let (z, t) = (self.x0().0, self.prog.fresh());
+        self.prog.instrs.push(BorgInstr { mnem: Op::Slt.into(), dst: t, srcs: vec![z, x.0], swz: vec![0, x.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::I2f.into(), dst, srcs: vec![t], swz: vec![0], imm: 0 });
+    }
+
+    pub(crate) fn fstep(&mut self, x: Comp) -> u32 {
+        let d = self.prog.fresh();
+        self.fstep_into(d, x);
+        d
+    }
+
     /// Varying `index` of the three corners as a0, a1 - a0 and a2 - a0: the corners are lanes 0-2,
     /// so the coarse derivatives are the differences, and a constant interpolates exactly.
     pub(crate) fn sout_varying(&mut self, v: u32, index: u32) {
@@ -1732,7 +1766,7 @@ impl ShaderState {
         let mut rest = one;
         for &lk in &lam {
             let n = self.prog.op0(Op::Fneg, vec![lk]);
-            let out = self.prog.op0(Op::Fstep, vec![n]);
+            let out = self.fstep((n, 0));
             let inn = not(self, out);
             rest = self.prog.op0(Op::Fmul, vec![rest, inn]);
         }

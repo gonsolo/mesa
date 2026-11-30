@@ -55,7 +55,7 @@ impl ShaderState {
         for k in 0..2 {
             let x = self.interpolated(base + k);
             let (xl, xh) = (self.prog.op0(Op::Fadd, vec![x, lo_edge]), self.prog.fsub((x, 0), (hi_edge, 0)));
-            let (lo, hi) = (self.prog.op0(Op::Fstep, vec![xl]), self.prog.op0(Op::Fstep, vec![xh]));
+            let (lo, hi) = (self.fstep((xl, 0)), self.fstep((xh, 0)));
             let i = self.prog.fsub((lo, 0), (hi, 0));
             inside = Some(match inside { None => i, Some(p) => self.prog.op0(Op::Fmul, vec![p, i]) });
         }
@@ -112,16 +112,16 @@ impl ShaderState {
                     // upper: x -= step(x - 64) * (x - 64)
                     let neg_hi = self.konst((-64.0f32).to_bits());
                     let t = self.prog.op0(Op::Fadd, vec![x, neg_hi]);
-                    let c = self.prog.op0(Op::Fstep, vec![t]);
+                    let c = self.fstep((t, 0));
                     let ct = self.prog.op0(Op::Fmul, vec![c, t]);
                     let nct = self.prog.op0(Op::Fneg, vec![ct]);
                     let x = self.prog.op0(Op::Fadd, vec![x, nct]);
                     // lower: x += step(1 - x) * (1 - x); 1.0 = step(dx * dx), as the window has no word left
                     let dd = self.prog.op0(Op::Fmul, vec![d[0], d[0]]);
-                    let one = self.prog.op0(Op::Fstep, vec![dd]);
+                    let one = self.fstep((dd, 0));
                     let nx = self.prog.op0(Op::Fneg, vec![x]);
                     let t2 = self.prog.op0(Op::Fadd, vec![nx, one]);
-                    let c2 = self.prog.op0(Op::Fstep, vec![t2]);
+                    let c2 = self.fstep((t2, 0));
                     let m2 = self.prog.op0(Op::Fmul, vec![c2, t2]);
                     let x = self.prog.op0(Op::Fadd, vec![x, m2]);
                     (x, 0u8)
@@ -178,7 +178,7 @@ impl ShaderState {
                             let c127 = self.konst(127.0f32.to_bits());
                             let c05 = self.konst(0.5f32.to_bits());
                             let t = self.prog.op0(Op::Fmul, vec![x, c127]);
-                            let s = self.prog.op0(Op::Fstep, vec![t]);
+                            let s = self.fstep((t, 0));
                             let nh = self.prog.op0(Op::Fneg, vec![c05]);
                             let hh = self.prog.op0(Op::Fadd, vec![s, nh]);
                             let u = self.prog.op0(Op::Fadd, vec![t, hh]);
@@ -199,7 +199,7 @@ impl ShaderState {
             for k in 1..n {
                 if k == 2 { kreg = self.prog.op0(Op::Iadd, vec![one, one]); }
                 if k == 3 { kreg = self.prog.op0(Op::Iadd, vec![kreg, one]); }
-                let hit = self.prog.op0(Op::Iseq, vec![idx, kreg]);
+                let hit = self.iseq((idx, 0), (kreg, 0)).0;
                 let diff = self.prog.op0(Op::Isub, vec![vals[k], acc]);
                 let term = self.prog.op0(Op::Imul, vec![hit, diff]);
                 acc = self.prog.op0(Op::Iadd, vec![acc, term]);
@@ -244,7 +244,7 @@ impl ShaderState {
                     let cmax = self.konst((((1u32 << (bits - 1)) - 1) as f32).to_bits());
                     let c05 = self.konst(0.5f32.to_bits());
                     let t = self.prog.op(Op::Fmul, vec![x, cmax], vec![xc, 0]);
-                    let st = self.prog.op(Op::Fstep, vec![t], vec![0]);
+                    let st = self.fstep((t, 0));
                     let nh = self.prog.op(Op::Fneg, vec![c05], vec![0]);
                     let hh = self.prog.op(Op::Fadd, vec![st, nh], vec![0, 0]);
                     let u = self.prog.op(Op::Fadd, vec![t, hh], vec![0, 0]);
@@ -285,7 +285,7 @@ impl ShaderState {
             let zero = self.prog.op0(Op::Isub, vec![idx, idx]);
             let four_w = self.konst(4);
             let four = self.prog.op0(Op::Iadd, vec![four_w, zero]);
-            let hit = self.prog.op0(Op::Iseq, vec![idx, four]);
+            let hit = self.iseq((idx, 0), (four, 0)).0;
             for w in 0..2 {
                 let lo = words[w].unwrap_or(zero);
                 let hi = words[w + 2].unwrap_or(zero);

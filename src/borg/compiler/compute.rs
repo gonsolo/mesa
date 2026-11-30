@@ -282,7 +282,7 @@ impl Selection<'_> {
         let a = resolve_vm(&self.sel.vec_map, s[0].src.as_def().index, s[0].swizzle[0]);
         let b = resolve_vm(&self.sel.vec_map, s[1].src.as_def().index, s[1].swizzle[0]);
         let d = self.prog.fsub(b, a);
-        let lt = self.prog.opc(Op::Fstep, &[(d, 0)]);
+        let lt = self.fstep((d, 0));
         let v = if alu.op == nir_op_fmin { self.select((lt, 0), a, b) } else { self.select((lt, 0), b, a) };
         self.sel.vec_map.insert(alu.def.index, vec![(v, 0)]);
     }
@@ -300,11 +300,19 @@ impl Selection<'_> {
         self.sel.vec_map.insert(alu.def.index, comps);
     }
 
+    fn int_eq(&mut self, a: Val, b: Val) -> Val {
+        if let (Val::K(x), Val::K(y)) = (a, b) {
+            return Val::K((x == y) as u32);
+        }
+        let (a, b) = (self.vreg(a), self.vreg(b));
+        let r = self.iseq(a, b);
+        Val::R(r.0, r.1)
+    }
+
     fn int(&mut self, mnem: Op, a: Val, b: Val) -> Val {
         match (mnem, a, b) {
             (_, Val::K(x), Val::K(y)) => Val::K(match mnem {
                 Op::Islt => ((x as i32) < (y as i32)) as u32,
-                Op::Iseq => (x == y) as u32,
                 Op::Iand => x & y,
                 Op::Ior => x | y,
                 _ => x ^ y,
@@ -361,11 +369,11 @@ impl Selection<'_> {
                 self.int(Op::Iand, ge, ge_ord)
             }
             nir_op_feq | nir_op_seq => {
-                let eq = if same { Val::K(1) } else { self.int(Op::Iseq, ka, kb) };
+                let eq = if same { Val::K(1) } else { self.int_eq(ka, kb) };
                 self.int(Op::Iand, eq, eq_ord)
             }
             _ => {
-                let eq = if same { Val::K(1) } else { self.int(Op::Iseq, ka, kb) };
+                let eq = if same { Val::K(1) } else { self.int_eq(ka, kb) };
                 let eq = self.int(Op::Iand, eq, eq_ord);
                 self.int(Op::Ixor, eq, Val::K(1))
             }

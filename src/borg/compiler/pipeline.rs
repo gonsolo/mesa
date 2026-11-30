@@ -185,68 +185,12 @@ impl ShaderState {
         dce(&mut self.prog.instrs, &self.prog.out_roots);
     }
 
-    /// FMA fusion, scheduling for pressure, the ISA v2 forms, legalization, then scheduling for latency.
+    /// FMA fusion, scheduling for pressure, legalization, then scheduling for latency.
     fn schedule_and_legalize(&mut self) {
         fuse_fmadd(&mut self.prog.instrs, &self.prog.out_roots, &self.prog.no_contract);
         schedule_for_pressure(&mut self.prog.instrs, &self.prog.out_roots);
-        self.iseq_forms();
-        self.fstep_forms();
         self.legalize();
         schedule_for_latency(&mut self.prog.instrs, &self.prog.out_roots);
-    }
-
-    /// ISA v2 (B8 step 15): ISEQ as XOR (XORI for a small constant) and SLTIU 1; SEQZ against 0.
-    fn iseq_forms(&mut self) {
-        if !self.prog.instrs.iter().any(|i| i.mnem == Op::Iseq) {
-            return;
-        }
-        let small = |b: Option<u32>| b.filter(|&b| (b as i32) >= -2048 && (b as i32) < 2048);
-        let mut out = Vec::with_capacity(self.prog.instrs.len());
-        for mut i in std::mem::take(&mut self.prog.instrs) {
-            if i.mnem != Op::Iseq {
-                out.push(i);
-                continue;
-            }
-            let (a, b) = ((i.srcs[0], i.swz[0]), (i.srcs[1], i.swz[1]));
-            let (ka, kb) = (small(self.bits_of(a.0)), small(self.bits_of(b.0)));
-            let (x, k) = match (ka, kb) {
-                (_, Some(k)) => (a, k),
-                (Some(k), None) => (b, k),
-                (None, None) => {
-                    let t = self.prog.fresh();
-                    out.push(BorgInstr { mnem: Op::Ixor.into(), dst: t, srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
-                    ((t, 0), 0)
-                }
-            };
-            let x = if k == 0 { x } else {
-                let t = self.prog.fresh();
-                out.push(BorgInstr { mnem: Op::Xori.into(), dst: t, srcs: vec![x.0], swz: vec![x.1], imm: k & 0xFFF });
-                (t, 0)
-            };
-            (i.mnem, i.srcs, i.swz, i.imm) = (Op::Sltiu.into(), vec![x.0], vec![x.1], 1);
-            out.push(i);
-        }
-        self.prog.instrs = out;
-    }
-
-    /// FSTEP as SLT from x0 and FCVT.S.W: 1.0 when the raw bits are a positive signed word.
-    fn fstep_forms(&mut self) {
-        if !self.prog.instrs.iter().any(|i| i.mnem == Op::Fstep) {
-            return;
-        }
-        let x0 = self.x0().0;
-        let mut out = Vec::with_capacity(self.prog.instrs.len());
-        for mut i in std::mem::take(&mut self.prog.instrs) {
-            if i.mnem != Op::Fstep {
-                out.push(i);
-                continue;
-            }
-            let (t, x) = (self.prog.fresh(), (i.srcs[0], i.swz[0]));
-            out.push(BorgInstr { mnem: Op::Slt.into(), dst: t, srcs: vec![x0, x.0], swz: vec![0, x.1], imm: 0 });
-            (i.mnem, i.srcs, i.swz) = (Op::I2f.into(), vec![t], vec![0]);
-            out.push(i);
-        }
-        self.prog.instrs = out;
     }
 
     /// `bits` in a register: ADDI, LUI, or LUI and ADDI.

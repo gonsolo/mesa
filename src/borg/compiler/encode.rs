@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_replaced_v1_forms_have_no_encoding() {
-        for m in [Op::Load, Op::Store, Op::Tex, Op::Texa, Op::Smask, Op::Fstep, Op::Attidx] {
+        for m in [Op::Load, Op::Store, Op::Tex, Op::Texa, Op::Smask, Op::Attidx] {
             assert!(encode(m.into(), 7, 5, 6, 0).is_none(), "{m:?}");
         }
     }

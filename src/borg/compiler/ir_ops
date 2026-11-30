@@ -8,7 +8,6 @@ fsub
 fmul
 fneg
 fmov
-fstep
 frcp
 iadd
 ishl
@@ -19,7 +18,6 @@ iand
 ior
 ixor
 islt
-iseq
 i2f
 f2i
 f2h
