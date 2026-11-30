@@ -184,7 +184,7 @@ impl ShaderState {
     pub fn new(regs: &'static [u8], stage: Stage, flags: Flags) -> Self {
         ShaderState {
             prog: Program::new(),
-            consts: Consts::new(regs, stage),
+            consts: Consts::new(regs),
             outs: DrawOutputs::default(),
             stage,
             flags,

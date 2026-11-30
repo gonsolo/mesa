@@ -210,21 +210,6 @@ pub fn build_blob(
         let cs: Vec<String> = cx.consts.cp.presets().iter().map(|(r, v)| format!("r{r}={v:#06x}")).collect();
         debug!("borgc: const regs (firmware-staged via MMIO): {}", cs.join(" "));
     }
-    let window = cx.window();
-    if !window.is_empty() && !is_vertex {
-        let cs: Vec<String> = window.iter().map(|(u, v)| format!("u{u}={v:#010x}")).collect();
-        debug!(
-            "borgc: draw-mode uniform consts (write to draw_fs_const_offset + 4*(u-20) before the draw): {}",
-            cs.join(" ")
-        );
-    }
-    if !window.is_empty() && is_vertex {
-        let cs: Vec<String> = window.iter().map(|(u, v)| format!("u{u}={v:#010x}")).collect();
-        debug!(
-            "borgc: draw-mode vertex window consts (write to draw_vs_const_offset + 4*(u-25) before the draw): {}",
-            cs.join(" ")
-        );
-    }
     if crate::config::env().dump_isa {
         let hex: Vec<String> = words.iter().map(|w| format!("{w:#010x}")).collect();
         eprintln!("borgc:   first words: {}", hex.join(" "));
@@ -247,10 +232,10 @@ pub fn build_blob(
         .max()
         .unwrap_or(0);
     let blob = emit_blob(words, &outputs, cx.consts.cp.presets(),
-                         Some((num_varyings, &window[..])));
+                         Some((num_varyings, &[])));
     debug!(
-        "borgc: .borg blob = {} bytes ({} instr, {} output regs, {} window consts, {} varyings)",
-        blob.len(), words.len(), outputs.len(), window.len(), num_varyings
+        "borgc: .borg blob = {} bytes ({} instr, {} output regs, {} varyings)",
+        blob.len(), words.len(), outputs.len(), num_varyings
     );
     if let Some(prefix) = &crate::config::env().emit_blob {
         let path = format!("{prefix}.{}.borg", if is_vertex { "vert" } else { "frag" });

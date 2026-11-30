@@ -167,7 +167,7 @@ impl ShaderState {
         self.sys_reads();
         self.address_and_immediates();
         if self.stage != Stage::Compute && self.prog.instrs.iter().any(|i| i.srcs.iter().any(|s| self.consts.kval.contains_key(s))) {
-            self.refuse(format!("more than {} constants", self.consts.win.max()));
+            self.refuse("a constant operand not built in code");
         }
         self.schedule_and_legalize();
         if self.stage == Stage::Fragment {
@@ -319,7 +319,6 @@ impl ShaderState {
         }
         debug!("borgc: {built} constant operand(s) by immediates");
         self.prog.instrs = out;
-        self.prune_window();
     }
 
     /// The RISC-V immediate form of an integer op with one small constant operand.

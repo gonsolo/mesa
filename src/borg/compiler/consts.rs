@@ -1,24 +1,21 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
-//! Where constants live: preset registers and the uniform window.
+//! Where constants live: preset registers, or code that builds them.
 
 use crate::state::{ShaderState, Stage};
 use crate::Program;
 use crate::{BorgInstr, Loc};
-use crate::{HashMap, HashSet};
+use crate::HashMap;
 use crate::opcodes::Op;
 use crate::Mnem;
 
-/// Constants a window takes past its own words; beyond them konst hands out placeholders.
-const OVERFLOW: usize = 64;
 
 /// Where the shader's constants live.
 pub struct Consts {
     /// The stage's preset registers and the constants they hold.
     pub cp: ConstPool,
-    /// The uniform window: constants and push words read through funct3.
-    pub win: Window,
-    /// Compute: each constant's placeholder vreg by its bits, and back; place_compute_consts places them.
+    /// Each constant's placeholder vreg by its bits, and back: const_immediates (draw shaders) or
+    /// place_compute_consts makes it code or a preset.
     pub kreg: HashMap<u32, u32>,
     pub kval: HashMap<u32, u32>,
     /// 1.0, once built.
@@ -26,49 +23,8 @@ pub struct Consts {
 }
 
 impl Consts {
-    pub fn new(regs: &'static [u8], stage: Stage) -> Self {
-        let win = if stage == Stage::Vertex { Window::vertex() } else { Window::fragment() };
-        Consts { cp: ConstPool::new(regs), win, kreg: HashMap::default(), kval: HashMap::default(), one: None }
-    }
-}
-
-/// A draw shader's uniform window: words u{base}.. in creation order. const_immediates builds
-/// them in code and prune_window drops the words no instruction reads any more.
-pub struct Window {
-    base: u8,
-    size: usize,
-    words: Vec<(u8, u32)>,
-    vregs: HashMap<u32, u32>,
-}
-
-impl Window {
-    pub fn fragment() -> Self {
-        Window { base: 20, size: 11, words: Vec::new(), vregs: HashMap::default() }
-    }
-
-    pub fn vertex() -> Self {
-        Window { base: 25, size: 6, words: Vec::new(), vregs: HashMap::default() }
-    }
-
-    /// The words a shader may have before konst hands out placeholders.
-    pub fn max(&self) -> usize {
-        self.size - 2 + OVERFLOW
-    }
-
-    /// The window word holding `bits`; None when the shader has more constants than fit.
-    pub fn word(&mut self, prog: &mut Program, bits: u32) -> Option<u32> {
-        if let Some(&v) = self.vregs.get(&bits) {
-            return Some(v);
-        }
-        if self.words.len() >= self.max() {
-            return None;
-        }
-        let u = self.base + self.words.len() as u8;
-        self.words.push((u, bits));
-        let v = prog.fresh();
-        prog.loc.insert(v, Loc::Uniform(u));
-        self.vregs.insert(bits, v);
-        Some(v)
+    pub fn new(regs: &'static [u8]) -> Self {
+        Consts { cp: ConstPool::new(regs), kreg: HashMap::default(), kval: HashMap::default(), one: None }
     }
 }
 
@@ -136,14 +92,6 @@ impl ConstPool {
 }
 
 impl ShaderState {
-    fn window_word(&mut self, bits: u32) -> u32 {
-        // Beyond the window: a placeholder const_immediates builds in code.
-        match self.consts.win.word(&mut self.prog, bits) {
-            Some(v) => v,
-            None => self.cs_const(bits),
-        }
-    }
-
     /// A preset register the driver fills with `bits`.
     pub(crate) fn preset(&mut self, bits: u32) -> u8 {
         self.consts.cp.preset(bits).unwrap_or_else(|| {
@@ -160,28 +108,21 @@ impl ShaderState {
         })
     }
 
-    /// A register holding `bits`: a window word in a fragment or vertex shader, which
-    /// const_immediates builds in code; a placeholder in a compute shader.
+    /// A register holding `bits`: a placeholder that later passes build in code or preset.
     pub fn konst(&mut self, bits: u32) -> u32 {
         match self.stage {
             Stage::Compute => self.cs_const(bits),
             Stage::Vertex if bits == 0 => self.consts.cp.zero(&mut self.prog),
-            _ => self.window_word(bits),
+            _ => self.cs_const(bits),
         }
     }
 
-    /// The window words the driver stages for the draw, (u, bits).
-    pub fn window(&self) -> Vec<(u8, u32)> {
-        self.consts.win.words.clone()
-    }
-
-    /// The bits a constant's register holds: a placeholder, a window word or a preset register.
+    /// The bits a constant's register holds: a placeholder or a preset register.
     pub fn bits_of(&self, v: u32) -> Option<u32> {
         if let Some(&b) = self.consts.kval.get(&v) {
             return Some(b);
         }
         match self.prog.loc.get(&v) {
-            Some(&Loc::Uniform(u)) => self.consts.win.words.iter().find(|&&(w, _)| w == u).map(|&(_, b)| b),
             Some(&Loc::Fixed(r)) => self.consts.cp.uniforms.iter().find(|&&(x, _)| x == r).map(|&(_, b)| b),
             _ => None,
         }
@@ -195,7 +136,7 @@ impl ShaderState {
         let v = match self.stage {
             Stage::Compute => self.cs_const(1.0f32.to_bits()),
             // A pinned register is not staged for a draw's vertex shader.
-            Stage::Vertex | Stage::Fragment => self.window_word(1.0f32.to_bits()),
+            Stage::Vertex | Stage::Fragment => self.cs_const(1.0f32.to_bits()),
             Stage::Other => {
                 let (v, reg) = (self.prog.fresh(), self.preset(1.0f32.to_bits()));
                 self.prog.loc.insert(v, crate::Loc::Fixed(reg));
@@ -291,26 +232,6 @@ impl ShaderState {
         Ok(())
     }
 
-    /// Drops the window words no instruction reads and renumbers the rest.
-    pub fn prune_window(&mut self) {
-        let used: HashSet<u32> = self.prog.instrs.iter().flat_map(|i| i.srcs.iter().copied()).collect();
-        let base = self.consts.win.base;
-        let mut renum: HashMap<u8, u8> = HashMap::default();
-        for (u, b) in std::mem::take(&mut self.consts.win.words) {
-            if self.consts.win.vregs.get(&b).is_some_and(|v| used.contains(v)) {
-                renum.insert(u, base + self.consts.win.words.len() as u8);
-                self.consts.win.words.push((renum[&u], b));
-            } else {
-                self.consts.win.vregs.remove(&b);
-            }
-        }
-        for m in self.prog.loc.values_mut() {
-            if let Loc::Uniform(u) = m {
-                *u = renum.get(u).copied().unwrap_or(*u);
-            }
-        }
-    }
-
 }
 
 #[cfg(test)]
@@ -330,41 +251,18 @@ mod tests {
     }
 
     #[test]
-    fn vertex_window_words_start_at_u25_and_dedupe() {
-        let mut c = cx(true);
-        let a = c.konst(0x3f80_0000);
-        assert_eq!(c.konst(0x3f80_0000), a);
-        c.konst(0x4000_0000);
-        assert_eq!(c.window(), [(25, 0x3f80_0000), (26, 0x4000_0000)]);
-        assert!(matches!(c.prog.loc[&a], crate::Loc::Uniform(25)));
-    }
-
-    #[test]
-    fn vertex_zero_is_r30_minus_r30_and_words_go_past_the_window() {
+    fn vertex_zero_is_r30_minus_r30() {
         let mut c = cx(true);
         let z = c.konst(0);
         assert_eq!((c.prog.instrs[0].mnem, c.konst(0)), (Mnem::Op(Op::Isub), z));
-        for b in 1..=7 {
-            c.konst(b);
-        }
-        assert_eq!(c.window().len(), 7);
     }
 
     #[test]
-    fn fragment_window_numbers_from_u20_and_dedupes() {
+    fn draw_constants_are_deduplicated_placeholders() {
         let mut c = cx(false);
         let (a, b) = (c.konst(5), c.konst(6));
-        assert_eq!((c.konst(5), c.window()), (a, vec![(20, 5), (21, 6)]));
-        assert!(matches!((c.prog.loc[&a], c.prog.loc[&b]), (crate::Loc::Uniform(20), crate::Loc::Uniform(21))));
-    }
-
-    #[test]
-    fn fragment_window_overflow_is_built_in_code() {
-        let mut c = cx(false);
-        let n = Window::fragment().max() as u32;
-        let vs: Vec<u32> = (0..=n).map(|b| c.konst(b)).collect();
-        assert!(c.refusal().is_ok());
-        assert_eq!(c.bits_of(vs[n as usize]), Some(n));
-        assert!(c.consts.kval.contains_key(&vs[n as usize]));
+        assert_eq!(c.konst(5), a);
+        assert_eq!((c.bits_of(a), c.bits_of(b)), (Some(5), Some(6)));
+        assert!(c.prog.instrs.is_empty() && !c.prog.loc.contains_key(&a));
     }
 }
