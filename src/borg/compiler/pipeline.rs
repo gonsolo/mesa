@@ -164,23 +164,41 @@ impl ShaderState {
     pub unsafe fn optimise(&mut self) {
         self.place_const_operands();
         self.sys_reads();
-        // Once before the window pool too: without it 24 of 137 replayed draw shaders grow by 13%.
-        self.tex_addresses();
-        if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
-            self.root_accesses();
-        }
-        self.const_immediates();
+        self.before_pool();
         self.pool_window();
-        dce(&mut self.sel.prog, &self.out_roots);
-        if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
-            self.root_accesses();
-        }
-        self.tex_addresses();
-        dce(&mut self.sel.prog, &self.out_roots);
-        self.const_immediates();
+        self.after_pool();
         if self.stage != Stage::Compute && self.sel.prog.iter().any(|i| i.srcs.iter().any(|s| self.cs.kval.contains_key(s))) {
             self.refuse(format!("more than {} constants", self.win.max()));
         }
+        self.schedule_and_legalize();
+        if self.stage == Stage::Fragment {
+            self.log_uniformity();
+        }
+    }
+
+    /// The address and immediate passes once before the window pool, so it takes only the words
+    /// left in the window: without them 24 of 137 replayed draw shaders grow by 13%.
+    fn before_pool(&mut self) {
+        self.tex_addresses();
+        if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
+            self.root_accesses();
+        }
+        self.const_immediates();
+    }
+
+    /// The same passes again after the pool, which fetches its words with TEX.
+    fn after_pool(&mut self) {
+        dce(&mut self.sel.prog, &self.out_roots);
+        if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
+            self.root_accesses();
+        }
+        self.tex_addresses();
+        dce(&mut self.sel.prog, &self.out_roots);
+        self.const_immediates();
+    }
+
+    /// FMA fusion, scheduling for pressure, the ISA v2 forms, legalization, then scheduling for latency.
+    fn schedule_and_legalize(&mut self) {
         let loc = &self.sel.loc;
         fuse_fmadd(&mut self.sel.prog, &self.out_roots, &|v| matches!(loc.get(&v), Some(Loc::Uniform(_))), &self.sel.no_contract);
         schedule_for_pressure(&mut self.sel.prog, &self.out_roots);
@@ -188,9 +206,6 @@ impl ShaderState {
         self.fstep_forms();
         self.legalize();
         schedule_for_latency(&mut self.sel.prog, &self.out_roots);
-        if self.stage == Stage::Fragment {
-            self.log_uniformity();
-        }
     }
 
     /// ISA v2 (B8 step 15): ISEQ as XOR (XORI for a small constant) and SLTIU 1; SEQZ against 0.
