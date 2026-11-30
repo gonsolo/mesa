@@ -87,6 +87,26 @@ fn decompose_vertex_offset(
     Some((base / 4, stride / 4))
 }
 
+/// What a texture instruction asks for besides its coordinate.
+struct TexForm {
+    coord: u32,
+    /// texelFetch, single or multisampled.
+    fetch: bool,
+    ms: bool,
+    txl: bool,
+    tg4: bool,
+    /// textureQueryLod.
+    lod: bool,
+    /// A third coordinate that is a layer or a 3D w, not a cube face.
+    w: bool,
+    bias: bool,
+    lod_src: Option<u32>,
+    fetch_lod: bool,
+    fetch_w: bool,
+    /// The comparison reference of a shadow sampler.
+    dref: Option<u32>,
+}
+
 /// Whether borgc selects texture op `op` in `stage`: what needs derivatives only in fragment
 /// shaders, compute only what it has been measured with.
 fn tex_op_ok(op: nir_texop, stage: Stage) -> bool {
@@ -184,7 +204,6 @@ impl ShaderState {
     }
 
     pub unsafe fn tex(&mut self, tex: &nir_tex_instr) {
-        let srcs = tex.srcs_as_slice();
         if tex.op == nir_texop_txs || tex.op == nir_texop_query_levels {
             self.tex_size(tex);
             return;
@@ -199,123 +218,147 @@ impl ShaderState {
             self.refuse(format!("texture op {}", tex.op));
             return;
         }
-        let (is_txl, is_txb, is_tg4, is_lod) = (tex.op == nir_texop_txl, tex.op == nir_texop_txb, tex.op == nir_texop_tg4, tex.op == nir_texop_lod);
-        // A multisampled image is an array of its sample planes: layer = array layer * 4 + sample.
-        let is_ms = tex.op == nir_texop_txf_ms;
-        let coord = srcs
-            .iter()
-            .find(|s| s.src_type == nir_tex_src_coord)
-            .map(|s| s.src.as_def().index);
-        if let Some(cd) = coord {
-            let (ud, uc) = resolve_vm(&self.sel.vec_map, cd, 0);
-            let is_fetch = tex.op == nir_texop_txf || is_ms;
-            // A 1D coordinate has no v: a fetch reuses u, a sample takes the centre of the one row.
-            let (vd, vc) = match (is_fetch, tex.coord_components) {
-                (true, 1) => (ud, uc),
-                (false, 1) => (self.konst(0.5f32.to_bits()), 0),
-                _ => resolve_vm(&self.sel.vec_map, cd, 1),
-            };
-            let is_cube = tex.sampler_dim == GLSL_SAMPLER_DIM_CUBE;
-            let has_w = !is_fetch && tex.coord_components >= 3 && !is_cube;
-            let has_bias = (is_txb || tex.op == nir_texop_tex) && !is_fetch && srcs.iter().any(|s| s.src_type == nir_tex_src_bias);
-            // texelFetch's level and its array layer (or 3D slice) reach the unit through TEXA.
-            let lod_src = srcs.iter().find(|s| s.src_type == nir_tex_src_lod).map(|s| s.src.as_def().index);
-            let fetch_lod = is_fetch && !is_ms && lod_src.is_some_and(|l| self.scalar_const(l) != Some(0));
-            let fetch_w = is_fetch && !is_ms && tex.coord_components == 3;
-            let dref = srcs.iter().find(|s| s.src_type == nir_tex_src_comparator && !is_fetch).map(|s| s.src.as_def().index);
-            if is_txl || has_w || has_bias || is_ms || fetch_lod || fetch_w || dref.is_some() {
-                let ld = srcs.iter().find(|s| s.src_type == nir_tex_src_lod || s.src_type == nir_tex_src_bias).map(|s| s.src.as_def().index).unwrap_or(cd);
-                if let Some(&bits) = self.nir.consts.get(&ld).filter(|_| is_txl || has_bias) {
-                    if !self.sel.vec_map.contains_key(&ld) {
-                        let v = self.konst(bits);
-                        self.sel.vec_map.insert(ld, vec![(v, 0u8)]);
-                    }
-                }
-                let wz = self.sel.next_vreg;
-                self.sel.next_vreg += 1;
-                self.sel.loc.insert(wz, Loc::Fixed(30));
-                self.frag.per_pixel_fixed.insert(wz);
-                let (lv, lc) = if is_txl || has_bias {
-                    resolve_vm(&self.sel.vec_map, ld, 0)
-                } else if let Some(l) = lod_src.filter(|_| fetch_lod) {
-                    self.scalar_of(l, 0).unwrap_or_else(|bits| (self.konst(bits), 0))
-                } else if is_fetch {
-                    (self.konst(0), 0)
-                } else {
-                    (wz, 0u8)
-                };
-                let (wv, wc) = if has_w {
-                    resolve_vm(&self.sel.vec_map, cd, 2)
-                } else if fetch_w {
-                    self.scalar_of(cd, 2).unwrap_or_else(|bits| (self.konst(bits), 0))
-                } else if let Some(m) = srcs.iter().find(|s| is_ms && s.src_type == nir_tex_src_ms_index) {
-                    let m = m.src.as_def().index;
-                    let layer = (tex.coord_components == 3).then(|| self.scalar_of(cd, 2));
-                    match (layer, self.scalar_const(m)) {
-                        (Some(Err(l)), Some(s)) => (self.konst(l * 4 + s), 0),
-                        (Some(l), _) => {
-                            let l = l.unwrap_or_else(|bits| (self.konst(bits), 0));
-                            let s = self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0));
-                            let (four, t, ls) = (self.konst(4), self.sel.fresh(), self.sel.fresh());
-                            self.sel.prog.push(BorgInstr { mnem: Op::Imul.into(), dst: t, srcs: vec![l.0, four], swz: vec![l.1, 0], imm: 0 });
-                            self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: ls, srcs: vec![t, s.0], swz: vec![0, s.1], imm: 0 });
-                            (ls, 0)
-                        }
-                        (None, _) => self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
-                    }
-                } else {
-                    (wz, 0u8)
-                };
-                let (dv, dc) = match dref {
-                    Some(d) => self.scalar_of(d, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
-                    None => (wz, 0u8),
-                };
-                self.sel.prog.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wv, lv, dv], swz: vec![wc, lc, dc], imm: 0 });
-            }
-            // Constant texel offsets: u in bits 26:23, v in 30:27, a 3D image's w in 31 and 20:18.
-            let off = match srcs.iter().find(|s| s.src_type == nir_tex_src_offset) {
-                None => 0,
-                Some(s) => {
-                    let d = s.src.as_def();
-                    let Some(lc) = d.parent_instr().as_load_const() else {
-                        self.refuse("a texel offset that is not constant");
-                        return;
-                    };
-                    (0..d.num_components as usize).fold(0u32, |b, c| {
-                        let o = unsafe { lc.values()[c].u32_ } & 15;
-                        b | match c { 0 => o << 23, 1 => o << 27, _ => (o & 8) << 28 | (o & 7) << 18 }
-                    })
-                }
-            };
-            let off = off | self.tex_slot(tex) | (dref.is_some() as u32) << 20;
-            let ctl = if is_tg4 {
-                // Operation 2 (gather) of the component in bits 19:18.
-                let bits = 2u32 << 16 | (tex.component() & 3) << 18;
-                self.konst(bits | off)
-            } else if is_lod {
-                // LOD mode 3: the level and lambda instead of texels.
-                self.konst(3u32 << 21 | off)
-            } else if has_bias {
-                // LOD mode 1: implicit LOD plus TEXA's bias.
-                self.konst(1u32 << 21 | off)
-            } else if is_fetch || is_txl {
-                self.konst(if is_txl { 2u32 << 21 } else { 1u32 << 16 } | off)
-            } else {
-                self.konst(off)
-            };
-            let ctl = self.tex_dyn_slot(tex, ctl);
-            let tex_v = self.sel.next_vreg;
-            self.sel.next_vreg += 1;
-            self.sel.prog.push(BorgInstr {
-                mnem: Op::Tex.into(), dst: tex_v, srcs: vec![ud, vd, ctl], swz: vec![uc, vc, 0],
-                imm: 0,
-            });
-            self.tex_dsts.insert(tex_v);
-            self.sel.vec_map.insert(
-                tex.def.index,
-                vec![(tex_v, 0), (tex_v, 1), (tex_v, 2), (tex_v, 3)],
-            );
+        let Some(f) = self.tex_form(tex) else { return };
+        let (ud, uc) = resolve_vm(&self.sel.vec_map, f.coord, 0);
+        // A 1D coordinate has no v: a fetch reuses u, a sample takes the centre of the one row.
+        let (vd, vc) = match (f.fetch, tex.coord_components) {
+            (true, 1) => (ud, uc),
+            (false, 1) => (self.konst(0.5f32.to_bits()), 0),
+            _ => resolve_vm(&self.sel.vec_map, f.coord, 1),
+        };
+        if f.txl || f.w || f.bias || f.ms || f.fetch_lod || f.fetch_w || f.dref.is_some() {
+            self.texa(tex, &f);
         }
+        let Some(off) = self.tex_offset(tex) else { return };
+        let ctl = self.tex_ctl(tex, &f, off);
+        let tex_v = self.sel.next_vreg;
+        self.sel.next_vreg += 1;
+        self.sel.prog.push(BorgInstr {
+            mnem: Op::Tex.into(), dst: tex_v, srcs: vec![ud, vd, ctl], swz: vec![uc, vc, 0],
+            imm: 0,
+        });
+        self.tex_dsts.insert(tex_v);
+        self.sel.vec_map.insert(
+            tex.def.index,
+            vec![(tex_v, 0), (tex_v, 1), (tex_v, 2), (tex_v, 3)],
+        );
+    }
+
+    /// The shape of a texture instruction with a coordinate; None without one.
+    unsafe fn tex_form(&self, tex: &nir_tex_instr) -> Option<TexForm> {
+        let srcs = tex.srcs_as_slice();
+        let coord = srcs.iter().find(|s| s.src_type == nir_tex_src_coord)?.src.as_def().index;
+        let (txl, txb) = (tex.op == nir_texop_txl, tex.op == nir_texop_txb);
+        let ms = tex.op == nir_texop_txf_ms;
+        let fetch = tex.op == nir_texop_txf || ms;
+        let lod_src = srcs.iter().find(|s| s.src_type == nir_tex_src_lod).map(|s| s.src.as_def().index);
+        Some(TexForm {
+            coord, fetch, ms, txl,
+            tg4: tex.op == nir_texop_tg4,
+            lod: tex.op == nir_texop_lod,
+            w: !fetch && tex.coord_components >= 3 && tex.sampler_dim != GLSL_SAMPLER_DIM_CUBE,
+            bias: (txb || tex.op == nir_texop_tex) && !fetch && srcs.iter().any(|s| s.src_type == nir_tex_src_bias),
+            lod_src,
+            // texelFetch's level and its array layer (or 3D slice) reach the unit through TEXA.
+            fetch_lod: fetch && !ms && lod_src.is_some_and(|l| self.scalar_const(l) != Some(0)),
+            fetch_w: fetch && !ms && tex.coord_components == 3,
+            dref: srcs.iter().find(|s| s.src_type == nir_tex_src_comparator && !fetch).map(|s| s.src.as_def().index),
+        })
+    }
+
+    /// TEXA's operands: the w or layer, the LOD or bias, and the reference value.
+    unsafe fn texa(&mut self, tex: &nir_tex_instr, f: &TexForm) {
+        let srcs = tex.srcs_as_slice();
+        let ld = srcs.iter().find(|s| s.src_type == nir_tex_src_lod || s.src_type == nir_tex_src_bias).map(|s| s.src.as_def().index).unwrap_or(f.coord);
+        if let Some(&bits) = self.nir.consts.get(&ld).filter(|_| f.txl || f.bias) {
+            if !self.sel.vec_map.contains_key(&ld) {
+                let v = self.konst(bits);
+                self.sel.vec_map.insert(ld, vec![(v, 0u8)]);
+            }
+        }
+        let wz = self.sel.next_vreg;
+        self.sel.next_vreg += 1;
+        self.sel.loc.insert(wz, Loc::Fixed(30));
+        self.frag.per_pixel_fixed.insert(wz);
+        let (lv, lc) = if f.txl || f.bias {
+            resolve_vm(&self.sel.vec_map, ld, 0)
+        } else if let Some(l) = f.lod_src.filter(|_| f.fetch_lod) {
+            self.scalar_of(l, 0).unwrap_or_else(|bits| (self.konst(bits), 0))
+        } else if f.fetch {
+            (self.konst(0), 0)
+        } else {
+            (wz, 0u8)
+        };
+        let (wv, wc) = if f.w {
+            resolve_vm(&self.sel.vec_map, f.coord, 2)
+        } else if f.fetch_w {
+            self.scalar_of(f.coord, 2).unwrap_or_else(|bits| (self.konst(bits), 0))
+        } else if let Some(m) = srcs.iter().find(|s| f.ms && s.src_type == nir_tex_src_ms_index) {
+            self.ms_layer(tex, f.coord, m.src.as_def().index)
+        } else {
+            (wz, 0u8)
+        };
+        let (dv, dc) = match f.dref {
+            Some(d) => self.scalar_of(d, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
+            None => (wz, 0u8),
+        };
+        self.sel.prog.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wv, lv, dv], swz: vec![wc, lc, dc], imm: 0 });
+    }
+
+    /// A multisampled image is an array of its sample planes: layer = array layer * 4 + sample.
+    unsafe fn ms_layer(&mut self, tex: &nir_tex_instr, cd: u32, m: u32) -> Comp {
+        let layer = (tex.coord_components == 3).then(|| self.scalar_of(cd, 2));
+        match (layer, self.scalar_const(m)) {
+            (Some(Err(l)), Some(s)) => (self.konst(l * 4 + s), 0),
+            (Some(l), _) => {
+                let l = l.unwrap_or_else(|bits| (self.konst(bits), 0));
+                let s = self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0));
+                let (four, t, ls) = (self.konst(4), self.sel.fresh(), self.sel.fresh());
+                self.sel.prog.push(BorgInstr { mnem: Op::Imul.into(), dst: t, srcs: vec![l.0, four], swz: vec![l.1, 0], imm: 0 });
+                self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: ls, srcs: vec![t, s.0], swz: vec![0, s.1], imm: 0 });
+                (ls, 0)
+            }
+            (None, _) => self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
+        }
+    }
+
+    /// Constant texel offsets: u in bits 26:23, v in 30:27, a 3D image's w in 31 and 20:18.
+    unsafe fn tex_offset(&mut self, tex: &nir_tex_instr) -> Option<u32> {
+        Some(match tex.srcs_as_slice().iter().find(|s| s.src_type == nir_tex_src_offset) {
+            None => 0,
+            Some(s) => {
+                let d = s.src.as_def();
+                let Some(lc) = d.parent_instr().as_load_const() else {
+                    self.refuse("a texel offset that is not constant");
+                    return None;
+                };
+                (0..d.num_components as usize).fold(0u32, |b, c| {
+                    let o = unsafe { lc.values()[c].u32_ } & 15;
+                    b | match c { 0 => o << 23, 1 => o << 27, _ => (o & 8) << 28 | (o & 7) << 18 }
+                })
+            }
+        })
+    }
+
+    /// The control word: the operation, its LOD mode, the offsets and the slots.
+    unsafe fn tex_ctl(&mut self, tex: &nir_tex_instr, f: &TexForm, off: u32) -> u32 {
+        let off = off | self.tex_slot(tex) | (f.dref.is_some() as u32) << 20;
+        let ctl = if f.tg4 {
+            // Operation 2 (gather) of the component in bits 19:18.
+            let bits = 2u32 << 16 | (tex.component() & 3) << 18;
+            self.konst(bits | off)
+        } else if f.lod {
+            // LOD mode 3: the level and lambda instead of texels.
+            self.konst(3u32 << 21 | off)
+        } else if f.bias {
+            // LOD mode 1: implicit LOD plus TEXA's bias.
+            self.konst(1u32 << 21 | off)
+        } else if f.fetch || f.txl {
+            self.konst(if f.txl { 2u32 << 21 } else { 1u32 << 16 } | off)
+        } else {
+            self.konst(off)
+        };
+        self.tex_dyn_slot(tex, ctl)
     }
 
     /// A def's constant bits, if it is a scalar constant.
