@@ -71,6 +71,7 @@ pub fn allocate(cx: &ShaderState, forced: &HashMap<u32, u8>, extra_reserved: &mu
             let r = |v: &u32| match (alloc.get(v), cx.prog.loc.get(v)) {
                 (Some(r), _) => format!("r{r}"),
                 (None, Some(Loc::Uniform(u))) => format!("u{u}"),
+                (None, Some(Loc::Csr(c))) => format!("csr{c:#x}"),
                 (None, Some(Loc::Fixed(f))) => format!("R{f}"),
                 _ => format!("?{v}"),
             };

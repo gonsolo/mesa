@@ -8,7 +8,7 @@ use crate::fixed::{allocate, fixed_regs};
 use crate::opt::{dce, fuse_fmadd, schedule_for_latency, schedule_for_pressure};
 use crate::state::{Selection, Selector, ShaderState, Stage};
 use crate::survey::{survey, Survey};
-use crate::opcodes::{CSR_BARY0, CSR_FRAG_X, CSR_GROUP_ID_X, CSR_LOCAL_INDEX, CSR_ROOT, CSR_VERTEX_INDEX};
+use crate::opcodes::{CSR_BARY0, CSR_FRAG_X, CSR_LOCAL_INDEX, CSR_ROOT, CSR_VERTEX_INDEX};
 use crate::{BorgInstr, Flags, Loc, Mnem, NO_DST};
 use crate::HashMap;
 use compiler::bindings::*;
@@ -496,7 +496,7 @@ impl ShaderState {
             (Stage::Fragment, Some(&Loc::Fixed(r @ 5..=7))) => Some(CSR_BARY0 + r as u32 - 5),
             (Stage::Vertex, Some(&Loc::Fixed(r @ (30 | 31)))) => Some(CSR_VERTEX_INDEX + r as u32 - 30),
             (Stage::Compute, Some(&Loc::Fixed(r @ (30 | 31)))) => Some(CSR_LOCAL_INDEX + r as u32 - 30),
-            (Stage::Compute, Some(&Loc::Uniform(u @ 29..=31))) => Some(CSR_GROUP_ID_X + u as u32 - 29),
+            (_, Some(&Loc::Csr(c))) => Some(c),
             _ => None,
         }
     }

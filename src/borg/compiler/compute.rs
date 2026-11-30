@@ -10,7 +10,7 @@ use crate::Loc;
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 use crate::HashMap;
-use crate::opcodes::Op;
+use crate::opcodes::{Op, CSR_GROUP_ID_X};
 use crate::Mnem;
 
 pub(crate) const SLOT_BASE_WORDS: u32 = 0x40000;
@@ -450,7 +450,7 @@ impl Selection<'_> {
     fn group_id(&mut self, c: u8) -> Val {
         self.cs.base_used = true;
         let u = self.prog.fresh();
-        self.prog.loc.insert(u, Loc::Uniform(29 + c));
+        self.prog.loc.insert(u, Loc::Csr(CSR_GROUP_ID_X + c as u32));
         let b = self.fixed(WG_BASE_REG as u8 + c);
         Val::R(self.prog.opc(Op::Iadd, &[(u, 0), (b, 0)]), 0)
     }

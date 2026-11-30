@@ -40,6 +40,8 @@ pub(crate) fn operands(cx: &ShaderState, alloc: &HashMap<u32, u8>, i: &BorgInstr
                 }
             }
             Some(&Loc::Fixed(r)) => o.r[k] = r,
+            // sys_reads has read every CSR value into a register by now.
+            Some(&Loc::Csr(_)) => o.missing = true,
             None => match alloc.get(s) {
                 Some(&r) => o.r[k] = r,
                 None => o.missing = true,

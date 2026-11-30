@@ -83,6 +83,8 @@ pub(crate) enum Loc {
     Uniform(u8),
     /// A fixed register: an invocation ID, a preset or the edge functions.
     Fixed(u8),
+    /// A system value in a CSR, which sys_reads reads.
+    Csr(u32),
 }
 
 /// The program the phases hand on: its instructions, virtual registers and where values live.
