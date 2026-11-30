@@ -1,6 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
-//! Where constants live: preset registers, the uniform window and its pool in memory.
+//! Where constants live: preset registers and the uniform window.
 
 use crate::state::{ShaderState, Stage};
 use crate::Program;
@@ -9,10 +9,8 @@ use crate::{HashMap, HashSet};
 use crate::opcodes::Op;
 use crate::Mnem;
 
-/// Words of a window's pool in memory, the driver's BORGC_POOL_MAX.
-const POOL_MAX: usize = 64;
-/// Pooled words are tagged u100.. until the fetch replaces them.
-const POOL_TAG: u8 = 100;
+/// Constants a window takes past its own words; beyond them konst hands out placeholders.
+const OVERFLOW: usize = 64;
 
 /// Where the shader's constants live.
 pub struct Consts {
@@ -20,8 +18,6 @@ pub struct Consts {
     pub cp: ConstPool,
     /// The uniform window: constants and push words read through funct3.
     pub win: Window,
-    /// Window words that did not fit, staged in memory by the driver (BorgcInfo.pool).
-    pub pool: Vec<u32>,
     /// Compute: each constant's placeholder vreg by its bits, and back; pool_consts places them.
     pub kreg: HashMap<u32, u32>,
     pub kval: HashMap<u32, u32>,
@@ -32,34 +28,31 @@ pub struct Consts {
 impl Consts {
     pub fn new(regs: &'static [u8], stage: Stage) -> Self {
         let win = if stage == Stage::Vertex { Window::vertex() } else { Window::fragment() };
-        Consts { cp: ConstPool::new(regs), win, pool: Vec::new(), kreg: HashMap::default(), kval: HashMap::default(), one: None }
+        Consts { cp: ConstPool::new(regs), win, kreg: HashMap::default(), kval: HashMap::default(), one: None }
     }
 }
 
-/// A draw shader's uniform window: words u{base}.. in creation order, more than it holds until
-/// pool_window moves the rest to memory.
+/// A draw shader's uniform window: words u{base}.. in creation order. const_immediates builds
+/// them in code and prune_window drops the words no instruction reads any more.
 pub struct Window {
     base: u8,
     size: usize,
-    /// The vertex attribute slot the pool is fetched from.
-    slot: u32,
     words: Vec<(u8, u32)>,
     vregs: HashMap<u32, u32>,
 }
 
 impl Window {
     pub fn fragment() -> Self {
-        Window { base: 20, size: 11, slot: 40, words: Vec::new(), vregs: HashMap::default() }
+        Window { base: 20, size: 11, words: Vec::new(), vregs: HashMap::default() }
     }
 
     pub fn vertex() -> Self {
-        Window { base: 25, size: 6, slot: 42, words: Vec::new(), vregs: HashMap::default() }
+        Window { base: 25, size: 6, words: Vec::new(), vregs: HashMap::default() }
     }
 
-    /// The words a shader may have: those the window keeps beside the constant 1 and the pool's
-    /// control word, and a full pool.
+    /// The words a shader may have before konst hands out placeholders.
     pub fn max(&self) -> usize {
-        self.size - 2 + POOL_MAX
+        self.size - 2 + OVERFLOW
     }
 
     /// The window word holding `bits`; None when the shader has more constants than fit.
@@ -213,59 +206,6 @@ impl ShaderState {
         v
     }
 
-    /// A window with more words than it holds keeps the most read ones, the constant 1 and the
-    /// pool's control word; the rest are fetched from the pool in memory.
-    pub unsafe fn pool_window(&mut self) {
-        if self.consts.win.words.len() <= self.consts.win.size || !matches!(self.stage, Stage::Vertex | Stage::Fragment) {
-            return;
-        }
-        let (base, words) = (self.consts.win.base, std::mem::take(&mut self.consts.win.words));
-        let mut uses: HashMap<u8, usize> = HashMap::default();
-        for s in self.prog.instrs.iter().flat_map(|i| i.srcs.iter()) {
-            if let Some(&Loc::Uniform(u)) = self.prog.loc.get(s) {
-                *uses.entry(u).or_insert(0) += 1;
-            }
-        }
-        let one_old = words.iter().find(|w| w.1 == 1).map(|w| w.0);
-        let mut others: Vec<(u8, u32)> = words.iter().copied().filter(|w| Some(w.0) != one_old).collect();
-        others.sort_by_key(|&(u, _)| (std::cmp::Reverse(uses.get(&u).copied().unwrap_or(0)), u));
-        let (keep, pooled) = others.split_at((self.consts.win.size - 2).min(others.len()));
-        let mut window: Vec<(Option<u8>, u32)> = keep.iter().map(|&(u, b)| (Some(u), b)).collect();
-        window.sort();
-        window.push((one_old, 1));
-        window.push((None, (1 << 16) | (128 + self.consts.win.slot)));
-        let renum: HashMap<u8, u8> = window.iter().enumerate().filter_map(|(k, &(u, _))| Some((u?, base + k as u8))).collect();
-        let tag: HashMap<u8, u8> = pooled.iter().enumerate().map(|(k, &(u, _))| (u, POOL_TAG + k as u8)).collect();
-        for m in self.prog.loc.values_mut() {
-            if let Loc::Uniform(u) = m {
-                *u = renum.get(u).or(tag.get(u)).copied().unwrap_or(*u);
-            }
-        }
-        let n = window.len() as u8;
-        let ctl = self.prog.fresh();
-        self.prog.loc.insert(ctl, Loc::Uniform(base + n - 1));
-        let one = self.prog.fresh();
-        self.prog.loc.insert(one, Loc::Uniform(base + n - 2));
-        let f = self.prog.fresh();
-        self.prog.loc.insert(f, Loc::Fixed(30));
-        if self.stage == Stage::Fragment {
-            self.frag.per_pixel_fixed.insert(f);
-        }
-        let zero = self.prog.fresh();
-        let is_pool = |v: &u32, loc: &HashMap<u32, Loc>| match loc.get(v) {
-            Some(&Loc::Uniform(u)) if u >= POOL_TAG => Some((u - POOL_TAG) as u32),
-            _ => None,
-        };
-        let bits: Vec<u32> = pooled.iter().map(|&(_, b)| b).collect();
-        let pool = self.fetch_pool(&bits, is_pool, ctl, one, f, zero);
-        if pool.len() > POOL_MAX {
-            self.refuse(format!("a constant pool of {} words ({POOL_MAX} fit)", pool.len()));
-        }
-        self.consts.win.words = window.iter().enumerate().map(|(k, &(_, b))| (base + k as u8, b)).collect();
-        debug!("borgc: constant pool of {} word(s)", pool.len());
-        self.consts.pool = pool;
-    }
-
     /// A constant's placeholder register; pool_consts makes it a preset or a pool load.
     pub(crate) fn cs_const(&mut self, bits: u32) -> u32 {
         if let Some(&v) = self.consts.kreg.get(&bits) {
@@ -349,113 +289,6 @@ impl ShaderState {
         }
         self.prog.instrs = out;
         Ok(())
-    }
-
-    /// Fetches the pooled words from memory four per TEX, again when a group goes unused for a while,
-    /// and hoisted above the TEX results its first use waits for. Returns the pool in fetch order.
-    fn fetch_pool(&mut self, words: &[u32], is_pool: impl Fn(&u32, &HashMap<u32, Loc>) -> Option<u32>,
-                  ctl: u32, one: u32, f: u32, zero: u32) -> Vec<u32> {
-        let mut fresh = |loc: &mut HashMap<u32, Loc>, u: Option<Loc>| {
-            let v = self.prog.next_vreg;
-            self.prog.next_vreg += 1;
-            if let Some(u) = u {
-                loc.insert(v, u);
-            }
-            v
-        };
-        let mut first_use: Vec<Option<usize>> = vec![None; words.len()];
-        for (at, i) in self.prog.instrs.iter().enumerate() {
-            for s in i.srcs.iter() {
-                if let Some(k) = is_pool(s, &self.prog.loc) {
-                    first_use[k as usize].get_or_insert(at);
-                }
-            }
-        }
-        let mut order: Vec<usize> = (0..words.len()).filter(|&k| first_use[k].is_some()).collect();
-        order.sort_by_key(|&k| first_use[k]);
-        let mut slot_of: Vec<usize> = vec![0; words.len()];
-        for (slot, &k) in order.iter().enumerate() {
-            slot_of[k] = slot;
-        }
-        let pool: Vec<u32> = order.iter().map(|&k| words[k]).collect();
-        const GAP: usize = 16;
-        let ngroups = (pool.len() + 3) / 4;
-        // The exec-mask region each instruction runs in: a fetch serves only uses in its region or one
-        // nested in it, never a sibling branch whose lanes did not run it.
-        let (mut stack, mut next) = (vec![0u32], 1u32);
-        let region: Vec<Vec<u32>> = self.prog.instrs.iter().map(|i| {
-            let r = stack.clone();
-            if i.mnem == Op::Expush {
-                stack.push(next);
-            } else if i.mnem == Op::Exelse {
-                *stack.last_mut().unwrap() = next;
-            } else if i.mnem == Op::Expop {
-                stack.pop();
-            }
-            next += 1;
-            r
-        }).collect();
-        let mut last: Vec<Option<(usize, usize)>> = vec![None; ngroups];   // (last use, fetch point)
-        let mut events: Vec<(usize, usize)> = Vec::new();   // (before instruction, group)
-        for (at, i) in self.prog.instrs.iter().enumerate() {
-            for s in i.srcs.iter() {
-                let Some(k) = is_pool(s, &self.prog.loc) else { continue };
-                let g = slot_of[k as usize] / 4;
-                let fetch = match last[g] {
-                    Some((l, f)) if at - l <= GAP && region[at].starts_with(&region[f]) => f,
-                    _ => {
-                        let mut p = at;
-                        loop {
-                            // Not between a TEXAD or TEXS and its TEXD: the fetch would take their state.
-                            while let Some(t) = (0..p).rev().find(|&t| matches!(self.prog.instrs[t].mnem, crate::Mnem::Op(Op::Tex | Op::Texd | Op::Texs | Op::Texad))) {
-                                if !matches!(self.prog.instrs[t].mnem, crate::Mnem::Op(Op::Texs | Op::Texad)) { break; }
-                                p = t;
-                            }
-                            let Some(t) = (0..p).rev().find(|&t| matches!(self.prog.instrs[t].mnem, crate::Mnem::Op(Op::Tex | Op::Texd))) else { break };
-                            let d = self.prog.instrs[t].dst;
-                            let used = self.prog.instrs[p..].iter().any(|i| i.srcs.contains(&d));
-                            if used && region[at].starts_with(&region[t]) { p = t; } else { break; }
-                        }
-                        events.push((p, g));
-                        p
-                    }
-                };
-                last[g] = Some((at, fetch));
-            }
-        }
-        events.sort();
-        let mut cur: Vec<[u32; 4]> = vec![[0; 4]; ngroups];
-        let mut out: Vec<BorgInstr> = vec![BorgInstr { mnem: Op::Isub.into(), dst: zero, srcs: vec![f, f], swz: vec![0, 0], imm: 0 }];
-        let mut e = 0;
-        for (at, mut i) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
-            while e < events.len() && events[e].0 == at {
-                let g = events[e].1;
-                let mut idx = zero;
-                for _ in 0..g {
-                    let n = fresh(&mut self.prog.loc, None);
-                    out.push(BorgInstr { mnem: Op::Iadd.into(), dst: n, srcs: vec![idx, one], swz: vec![0, 0], imm: 0 });
-                    idx = n;
-                }
-                let t = fresh(&mut self.prog.loc, None);
-                out.push(BorgInstr { mnem: Op::Tex.into(), dst: t, srcs: vec![idx, zero, ctl], swz: vec![0, 0, 0], imm: 0 });
-                self.prog.tex_dsts.insert(t);
-                for c in 0..4u8 {
-                    let r = fresh(&mut self.prog.loc, None);
-                    out.push(BorgInstr { mnem: Op::Ior.into(), dst: r, srcs: vec![t, t], swz: vec![c, c], imm: 0 });
-                    cur[g][c as usize] = r;
-                }
-                e += 1;
-            }
-            for s in i.srcs.iter_mut() {
-                if let Some(k) = is_pool(s, &self.prog.loc) {
-                    let slot = slot_of[k as usize];
-                    *s = cur[slot / 4][slot % 4];
-                }
-            }
-            out.push(i);
-        }
-        self.prog.instrs = out;
-        pool
     }
 
     /// Drops the window words no instruction reads and renumbers the rest.

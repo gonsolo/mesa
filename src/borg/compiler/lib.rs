@@ -171,8 +171,5 @@ unsafe fn compile_nir_inner(
     if !out_buf.is_null() && (blob.len() as u32) <= buf_cap {
         std::ptr::copy_nonoverlapping(blob.as_ptr(), out_buf, blob.len());
     }
-    let n = cx.consts.pool.len().min(info.pool.len());
-    info.pool[..n].copy_from_slice(&cx.consts.pool[..n]);
-    info.npool = n as u32;
     total
 }

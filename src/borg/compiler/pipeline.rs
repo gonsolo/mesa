@@ -167,7 +167,6 @@ impl ShaderState {
     pub unsafe fn optimise(&mut self) {
         self.sys_reads();
         self.before_pool();
-        self.pool_window();
         self.after_pool();
         if self.stage != Stage::Compute && self.prog.instrs.iter().any(|i| i.srcs.iter().any(|s| self.consts.kval.contains_key(s))) {
             self.refuse(format!("more than {} constants", self.consts.win.max()));
@@ -178,8 +177,7 @@ impl ShaderState {
         }
     }
 
-    /// The address and immediate passes once before the window pool, so it takes only the words
-    /// left in the window: without them 24 of 137 replayed draw shaders grow by 13%.
+    /// The address and immediate passes.
     fn before_pool(&mut self) {
         self.tex_addresses();
         if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
@@ -188,7 +186,7 @@ impl ShaderState {
         self.const_immediates();
     }
 
-    /// The same passes again after the pool, which fetches its words with TEX.
+    /// The same passes again.
     fn after_pool(&mut self) {
         dce(&mut self.prog.instrs, &self.prog.out_roots);
         if matches!(self.stage, Stage::Vertex | Stage::Fragment) {

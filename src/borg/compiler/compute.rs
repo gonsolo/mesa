@@ -794,7 +794,7 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
         regs.extend((0..3).map(|c| ((WG_BASE_REG + c) as u8, 0)));
     }
     let flags = cx.cs.atomics as u32 | cx.cs.nwg.map_or(0, |r| 2 | (r as u32) << 8) | (cx.cs.packed as u32) << 2;
-    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags, pool: std::mem::take(&mut cx.consts.pool) })
+    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags, pool: Vec::new() })
 }
 
 #[no_mangle]
