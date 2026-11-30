@@ -18,13 +18,11 @@ pub struct Consts {
     /// place_compute_consts makes it code or a preset.
     pub kreg: HashMap<u32, u32>,
     pub kval: HashMap<u32, u32>,
-    /// 1.0, once built.
-    pub one: Option<u32>,
 }
 
 impl Consts {
     pub fn new(regs: &'static [u8]) -> Self {
-        Consts { cp: ConstPool::new(regs), kreg: HashMap::default(), kval: HashMap::default(), one: None }
+        Consts { cp: ConstPool::new(regs), kreg: HashMap::default(), kval: HashMap::default() }
     }
 }
 
@@ -129,25 +127,6 @@ impl ShaderState {
             Some(&Loc::Fixed(r)) => self.consts.cp.uniforms.iter().find(|&&(x, _)| x == r).map(|&(_, b)| b),
             _ => None,
         }
-    }
-
-    /// 1.0, built once.
-    pub fn one(&mut self) -> u32 {
-        if let Some(v) = self.consts.one {
-            return v;
-        }
-        let v = match self.stage {
-            Stage::Compute => self.cs_const(1.0f32.to_bits()),
-            // A pinned register is not staged for a draw's vertex shader.
-            Stage::Vertex | Stage::Fragment => self.cs_const(1.0f32.to_bits()),
-            Stage::Other => {
-                let (v, reg) = (self.prog.fresh(), self.preset(1.0f32.to_bits()));
-                self.prog.loc.insert(v, crate::Loc::Fixed(reg));
-                v
-            }
-        };
-        self.consts.one = Some(v);
-        v
     }
 
     /// A constant's placeholder register; place_compute_consts makes it a preset or builds it near its uses.

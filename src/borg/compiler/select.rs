@@ -343,10 +343,8 @@ impl Selection<'_> {
             | nir_op_u2u32 | nir_op_unpack_32_2x16_split_x => self.alias(alu),
             nir_op_ineg => self.negate(alu),
             nir_op_b2i32 => self.bool_to_int(alu),
-            nir_op_flt | nir_op_fge | nir_op_fneu | nir_op_feq | nir_op_slt | nir_op_sge | nir_op_sne | nir_op_seq
-                if self.stage == Stage::Compute => self.exact_compare(alu),
             // slt and friends are the same compares with a float result, which a condition is here.
-            nir_op_flt | nir_op_fge | nir_op_fneu | nir_op_feq | nir_op_slt | nir_op_sge | nir_op_sne | nir_op_seq => self.float_compare(alu),
+            nir_op_flt | nir_op_fge | nir_op_fneu | nir_op_feq | nir_op_slt | nir_op_sge | nir_op_sne | nir_op_seq => self.exact_compare(alu),
             nir_op_fmax | nir_op_fmin => self.exact_minmax(alu),
             nir_op_ieq | nir_op_ine | nir_op_ilt | nir_op_ige | nir_op_ult | nir_op_uge => self.int_compare(alu),
             // Bit for bit: a blend c*(t-e)+e turns an unselected infinity or NaN into NaN.
@@ -586,56 +584,6 @@ impl Selection<'_> {
         let a = self.operand(sl[1 - k].src.as_def().index, sl[1 - k].swizzle[0]);
         let b = self.operand(ns.src.as_def().index, ns.swizzle[sl[k].swizzle[0] as usize]);
         self.prog.instrs.push(BorgInstr { mnem: Op::FsubS.into(), dst: alu.def.index, srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
-    }
-
-    /// A float comparison as 0.0 or 1.0, from FSTEP of the difference.
-    unsafe fn float_compare(&mut self, alu: &nir_alu_instr) {
-        let sl = alu.srcs_as_slice();
-        let a = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
-        let b = self.operand(sl[1].src.as_def().index, sl[1].swizzle[0]);
-
-        // diff(hi, lo) = hi - lo, as a fresh vreg.
-
-        match alu.op {
-            // a < b  ->  FSTEP(b - a)
-            nir_op_flt | nir_op_slt => {
-                let d = self.prog.fsub(b, a);
-                self.fstep_into(alu.def.index, (d, 0));
-            }
-            nir_op_fge | nir_op_sge => {
-                let d = self.prog.fsub(b, a);
-                let st = self.prog.next_vreg; self.prog.next_vreg += 1;
-                let nst = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.fstep_into(st, (d, 0));
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: nst, srcs: vec![st], swz: vec![0], imm: 0 });
-                let one = self.one();
-                self.prog.instrs.push(BorgInstr { mnem: Op::FaddS.into(), dst: alu.def.index, srcs: vec![one, nst], swz: vec![0, 0], imm: 0 });
-            }
-            nir_op_fneu | nir_op_sne => {
-                let dab = self.prog.fsub(a, b);
-                let dba = self.prog.fsub(b, a);
-                let s1 = self.prog.next_vreg; self.prog.next_vreg += 1;
-                let s2 = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.fstep_into(s1, (dab, 0));
-                self.fstep_into(s2, (dba, 0));
-                self.prog.instrs.push(BorgInstr { mnem: Op::FaddS.into(), dst: alu.def.index, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
-            }
-            // a == b  ->  1 - (a != b)
-            _ => {
-                let dab = self.prog.fsub(a, b);
-                let dba = self.prog.fsub(b, a);
-                let s1 = self.prog.next_vreg; self.prog.next_vreg += 1;
-                let s2 = self.prog.next_vreg; self.prog.next_vreg += 1;
-                let ne = self.prog.next_vreg; self.prog.next_vreg += 1;
-                let nne = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.fstep_into(s1, (dab, 0));
-                self.fstep_into(s2, (dba, 0));
-                self.prog.instrs.push(BorgInstr { mnem: Op::FaddS.into(), dst: ne, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: nne, srcs: vec![ne], swz: vec![0], imm: 0 });
-                let one = self.one();
-                self.prog.instrs.push(BorgInstr { mnem: Op::FaddS.into(), dst: alu.def.index, srcs: vec![one, nne], swz: vec![0, 0], imm: 0 });
-            }
-        }
     }
 
     /// An integer comparison, from ISLT, ISLTU and ISEQ.
@@ -1598,7 +1546,7 @@ impl Selection<'_> {
         for (c, &w) in regs.iter().enumerate() {
             let (v, vc) = self.operand(d, c as u8);
             let fixed = self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) || self.prog.loc.contains_key(&v);
-            let cached = self.consts.cp.zero == Some(v) || self.consts.one == Some(v) || self.sel.push_const_reg.values().any(|&r| r == v);
+            let cached = self.consts.cp.zero == Some(v) || self.sel.push_const_reg.values().any(|&r| r == v);
             let own = (v == d || v >= base) && self.prog.instrs[start..].iter().filter(|i| i.dst == v).count() == 1;
             if vc == 0 && own && !fixed && !cached {
                 for i in &mut self.prog.instrs[start..] {
