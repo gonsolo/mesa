@@ -757,8 +757,8 @@ impl Selection<'_> {
                     None => self.refuse(format!("load_output of location {loc} before any store to it")),
                 }
             }
-            // Not refused yet: the CTS run passed with these ignored, so first see which occur.
-            _ => eprintln!("borgc: WARNING: {:?} shader ignores intrinsic {}", self.stage, intr.info().name()),
+            // Only invalid shaders reach this (atomics without the stores-and-atomics features, say).
+            _ => self.refuse(format!("unsupported intrinsic {}", intr.info().name())),
         }
     }
 
