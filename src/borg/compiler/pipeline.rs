@@ -166,8 +166,7 @@ impl ShaderState {
 
     pub unsafe fn optimise(&mut self) {
         self.sys_reads();
-        self.before_pool();
-        self.after_pool();
+        self.address_and_immediates();
         if self.stage != Stage::Compute && self.prog.instrs.iter().any(|i| i.srcs.iter().any(|s| self.consts.kval.contains_key(s))) {
             self.refuse(format!("more than {} constants", self.consts.win.max()));
         }
@@ -177,24 +176,14 @@ impl ShaderState {
         }
     }
 
-    /// The address and immediate passes.
-    fn before_pool(&mut self) {
+    /// TEX and LOAD/STORE by address, constants by immediates, then the code they left dead.
+    fn address_and_immediates(&mut self) {
         self.tex_addresses();
         if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
             self.root_accesses();
         }
         self.const_immediates();
-    }
-
-    /// The same passes again.
-    fn after_pool(&mut self) {
         dce(&mut self.prog.instrs, &self.prog.out_roots);
-        if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
-            self.root_accesses();
-        }
-        self.tex_addresses();
-        dce(&mut self.prog.instrs, &self.prog.out_roots);
-        self.const_immediates();
     }
 
     /// FMA fusion, scheduling for pressure, the ISA v2 forms, legalization, then scheduling for latency.
