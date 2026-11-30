@@ -733,6 +733,8 @@ pub(crate) unsafe fn compile_unified(nir: *mut nir_shader) -> Result<Out, String
     r
 }
 
+/// One compute compile: `compact` sinks loads to their uses and keeps pool loads in branches,
+/// `pack` runs four 1x1x1 workgroups in one quad.
 unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) -> Result<Out, String> {
     let (mut cx, entry, _) = ShaderState::start(nir, crate::config::Flags(0), -1);
     let ws = (*nir).info.workgroup_size;
@@ -753,6 +755,11 @@ unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) 
     cx.byte_accesses();
     cx.pool_consts(!compact)?;
     cx.refusal()?;
+    assemble_compute(&mut cx)
+}
+
+/// Registers, encoding and the result: compute's counterpart of ShaderState::assemble.
+fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
     let mut reserved: Vec<u8> = cx.cp.preset_regs().to_vec();
     reserved.extend([30u8, 31, 12, 13, 14]);
     // TEX writes rd..rd+3: one block for every TEX.
@@ -770,9 +777,9 @@ unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) 
     if cx.spill.slots > 0 {
         debug!("borgc[compute]: spilled {} value(s)", cx.spill.slots);
     }
-    let alloc = crate::fixed::allocate(&cx, &forced, &mut reserved).ok_or(OUT_OF_REGISTERS)?;
-    crate::legal::check(&cx, &alloc)?;
-    let enc = crate::emit::encode_program(&cx, &alloc);
+    let alloc = crate::fixed::allocate(cx, &forced, &mut reserved).ok_or(OUT_OF_REGISTERS)?;
+    crate::legal::check(cx, &alloc)?;
+    let enc = crate::emit::encode_program(cx, &alloc);
     if enc.bad > 0 {
         return Err(format!("{} instruction(s) without an encoding", enc.bad));
     }
