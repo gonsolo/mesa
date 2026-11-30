@@ -9,20 +9,32 @@ use crate::consts::{ConstPool, Window};
 use compiler::bindings::*;
 use crate::{HashMap, HashSet};
 #[derive(Default)]
+/// What the shader writes, by kind of output.
 pub struct DrawOutputs {
+    /// Vertex outputs by varying location.
     pub stores: HashMap<u32, Vec<Comp>>,
+    /// gl_Position.
     pub pos: [Option<Comp>; 4],
+    /// gl_PointSize.
     pub psize: Option<Comp>,
+    /// Each colour target's output (FRAG_RESULT_DATA0 + k), by its first component.
     pub mrt: [Option<Comp>; 4],
+    /// The colour output's four components.
     pub frag: [Option<Comp>; 4],
-    /// gl_FragDepth and gl_SampleMask.
+    /// gl_FragDepth.
     pub depth: Option<Comp>,
+    /// gl_SampleMask.
     pub mask: Option<Comp>,
+    /// Further values the outputs keep live.
     pub roots: Vec<u32>,
 }
+/// Creates virtual registers and instructions, and holds the program.
 pub struct Selector {
+    /// Each NIR def's components as values.
     pub vec_map: CompMap,
+    /// The selected program.
     pub prog: Vec<crate::BorgInstr>,
+    /// The next virtual register; they start at 1,000,000, above the NIR def indices.
     pub next_vreg: u32,
     /// FADD and FMUL results the shader forbids fusing (NoContraction).
     pub no_contract: crate::HashSet<u32>,
@@ -106,24 +118,41 @@ impl Stage {
 
 /// Compile state of one shader: selector, constant pool, window and output bookkeeping.
 pub struct ShaderState {
+    /// Creates the instructions and holds the program.
     pub sel: Selector,
+    /// The stage's preset registers and the constants they hold.
     pub cp: ConstPool,
+    /// The uniform window: constants and push words read through funct3.
     pub win: Window,
+    /// What the shader writes.
     pub outs: DrawOutputs,
+    /// The bits of each NIR def that is a constant.
     pub consts: HashMap<u32, u32>,
+    /// Values the outputs read: the roots of dead-code removal and scheduling.
     pub out_roots: Vec<u32>,
+    /// Which kind of shader.
     pub stage: Stage,
+    /// The driver's option word.
     pub flags: Flags,
+    /// NIR ops selection has no rule for; the shader is refused if there are any.
     pub skipped: Vec<&'static str>,
+    /// Window words that did not fit, staged in memory by the driver (BorgcInfo.pool).
     pub pool: Vec<u32>,
     /// nir_opt_large_constants' data, fetched a row of four words per TEX.
     pub cdata: Vec<u32>,
+    /// The descriptor binding behind each resource-index def.
     pub res_binding: HashMap<u32, u32>,
+    /// The ALU op behind each def, for address and offset analysis.
     pub prod: Producers,
+    /// TEX results: each takes a block of four registers.
     pub tex_dsts: HashSet<u32>,
+    /// FATTR results: like TEX's, component c is register rd + c.
     pub fattr_dsts: HashSet<u32>,
+    /// 1.0, once built.
     pub one_vreg: Option<u32>,
+    /// Each push constant word's index, built once.
     pub push_const_reg: HashMap<u32, u32>,
+    /// After a constant-data load in this block: the word that follows and its address.
     pub const_addr_chain: Option<(i32, u32)>,
     /// Why the shader is refused: the first reason, reported when the phase ends.
     pub refused: Option<String>,
@@ -135,13 +164,19 @@ pub struct ShaderState {
 
 /// What only a fragment shader has.
 pub struct Frag {
+    /// The colour target stores alpha.
     pub alpha: bool,
+    /// The colour output's components as values, for the blob.
     pub out: [Option<u32>; 4],
+    /// Fixed-register values that differ per pixel (gl_FragCoord, the edge functions).
     pub per_pixel_fixed: HashSet<u32>,
+    /// The shader reads gl_FragCoord, whose w is in r8.
     pub coord_w: bool,
+    /// Push constants live in the uniform window.
     pub push_window: bool,
     /// The one colour output kept for a target drawn on its own, -1 for all.
     pub out_select: i32,
+    /// The destination texel of a half-float target, read once: its channels and a zero.
     pub dst_half: Option<([Option<u32>; 4], u32)>,
     /// Input slots qualified `centroid`, and their barycentrics.
     pub centroid: u64,
@@ -154,7 +189,9 @@ pub struct Frag {
 /// What only a vertex shader has.
 #[derive(Default)]
 pub struct Vert {
+    /// The def of gl_VertexIndex.
     pub vertex_id_def: Option<u32>,
+    /// Defs of load_vulkan_descriptor: a buffer address offsets are relative to.
     pub descriptor_defs: HashSet<u32>,
     /// Varying slots written flat: the fragment shader reads only the provoking corner.
     pub flat_out: u64,
@@ -163,6 +200,7 @@ pub struct Vert {
 /// Spilling: its outcome and the scratch slots used.
 #[derive(Default)]
 pub struct Spill {
+    /// Scratch words per lane: private arrays first, then spills.
     pub slots: u32,
     /// The byte address of the lane's spill slot 0.
     pub base: Option<u32>,
