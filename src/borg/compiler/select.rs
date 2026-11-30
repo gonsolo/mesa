@@ -1418,7 +1418,7 @@ impl ShaderState {
         self.sel.vec_map.insert(intr.def.index, comps);
     }
 
-    /// A vertex input pulled from the vertex buffer.
+    /// A vertex input or a UBO load at a known address shape, as word loads; other loads go to ssbo().
     unsafe fn uniform_load(&mut self, intr: &nir_intrinsic_instr) {
         let is_input = intr.intrinsic == nir_intrinsic_load_input;
         let offset_def = if is_input { 0 } else { intr.get_src(1).as_def().index };
@@ -1443,7 +1443,17 @@ impl ShaderState {
                 (-1, 0)
             }
         };
-        let base_words = if base_words >= 0 && !is_input {
+        let base_words = self.binding_base(intr, is_input, base_words);
+        if base_words >= 0 {
+            let addr = self.load_address(base_words, stride_words, n);
+            let comps = self.load_words(addr, n, base_words, stride_words);
+            self.sel.vec_map.insert(intr.def.index, comps);
+        }
+    }
+
+    /// A UBO's base word, moved into its binding's window.
+    unsafe fn binding_base(&mut self, intr: &nir_intrinsic_instr, is_input: bool, base_words: i32) -> i32 {
+        if base_words >= 0 && !is_input {
             let mut d = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0).0;
             for _ in 0..8 {
                 if self.nir.res_binding.contains_key(&d) { break; }
@@ -1453,57 +1463,64 @@ impl ShaderState {
             if b == 0 { base_words } else { base_words + 16384 * window_slot(b as u32) as i32 }
         } else {
             base_words
-        };
-        if base_words >= 0 {
-            let addr = match (stride_words, self.sel.const_addr_chain) {
-                (0, Some((next, a))) if next == base_words => a,
-                (0, _) if self.stage != Stage::Vertex && base_words > 0 => self.konst(base_words as u32),
-                (0, _) if self.stage != Stage::Vertex => self.konst(base_words as u32),
-                // A single constant word: the address is a window word, no chain.
-                (0, _) if n == 1 => self.konst(base_words as u32),
-                _ => {
-                    let vid = match self.vert.vertex_id_def {
-                        Some(v) => v,
-                        None => {
-                            let v = self.sel.next_vreg; self.sel.next_vreg += 1;
-                            self.sel.loc.insert(v, Loc::Fixed(30));
-                            v
-                        }
-                    };
-                    let stride_v = self.konst(stride_words as u32);
-                    let tmp = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Imul.into(), dst: tmp, srcs: vec![vid, stride_v], swz: vec![0, 0], imm: 0 });
-                    let base_v = self.konst(base_words as u32);
-                    let a = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: a, srcs: vec![tmp, base_v], swz: vec![0, 0], imm: 0 });
-                    a
-                }
-            };
-            let mut cur = addr;
-            let comps: Vec<Comp> = (0..n)
-                .map(|c| {
-                    let dst = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![cur], swz: vec![0], imm: 0 });
-                    if c + 1 < n {
-                        let one_v = self.konst(1);
-                        let next_a = self.sel.next_vreg; self.sel.next_vreg += 1;
-                        self.sel.prog.push(BorgInstr {
-                            mnem: Op::Iadd.into(), dst: next_a, srcs: vec![cur, one_v], swz: vec![0, 0],
-                            imm: 0,
-                        });
-                        cur = next_a;
-                    }
-                    (dst, 0u8)
-                })
-                .collect();
-            if stride_words == 0 && n > 1 {
-                let one_v = self.konst(1);
-                let past = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: past, srcs: vec![cur, one_v], swz: vec![0, 0], imm: 0 });
-                self.sel.const_addr_chain = Some((base_words + n as i32, past));
-            }
-            self.sel.vec_map.insert(intr.def.index, comps);
         }
+    }
+
+    /// The first word's address: a constant, the last constant load's continuation, or
+    /// vertex index * stride + base.
+    fn load_address(&mut self, base_words: i32, stride_words: i32, n: usize) -> u32 {
+        match (stride_words, self.sel.const_addr_chain) {
+            (0, Some((next, a))) if next == base_words => a,
+            (0, _) if self.stage != Stage::Vertex && base_words > 0 => self.konst(base_words as u32),
+            (0, _) if self.stage != Stage::Vertex => self.konst(base_words as u32),
+            // A single constant word: the address is a window word, no chain.
+            (0, _) if n == 1 => self.konst(base_words as u32),
+            _ => {
+                let vid = match self.vert.vertex_id_def {
+                    Some(v) => v,
+                    None => {
+                        let v = self.sel.next_vreg; self.sel.next_vreg += 1;
+                        self.sel.loc.insert(v, Loc::Fixed(30));
+                        v
+                    }
+                };
+                let stride_v = self.konst(stride_words as u32);
+                let tmp = self.sel.next_vreg; self.sel.next_vreg += 1;
+                self.sel.prog.push(BorgInstr { mnem: Op::Imul.into(), dst: tmp, srcs: vec![vid, stride_v], swz: vec![0, 0], imm: 0 });
+                let base_v = self.konst(base_words as u32);
+                let a = self.sel.next_vreg; self.sel.next_vreg += 1;
+                self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: a, srcs: vec![tmp, base_v], swz: vec![0, 0], imm: 0 });
+                a
+            }
+        }
+    }
+
+    /// `n` consecutive words from `addr`; a constant load leaves its continuation for the next.
+    fn load_words(&mut self, addr: u32, n: usize, base_words: i32, stride_words: i32) -> Vec<Comp> {
+        let mut cur = addr;
+        let comps: Vec<Comp> = (0..n)
+            .map(|c| {
+                let dst = self.sel.next_vreg; self.sel.next_vreg += 1;
+                self.sel.prog.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![cur], swz: vec![0], imm: 0 });
+                if c + 1 < n {
+                    let one_v = self.konst(1);
+                    let next_a = self.sel.next_vreg; self.sel.next_vreg += 1;
+                    self.sel.prog.push(BorgInstr {
+                        mnem: Op::Iadd.into(), dst: next_a, srcs: vec![cur, one_v], swz: vec![0, 0],
+                        imm: 0,
+                    });
+                    cur = next_a;
+                }
+                (dst, 0u8)
+            })
+            .collect();
+        if stride_words == 0 && n > 1 {
+            let one_v = self.konst(1);
+            let past = self.sel.next_vreg; self.sel.next_vreg += 1;
+            self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: past, srcs: vec![cur, one_v], swz: vec![0, 0], imm: 0 });
+            self.sel.const_addr_chain = Some((base_words + n as i32, past));
+        }
+        comps
     }
 
     /// An output store: position, varyings, colour targets.
