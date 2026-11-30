@@ -33,19 +33,11 @@ pub(crate) fn encode(mnem: Mnem, rd: u8, rs1: u8, rs2: u8, rs3: u8) -> Option<u3
         Op::FcvtSW | Op::FcvtHS | Op::FcvtSH => (op, 0, 0),
         _ => (op, rs2, 0),
     };
-    // Custom-0..3 (B8 step 15); TLD's word goes into its fine bit.
-    let custom = match op {
-        Op::Frcp => Some(Op::FrcpV2), Op::Frsq => Some(Op::FrsqV2), Op::Ddx => Some(Op::DdxV2),
-        Op::Ddy => Some(Op::DdyV2), Op::Expush => Some(Op::ExpushV2),
-        Op::Exelse => Some(Op::ExelseV2), Op::Expop => Some(Op::ExpopV2), Op::Exany => Some(Op::ExanyV2),
-        Op::Barrier => Some(Op::BarrierV2), _ => None,
-    };
-    match custom {
-        Some(c) => return Some(c.encode(&Fields { rd, rs1, rs2, rs3, ..Default::default() })),
-        _ if op == Op::Tld => return Some(Op::TldV2.encode(&Fields { rd, fine: word, ..Default::default() })),
-        _ => {}
+    // TLD's word goes into its fine bit.
+    if op == Op::Tld {
+        return Some(Op::Tld.encode(&Fields { rd, fine: word, ..Default::default() }));
     }
-    // v1's major opcodes 0x00 and 0x04 are gone (B8 step 7c).
+    // borgc's own operations (ir_ops) encode as 0: they are no instruction.
     let w = op.encode(&Fields { rd, rs1, rs2, rs3, rm, ..Default::default() });
     (!matches!(w & 0x7f, 0x00 | 0x04)).then_some(w)
 }
@@ -74,14 +66,14 @@ pub(crate) fn encode_sout(rs2: u8, index: u16) -> Option<u32> {
     if index >= 1024 {
         return None; // 10 bits
     }
-    Some(Op::SoutV2.encode(&Fields { rs2: rs2 as u32, index: index as u32, ..Default::default() }))
+    Some(Op::Sout.encode(&Fields { rs2: rs2 as u32, index: index as u32, ..Default::default() }))
 }
 
 pub(crate) fn encode_fattr(rd: u8, index: u16) -> Option<u32> {
     if index >= 1024 {
         return None; // 10 bits
     }
-    Some(Op::FattrV2.encode(&Fields { rd: rd as u32, aindex: index as u32, ..Default::default() }))
+    Some(Op::Fattr.encode(&Fields { rd: rd as u32, aindex: index as u32, ..Default::default() }))
 }
 
 /// ISA v2: BEQ or BNE rs1, x0 by `offset` words (B-type: 1024 words either way).
