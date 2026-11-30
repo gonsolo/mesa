@@ -32,7 +32,7 @@ pub struct PhysicalDevice {
 // Numbers, raw pointers and runtime structs the runtime zeroes itself.
 unsafe impl Zeroed for PhysicalDevice {}
 
-pub const API_VERSION: u32 = 1 << 22; // VK_API_VERSION_1_0
+pub const API_VERSION: u32 = BORGVK_API_VERSION;
 
 pub const SC_MSAA: VkSampleCountFlags = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
 pub const SC_INTEGER: VkSampleCountFlags = VK_SAMPLE_COUNT_1_BIT;
@@ -426,19 +426,8 @@ unsafe fn create(instance: &mut Instance, drm_fd: i32) -> VkResult {
             extensions.__bindgen_anon_1.__bindgen_anon_1.EXT_external_memory_dma_buf = true;
             extensions.__bindgen_anon_1.__bindgen_anon_1.EXT_image_drm_format_modifier = true;
         }
-        extensions.__bindgen_anon_1.__bindgen_anon_1.KHR_16bit_storage = true;
-        extensions.__bindgen_anon_1.__bindgen_anon_1.KHR_storage_buffer_storage_class = true;
-        extensions.__bindgen_anon_1.__bindgen_anon_1.EXT_host_query_reset = true;
+        borgvk_features(&mut features, &mut extensions);
     }
-    features.robustBufferAccess = true;
-    features.textureCompressionBC = true; // the spec wants one compressed family
-    features.largePoints = true;
-    features.occlusionQueryPrecise = true; // OCC_COUNT is exact
-    // 16-bit values are loaded from and stored to 32-bit words (borg_nir_passes.c).
-    features.storageBuffer16BitAccess = true;
-    features.uniformAndStorageBuffer16BitAccess = true;
-    features.storagePushConstant16 = true;
-    features.hostQueryReset = true;
     let r = unsafe { vk_physical_device_init(&mut d.vk, &mut instance.vk, &extensions, &features, &properties(), &dispatch) };
     if r != VK_SUCCESS {
         return r;

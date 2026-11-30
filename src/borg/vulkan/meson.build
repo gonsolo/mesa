@@ -13,7 +13,7 @@ borgvk_entrypoints = custom_target(
   depend_files : vk_entrypoints_gen_depend_files,
 )
 
-libborgvk_files = []
+libborgvk_files = files('borgvk_features.c')
 
 # The Borg repo's generated headers: registers and memory layout (make rdl).
 borg_sw_inc = include_directories(
@@ -97,7 +97,7 @@ _borgvk_bindings_rs = rust.bindgen(
     '--allowlist-type', 'vk_shader_module|VkShaderModuleCreateInfo|VkMemoryAllocateInfo|VkMemoryMapInfo|VkMemoryUnmapInfo|VkMappedMemoryRange',
     '--allowlist-type', 'VkBufferCreateInfo|VkBufferViewCreateInfo|VkDeviceBufferMemoryRequirements|VkMemoryRequirements2',
     '--allowlist-type', 'VkMemoryDedicatedRequirements|VkBindBufferMemoryInfo|VkBaseOutStructure|drm_borg_(gem_create|gem_mmap|reg_writes|reg_read|mem)|drm_gem_close',
-    '--allowlist-var', 'DRM_COMMAND_BASE|DRM_BORG_.*|VK_(TRUE|FALSE)',
+    '--allowlist-var', 'DRM_COMMAND_BASE|DRM_BORG_.*|VK_(TRUE|FALSE)|BORGVK_API_VERSION',
     '--allowlist-function', 'vk_image_(view_)?(create|destroy)|vk_format_get_aspect_format|os_time_get_nano',
     '--allowlist-function', 'vk_descriptor_set_layout_zalloc|list_(inithead|addtail|del)',
     '--allowlist-function', 'vk_blend_(op|factor)_to_pipe|vk_get_pipeline_rendering_create_info|vk_format_(is_int|has_alpha)|util_format_is_srgb',
@@ -119,7 +119,7 @@ _borgvk_bindings_rs = rust.bindgen(
     '--allowlist-type', 'VkFormatFeatureFlagBits|VkImageCreateFlagBits|VkFormatProperties[23]|VkPhysicalDeviceImageFormatInfo2|VkImageFormatProperties2|VkPhysicalDeviceSparseImageFormatInfo2|VkSparseImageFormatProperties2|VkPhysicalDeviceExternalBufferInfo|VkExternalBufferProperties',
     '--allowlist-var', 'VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT',
     '--allowlist-type', 'VkDrmFormatModifierProperties(2)?EXT|VkDrmFormatModifierPropertiesList(2)?EXT|VkPhysicalDeviceImageDrmFormatModifierInfoEXT|VkImageDrmFormatModifier(List|Explicit)CreateInfoEXT',
-    '--allowlist-function', 'vk_physical_device_(init|finish|dispatch_table_from_entrypoints)|drm(Get|Free)Version|close',
+    '--allowlist-function', 'vk_physical_device_(init|finish|dispatch_table_from_entrypoints)|drm(Get|Free)Version|close|borgvk_features',
     '--allowlist-type', 'vk_properties|vk_features|vk_device_extension_table|VkQueueFamilyProperties2|VkPhysicalDeviceMemoryProperties2|VkQueueFlagBits|VkMemoryHeapFlagBits|VkMemoryPropertyFlagBits|VkDriverId|VkPhysicalDeviceType',
     '--allowlist-var', '(borgvk|wsi)_(instance|physical_device|device)_entrypoints',
     '--allowlist-function', 'vk_(instance|device)_(init|finish|dispatch_table_from_entrypoints)|vk_instance_get_proc_addr|vk_enumerate_instance_extension_properties|vk_default_allocator|vk_(alloc|zalloc2|free2)|vk_queue_(init|finish)|vk_device_enable_threaded_submit',

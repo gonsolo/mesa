@@ -28,31 +28,22 @@
 #include "vulkan/runtime/vk_instance.h"
 #include "vulkan/runtime/vk_physical_device.h"
 #include "spirv/spirv_info.h"
+#include "borgvk_features.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The SPIR-V capabilities borgvk's device offers (vulkan/rust/physical_device.rs), so the CLI
- * accepts what the driver accepts instead of everything spirv_to_nir implements. */
+/* The SPIR-V capabilities borgvk's device offers (borgvk_features), so the CLI accepts what the
+ * driver accepts instead of everything spirv_to_nir implements. */
 static struct spirv_capabilities
 borg_capabilities(void)
 {
    static struct vk_instance instance;
    static struct vk_physical_device pdev;
-   instance.app_info.api_version = VK_API_VERSION_1_0;
+   instance.app_info.api_version = BORGVK_API_VERSION;
    pdev.instance = &instance;
-   pdev.supported_extensions.KHR_16bit_storage = true;
-   pdev.supported_extensions.KHR_storage_buffer_storage_class = true;
-   pdev.supported_extensions.EXT_host_query_reset = true;
-   pdev.supported_features.robustBufferAccess = true;
-   pdev.supported_features.textureCompressionBC = true;
-   pdev.supported_features.largePoints = true;
-   pdev.supported_features.occlusionQueryPrecise = true;
-   pdev.supported_features.storageBuffer16BitAccess = true;
-   pdev.supported_features.uniformAndStorageBuffer16BitAccess = true;
-   pdev.supported_features.storagePushConstant16 = true;
-   pdev.supported_features.hostQueryReset = true;
+   borgvk_features(&pdev.supported_features, &pdev.supported_extensions);
    return vk_physical_device_get_spirv_capabilities(&pdev);
 }
 
