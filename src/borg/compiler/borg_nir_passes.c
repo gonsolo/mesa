@@ -1058,15 +1058,6 @@ borg_b2b1_lower(nir_builder *b, nir_instr *instr, void *data)
    return nir_ine_imm(b, nir_ssa_for_alu_src(b, nir_instr_as_alu(instr), 0), 0);
 }
 
-/* Lines and points are drawn as triangles but are always front-facing. */
-static const struct borg_vertex_pull *borg_vpull;
-
-void
-borg_lower_set_vertex_pull(const struct borg_vertex_pull *pull)
-{
-   borg_vpull = pull;
-}
-
 /* One channel of a vertex attribute from its words, as the shader reads it. */
 static nir_def *
 borg_pull_channel(nir_builder *b, nir_def *const *words, const struct util_format_channel_description *ch)
@@ -1097,9 +1088,10 @@ borg_vertex_pull(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    if (!nir_src_is_const(intr->src[0]))
       return false;
    const int loc = (int)nir_intrinsic_io_semantics(intr).location - VERT_ATTRIB_GENERIC0 + (int)nir_src_as_uint(intr->src[0]);
-   if (loc < 0 || loc >= 16 || !borg_vpull->attr[loc].format)
+   const struct borg_vertex_pull *pull = data;
+   if (loc < 0 || loc >= 16 || !pull->attr[loc].format)
       return false;
-   const struct borg_vertex_attr *a = &borg_vpull->attr[loc];
+   const struct borg_vertex_attr *a = &pull->attr[loc];
    const struct util_format_description *d = util_format_description(a->format);
    b->cursor = nir_before_instr(&intr->instr);
    nir_def *idx = a->instance ? nir_load_instance_id(b) : nir_load_vertex_id(b);
@@ -1126,14 +1118,6 @@ borg_vertex_pull(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    }
    nir_def_replace(&intr->def, nir_vec(b, chan + nir_intrinsic_component(intr), intr->def.num_components));
    return true;
-}
-
-static bool borg_front_always;
-
-void
-borg_lower_set_front_always(bool on)
-{
-   borg_front_always = on;
 }
 
 static bool
@@ -1353,21 +1337,6 @@ borg_clamp_color(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    v = unorm ? nir_fsat(b, v) : nir_fmin(b, nir_fmax(b, v, nir_imm_float(b, -1.0f)), nir_imm_float(b, 1.0f));
    nir_src_rewrite(&intr->src[0], v);
    return true;
-}
-
-static bool remat_vertex_inputs;
-static bool no_flatten;
-
-void
-borg_lower_set_vertex_remat(bool on)
-{
-   remat_vertex_inputs = on;
-}
-
-void
-borg_lower_set_no_flatten(bool on)
-{
-   no_flatten = on;
 }
 
 static bool
@@ -1755,7 +1724,7 @@ borg_inline_uniform(nir_shader *vs, const struct borg_hoist *h)
 void
 borg_lower_nir_for_borgc_blend(struct nir_shader *nir, const struct borg_blend *blend)
 {
-   borg_lower_nir_for_borgc_hoist(nir, blend, NULL);
+   borg_lower_nir_for_borgc_hoist(nir, blend, NULL, NULL);
 }
 
 /* Variables that are private to borgc: a one-invocation workgroup's shared ones, depth and
@@ -1868,11 +1837,11 @@ borg_lower_arrays(struct nir_shader *nir)
 
 /* SSA and system values; a vertex shader's branches become selects. */
 static void
-borg_lower_to_ssa(struct nir_shader *nir)
+borg_lower_to_ssa(struct nir_shader *nir, const struct borg_lower_opts *opts)
 {
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
    NIR_PASS(_, nir, nir_lower_system_values);
-   if (borg_front_always)
+   if (opts->front_always)
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_front_always_pass, nir_metadata_control_flow, NULL);
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       bool progress;
@@ -1938,7 +1907,7 @@ borg_lower_memory(struct nir_shader *nir)
 
 /* Varyings by location, vertex pulling, flat inputs and blending. */
 static void
-borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend)
+borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend, const struct borg_lower_opts *opts)
 {
    uint64_t flat_slots = 0;
    if (nir->info.stage == MESA_SHADER_FRAGMENT)
@@ -1951,10 +1920,10 @@ borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend)
    /* Varying I/O → load_input/store_output(location). vec4-slot sizing. */
    NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
             borg_type_size, 0);
-   if (borg_vpull && nir->info.stage == MESA_SHADER_VERTEX) {
+   if (opts->vertex_pull && nir->info.stage == MESA_SHADER_VERTEX) {
       /* A matrix column's offset into its location first. */
       NIR_PASS(_, nir, nir_opt_constant_folding);
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_vertex_pull, nir_metadata_control_flow, NULL);
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_vertex_pull, nir_metadata_control_flow, (void *)opts->vertex_pull);
    }
    if (flat_slots)
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_flat_input, nir_metadata_control_flow, &flat_slots);
@@ -1970,7 +1939,7 @@ borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend)
 /* Texture and arithmetic lowerings, and the uniform hoist; returns whether loads are
  * duplicated near their uses (borg_schedule). */
 static bool
-borg_lower_arith(struct nir_shader *nir, struct borg_hoist *h)
+borg_lower_arith(struct nir_shader *nir, struct borg_hoist *h, const struct borg_lower_opts *opts)
 {
    /* Lower/optimize toward the Borg ISA: scalarize, then fold and lower ALU ops
     * (fsub→fadd, fdiv→fmul·frcp via lower_fdiv, fdot→fmul+ffma, constant
@@ -2001,7 +1970,7 @@ borg_lower_arith(struct nir_shader *nir, struct borg_hoist *h)
    NIR_PASS(_, nir, nir_shader_lower_instructions, borg_b2b1_filter, borg_b2b1_lower, NULL);
    NIR_PASS(_, nir, nir_lower_alu);
    NIR_PASS(_, nir, nir_lower_alu_to_scalar, NULL, NULL);
-   const bool wide = (nir->info.stage == MESA_SHADER_FRAGMENT || (nir->info.stage == MESA_SHADER_VERTEX && remat_vertex_inputs)) &&
+   const bool wide = (nir->info.stage == MESA_SHADER_FRAGMENT || (nir->info.stage == MESA_SHADER_VERTEX && opts->vertex_remat)) &&
                      borg_wide_loads(nir);
    if (wide && nir->info.stage == MESA_SHADER_FRAGMENT) {
       NIR_PASS(_, nir, nir_shader_lower_instructions, borg_ubo_split_filter, borg_ubo_split_lower, NULL);
@@ -2012,7 +1981,7 @@ borg_lower_arith(struct nir_shader *nir, struct borg_hoist *h)
 
 /* The optimisation loop, then the late algebraic passes. */
 static void
-borg_optimize(struct nir_shader *nir)
+borg_optimize(struct nir_shader *nir, const struct borg_lower_opts *opts)
 {
    bool progress;
    do {
@@ -2053,7 +2022,7 @@ borg_optimize(struct nir_shader *nir)
        * flattening -- the whole select then collapses to one FSRGB op. */
       /* BORGC_NO_FLATTEN keeps every `if` as control flow, to exercise the mask path. */
       const nir_opt_peephole_select_options peephole_opts = {
-         .limit = no_flatten || getenv("BORGC_NO_FLATTEN") ? 1 : 64, .indirect_load_ok = true, .expensive_alu_ok = true,
+         .limit = opts->no_flatten || getenv("BORGC_NO_FLATTEN") ? 1 : 64, .indirect_load_ok = true, .expensive_alu_ok = true,
          .discard_ok = true,
       };
       NIR_PASS(progress, nir, nir_opt_peephole_select, &peephole_opts);
@@ -2090,16 +2059,20 @@ borg_schedule(struct nir_shader *nir, bool wide)
 }
 
 void
-borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h)
+borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h,
+                               const struct borg_lower_opts *opts)
 {
+   const struct borg_lower_opts none = { 0 };
+   if (!opts)
+      opts = &none;
    borg_demote_variables(nir);
    borg_vulkan_preamble(nir);
    borg_lower_arrays(nir);
-   borg_lower_to_ssa(nir);
+   borg_lower_to_ssa(nir, opts);
    borg_lower_memory(nir);
-   borg_lower_varyings(nir, blend);
-   const bool wide = borg_lower_arith(nir, h);
-   borg_optimize(nir);
+   borg_lower_varyings(nir, blend, opts);
+   const bool wide = borg_lower_arith(nir, h, opts);
+   borg_optimize(nir, opts);
    borg_schedule(nir, wide);
    if (getenv("BORGC_DUMP_NIR"))
       nir_print_shader(nir, stderr);

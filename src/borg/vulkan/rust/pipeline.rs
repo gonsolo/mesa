@@ -286,8 +286,8 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
     let lines = matches!(topology, Topology::Lines | Topology::LineStrip);
     let pull = vertex_pull(vi, !points && !lines);
     let vfetch = if pull.is_some() { 0 } else { vertex_fetch(vi, points, lines) };
-    unsafe { borg_lower_set_front_always(points || lines) };
-    unsafe { borg_lower_set_vertex_pull(pull.as_ref().map_or(null(), |p| p)) };
+    sc.lower_opts.front_always = points || lines;
+    sc.lower_opts.vertex_pull = pull.as_ref().map_or(null(), |p| p);
     sc.pull = pull.is_some();
     for b in &mut sc.shader_blob {
         b.len = 0;
@@ -312,8 +312,7 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
     crate::stage_cache::compiled(sc, key, |sc| compile_stages(dev, sc, stages, vfetch, frag_opt, points));
     sc.blend_lower = null();
     sc.frag_a2c_discard = false;
-    unsafe { borg_lower_set_front_always(false) };
-    unsafe { borg_lower_set_vertex_pull(null()) };
+    sc.lower_opts = crate::device::NO_LOWER_OPTS;
     sc.pull = false;
 
     let pl = create(dev, alloc)?;

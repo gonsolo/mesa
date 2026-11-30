@@ -177,11 +177,11 @@ main(int argc, char **argv)
          fprintf(stderr, "borgc-cli: SPIR-V → NIR failed for %s\n", frag);
          return 1;
       }
-      borg_lower_nir_for_borgc_hoist(fs, NULL, &hoist);
+      borg_lower_nir_for_borgc_hoist(fs, NULL, &hoist, NULL);
       ralloc_free(fs);
       free(fspirv);
    }
-   borg_lower_nir_for_borgc_hoist(nir, NULL, &hoist);
+   borg_lower_nir_for_borgc_hoist(nir, NULL, &hoist, NULL);
    ralloc_free(hoist.pre);
 
    /* Two-call protocol: borgc reports the true blob size even when the buffer

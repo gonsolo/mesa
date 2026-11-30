@@ -31,9 +31,13 @@ pub struct Device {
     pub scratch: Mutex<Scratch>,
 }
 
+/// The lowering options of a compile with none set.
+pub const NO_LOWER_OPTS: borg_lower_opts = borg_lower_opts { vertex_pull: null(), front_always: false, vertex_remat: false, no_flatten: false };
+
 /// What pipeline creation compiles into, and draws and submits upload from.
 pub struct Scratch {
     pub blend_lower: *const borg_blend,
+    pub lower_opts: borg_lower_opts,
     pub pull: bool, // the vertex shader being compiled pulls its attributes: no shader cache
     pub shader_blob: [ShaderBlob; BORGVK_SHADER_STAGE_COUNT as usize],
     pub compile_layout: VkPipelineLayout,
@@ -66,6 +70,7 @@ impl Default for Scratch {
     fn default() -> Self {
         Scratch {
             blend_lower: null(),
+            lower_opts: NO_LOWER_OPTS,
             pull: false,
             shader_blob: Default::default(),
             compile_layout: std::ptr::null_mut(),

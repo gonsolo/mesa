@@ -38,16 +38,11 @@ extern const struct nir_shader_compiler_options borg_nir_options;
  * SPIR-V → NIR. */
 void borg_lower_nir_for_borgc(struct nir_shader *nir);
 
-/* Vertex shaders: fetch each input again at every use (a retry for a shader out of registers). */
-void borg_lower_set_vertex_remat(bool on);
-/* Fragment shaders: keep every `if` as control flow (a retry for a shader that does not fit). */
-void borg_lower_set_no_flatten(bool on);
 /* Whether a fragment shader reads gl_SampleID; at sample >= 0 it becomes that constant (one
  * pipeline per sample, each drawing its own sample). */
 bool borg_lower_sample_id(struct nir_shader *nir, int sample);
 /* Alpha to coverage at one sample: the sample is covered at alpha 0.5 and above. */
 bool borg_lower_a2c_discard(struct nir_shader *nir);
-void borg_lower_set_front_always(bool on);
 /* Vertex pulling (docs/B13_device_memory.md, 1.7): each attribute with a format is loaded at
  * index * stride + offset from binding 128 + binding of the draw's binding table and converted
  * in the shader. NULL: inputs stay load_input. */
@@ -60,7 +55,18 @@ struct borg_vertex_pull {
    struct borg_vertex_attr attr[16];
 };
 #define BORG_VB_SLOT0 128
-void borg_lower_set_vertex_pull(const struct borg_vertex_pull *pull);
+
+/* What one compile asks of the lowering; all zero for none. */
+struct borg_lower_opts {
+   /* Vertex pulling; NULL: inputs stay load_input. */
+   const struct borg_vertex_pull *vertex_pull;
+   /* Lines and points are drawn as triangles but are always front-facing. */
+   bool front_always;
+   /* Vertex shaders: fetch each input again at every use (a retry for a shader out of registers). */
+   bool vertex_remat;
+   /* Fragment shaders: keep every `if` as control flow (a retry for a shader that does not fit). */
+   bool no_flatten;
+};
 /* A compute storage image of this format is read and written where it is, through a descriptor of
  * six words the binding table points at: base, row pitch, slice or layer stride, width, height,
  * depth or layers (docs/B13_device_memory.md, step 3). Other formats keep their window. */
@@ -81,7 +87,8 @@ struct borg_hoist {
    unsigned first_slot;
    uint64_t slots;
 };
-void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h);
+void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h,
+                                    const struct borg_lower_opts *opts);
 
 /* Implemented in Rust (src/borg/compiler/lib.rs). Writes up to buf_cap bytes
  * into out_buf and sets *out_len to the true blob size, so *out_len > buf_cap
