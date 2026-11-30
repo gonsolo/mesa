@@ -4,6 +4,7 @@ fmadd
 tex
 texa
 fadd
+fsub
 fmul
 fneg
 fmov

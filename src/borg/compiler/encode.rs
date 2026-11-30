@@ -57,7 +57,9 @@ pub(crate) fn encode(mnem: Mnem, rd: u8, rs1: u8, rs2: u8, rs3: u8, funct3: u32)
     };
     // Zfinx and Zhinxmin (B8 step 4): FNEG and FMOV become sign injections of rs1 with itself.
     let fp = match op {
-        Op::Fadd | Op::Fmul => Some((if op == Op::Fadd { Op::FaddS } else { Op::FmulS }, rs2, 0, 0)),
+        Op::Fadd => Some((Op::FaddS, rs2, 0, 0)),
+        Op::Fsub => Some((Op::FsubS, rs2, 0, 0)),
+        Op::Fmul => Some((Op::FmulS, rs2, 0, 0)),
         Op::Fmadd => Some((Op::FmaddS, rs2, rs3, 0)),
         Op::Fneg => Some((Op::FsgnjnS, rs1, 0, 0)),
         Op::Fmov => Some((Op::FsgnjS, rs1, 0, 0)),
@@ -70,7 +72,7 @@ pub(crate) fn encode(mnem: Mnem, rd: u8, rs1: u8, rs2: u8, rs3: u8, funct3: u32)
     };
     if let Some((r, rs2, rs3, rm)) = fp {
         let three = r == Op::FmaddS;
-        let two = matches!(r, Op::FaddS | Op::FmulS | Op::FsgnjnS | Op::FsgnjS) || three;
+        let two = matches!(r, Op::FaddS | Op::FsubS | Op::FmulS | Op::FsgnjnS | Op::FsgnjS) || three;
         if f3 == 0 && rd != 0 && rs1 != 0 && (!two || rs2 != 0) && (!three || rs3 != 0) {
             return Some(r.encode(&Fields { rd, rs1, rs2, rs3, rm, ..Default::default() }));
         }

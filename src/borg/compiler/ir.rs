@@ -138,8 +138,7 @@ impl Program {
     }
 
     pub(crate) fn fsub(&mut self, hi: Comp, lo: Comp) -> u32 {
-        let neg = self.opc(Op::Fneg, &[lo]);
-        self.opc(Op::Fadd, &[hi, (neg, 0)])
+        self.opc(Op::Fsub, &[hi, lo])
     }
 
     /// A window operand copied into a register; anything else as it is.
@@ -170,12 +169,12 @@ mod tests {
     }
 
     #[test]
-    fn fsub_negates_then_adds() {
+    fn fsub_is_one_instruction() {
         let mut p = Program::new();
         let d = p.fsub((7, 2), (8, 1));
-        let mnems: Vec<_> = p.instrs.iter().map(|i| i.mnem).collect();
-        assert_eq!(mnems, [Op::Fneg, Op::Fadd]);
-        assert_eq!((p.instrs[1].dst, p.instrs[1].srcs[0], p.instrs[1].swz[0]), (d, 7, 2));
+        assert_eq!(p.instrs.len(), 1);
+        let i = &p.instrs[0];
+        assert_eq!((i.mnem, i.dst, i.srcs.clone(), i.swz.clone()), (Op::Fsub.into(), d, vec![7, 8], vec![2, 1]));
     }
 
     #[test]

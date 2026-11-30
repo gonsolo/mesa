@@ -350,6 +350,7 @@ impl Selection<'_> {
             // max/min of integers: a + (a < b) * (b - a) for max, b + (a < b) * (a - b) for min.
             nir_op_umax | nir_op_umin | nir_op_imax | nir_op_imin => self.int_minmax(alu),
             nir_op_fpow => self.fpow(alu),
+            nir_op_fadd if self.fneg_source(alu).is_some() => self.fsub(alu),
             nir_op_bit_count | nir_op_ufind_msb | nir_op_ifind_msb | nir_op_find_lsb | nir_op_umul_high
             | nir_op_imul_high => self.bit_op(alu),
             nir_op_pack_half_2x16 => self.pack_half(alu),
@@ -564,6 +565,23 @@ impl Selection<'_> {
         else if !self.sel.skipped.contains(&alu.info().name()) {
             self.sel.skipped.push(alu.info().name());
         }
+    }
+
+    /// The source of an fadd that is an fneg, if one is.
+    unsafe fn fneg_source(&self, alu: &nir_alu_instr) -> Option<usize> {
+        let sl = alu.srcs_as_slice();
+        (0..2).find(|&k| sl[k].src.as_def().parent_instr().as_alu().is_some_and(|p| p.op == nir_op_fneg))
+    }
+
+    /// a + -b as one FSUB: the FMA negates its addend exactly, and a NaN result is canonical either way.
+    unsafe fn fsub(&mut self, alu: &nir_alu_instr) {
+        let sl = alu.srcs_as_slice();
+        let k = self.fneg_source(alu).unwrap();
+        let neg = sl[k].src.as_def().parent_instr().as_alu().unwrap();
+        let ns = &neg.srcs_as_slice()[0];
+        let a = self.operand(sl[1 - k].src.as_def().index, sl[1 - k].swizzle[0]);
+        let b = self.operand(ns.src.as_def().index, ns.swizzle[sl[k].swizzle[0] as usize]);
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fsub.into(), dst: alu.def.index, srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
     }
 
     /// A float comparison as 0.0 or 1.0, from FSTEP of the difference.
