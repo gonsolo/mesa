@@ -46,12 +46,12 @@ impl ConstPool {
     }
 
     /// 0, built once as r30 - r30.
-    pub fn zero(&mut self, prog: &mut Program) -> u32 {
+    pub fn zero(&mut self, prog: &mut Program, r30: Loc) -> u32 {
         if let Some(z) = self.zero {
             return z;
         }
         let f = prog.fresh();
-        prog.loc.insert(f, crate::Loc::Fixed(30));
+        prog.loc.insert(f, r30);
         let z = prog.fresh();
         prog.instrs.push(crate::BorgInstr { mnem: Op::Sub.into(), dst: z, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
         self.zero = Some(z);
@@ -112,7 +112,10 @@ impl ShaderState {
     pub fn konst(&mut self, bits: u32) -> u32 {
         match self.stage {
             Stage::Compute => self.cs_const(bits),
-            Stage::Vertex if bits == 0 => self.consts.cp.zero(&mut self.prog),
+            Stage::Vertex if bits == 0 => {
+                let r30 = self.sys_loc(30);
+                self.consts.cp.zero(&mut self.prog, r30)
+            }
             _ => self.cs_const(bits),
         }
     }

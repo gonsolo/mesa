@@ -4,7 +4,7 @@
 use crate::Comp;
 use crate::state::ShaderState;
 use crate::config::Flags;
-use crate::{BorgInstr, Loc, NO_DST};
+use crate::{BorgInstr, NO_DST};
 use borgc_flags::*;
 use crate::opcodes::Op;
 use crate::opcodes::CSR_ATTACHMENT;
@@ -72,7 +72,8 @@ impl ShaderState {
         let ctl_bits = (1u32 << 16) | (128 + 16);
         let ctl = self.konst(ctl_bits);
         let idx = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.loc.insert(idx, Loc::Fixed(30));
+        let l = self.sys_loc(30);
+        self.prog.loc.insert(idx, l);
         let twelve = self.konst(12);   // shared with the attribute fetches
         let ty = self.prog.next_vreg; self.prog.next_vreg += 1;
         self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: ty, srcs: vec![idx, twelve], swz: vec![0, 0], imm: 0 });

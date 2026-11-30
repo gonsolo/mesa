@@ -102,7 +102,9 @@ impl Selection<'_> {
         let ld = srcs.iter().find(|s| s.src_type == nir_tex_src_lod).map(|s| s.src.as_def().index);
         let wz = self.prog.next_vreg;
         self.prog.next_vreg += 1;
-        self.prog.loc.insert(wz, Loc::Fixed(30));
+        let l = self.sys_loc(30);
+
+        self.prog.loc.insert(wz, l);
         self.frag.per_pixel_fixed.insert(wz);
         let (lv, lc) = match ld {
             Some(ld) => {
@@ -215,7 +217,9 @@ impl Selection<'_> {
         }
         let wz = self.prog.next_vreg;
         self.prog.next_vreg += 1;
-        self.prog.loc.insert(wz, Loc::Fixed(30));
+        let l = self.sys_loc(30);
+
+        self.prog.loc.insert(wz, l);
         self.frag.per_pixel_fixed.insert(wz);
         let (lv, lc) = if f.txl || f.bias {
             resolve_vm(&self.sel.vec_map, ld, 0)
@@ -761,18 +765,24 @@ impl Selection<'_> {
             // A point is drawn as three vertices: its index is r30 / 3.
             nir_intrinsic_load_vertex_id if self.flags.point_quads() => {
                 let idx = self.prog.fresh();
-                self.prog.loc.insert(idx, Loc::Fixed(30));
+                let l = self.sys_loc(30);
+
+                self.prog.loc.insert(idx, l);
                 let (m, one) = (self.konst(0xAAAA_AAAB), self.konst(1));
                 let h = self.prog.op0(Op::Mulhu, vec![idx, m]);
                 let q = self.prog.op0(Op::Srl, vec![h, one]);
                 self.sel.vec_map.insert(intr.def.index, vec![(q, 0)]);
             }
             nir_intrinsic_load_vertex_id => {
-                self.prog.loc.insert(intr.def.index, Loc::Fixed(30));
+                let l = self.sys_loc(30);
+
+                self.prog.loc.insert(intr.def.index, l);
                 self.vert.vertex_id_def = Some(intr.def.index);
             }
             nir_intrinsic_load_instance_id => {
-                self.prog.loc.insert(intr.def.index, Loc::Fixed(31));
+                let l = self.sys_loc(31);
+
+                self.prog.loc.insert(intr.def.index, l);
             }
             nir_intrinsic_load_input if self.stage == Stage::Vertex && self.flags.fetching() => self.vertex_fetch(intr),
             nir_intrinsic_load_ubo => self.ssbo(intr),
@@ -974,7 +984,9 @@ impl Selection<'_> {
         } else {
             [5u8, 6, 7].map(|r| {
                 let v = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.loc.insert(v, Loc::Fixed(r));
+                let l = self.sys_loc(r);
+
+                self.prog.loc.insert(v, l);
                 self.frag.per_pixel_fixed.insert(v);
                 v
             })
@@ -1139,7 +1151,9 @@ impl Selection<'_> {
             .map(|&r| {
                 let v = self.prog.next_vreg;
                 self.prog.next_vreg += 1;
-                self.prog.loc.insert(v, Loc::Fixed(r));
+                let l = self.sys_loc(r);
+
+                self.prog.loc.insert(v, l);
                 self.frag.per_pixel_fixed.insert(v);
                 (v, 0u8)
             })
@@ -1182,7 +1196,9 @@ impl Selection<'_> {
                 let slot = if self.stage == Stage::Vertex { 23 } else { 41 };
                 let ctl = self.konst((1 << 16) | (128 + slot));
                 let f = self.prog.fresh();
-                self.prog.loc.insert(f, Loc::Fixed(30));
+                let l = self.sys_loc(30);
+
+                self.prog.loc.insert(f, l);
                 if self.stage == Stage::Fragment {
                     self.frag.per_pixel_fixed.insert(f);
                 }
@@ -1214,7 +1230,9 @@ impl Selection<'_> {
         // The index register: r30 (VertexIndex) or r31 (InstanceIndex).
         let idx_reg = if loc < 16 && self.flags.instanced(loc) { 31 } else { 30 };
         let idx = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.loc.insert(idx, Loc::Fixed(idx_reg));
+        let l = self.sys_loc(idx_reg);
+
+        self.prog.loc.insert(idx, l);
         // The element index i is texel (i & 4095, i >> 12) of a 4096-wide image.
         let ty = self.prog.next_vreg; self.prog.next_vreg += 1;
         self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: ty, srcs: vec![idx, twelve], swz: vec![0, 0], imm: 0 });
@@ -1264,7 +1282,9 @@ impl Selection<'_> {
                     Some(v) => v,
                     None => {
                         let v = self.prog.next_vreg; self.prog.next_vreg += 1;
-                        self.prog.loc.insert(v, Loc::Fixed(30));
+                        let l = self.sys_loc(30);
+
+                        self.prog.loc.insert(v, l);
                         v
                     }
                 };
@@ -1389,7 +1409,8 @@ impl Selection<'_> {
             if vc != 0 {
                 // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
                 let cx = &mut *self.cx;
-                let zero = cx.consts.cp.zero(&mut cx.prog);
+                let r30 = cx.sys_loc(30);
+                let zero = cx.consts.cp.zero(&mut cx.prog, r30);
                 let out = self.prog.next_vreg; self.prog.next_vreg += 1;
                 self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
                 vd = out;
@@ -1616,6 +1637,22 @@ impl ShaderState {
         (z, 0)
     }
 
+    /// Where ISA v1's role register `r` lives in this stage: the CSR that holds the system value,
+    /// or the register itself where no CSR does.
+    pub(crate) fn sys_loc(&self, r: u8) -> Loc {
+        use crate::opcodes::{CSR_BARY0, CSR_FRAG_X, CSR_LOCAL_INDEX, CSR_VERTEX_INDEX};
+        let csr = match (self.stage, r) {
+            (Stage::Fragment, 30 | 31) => Some(CSR_FRAG_X + r as u32 - 30),
+            (Stage::Fragment, 29) => Some(CSR_FRAG_X + 2),
+            (Stage::Fragment, 8) => Some(CSR_FRAG_X + 3),
+            (Stage::Fragment, 5..=7) => Some(CSR_BARY0 + r as u32 - 5),
+            (Stage::Vertex, 30 | 31) => Some(CSR_VERTEX_INDEX + r as u32 - 30),
+            (Stage::Compute, 30 | 31) => Some(CSR_LOCAL_INDEX + r as u32 - 30),
+            _ => None,
+        };
+        csr.map_or(Loc::Fixed(r), Loc::Csr)
+    }
+
     /// a == b as an integer 0 or 1: SLTIU 1 of their XOR (RISC-V's seqz), XORI with a small
     /// constant, or of one against 0.
     pub(crate) fn iseq(&mut self, a: Comp, b: Comp) -> Comp {
@@ -1665,7 +1702,7 @@ impl ShaderState {
         let uniform_roots: crate::HashSet<u32> = self.prog.loc
             .iter()
             .filter_map(|(&v, u)| match u {
-                Loc::Fixed(_) if !self.frag.per_pixel_fixed.contains(&v) => Some(v),
+                Loc::Fixed(_) | Loc::Csr(_) if !self.frag.per_pixel_fixed.contains(&v) => Some(v),
                 _ => None,
             })
             .collect();
@@ -1690,7 +1727,9 @@ impl ShaderState {
     pub(crate) fn interpolated(&mut self, index: u32) -> u32 {
         let bary = [5u8, 6, 7].map(|r| {
             let v = self.prog.fresh();
-            self.prog.loc.insert(v, Loc::Fixed(r));
+            let l = self.sys_loc(r);
+
+            self.prog.loc.insert(v, l);
             self.frag.per_pixel_fixed.insert(v);
             v
         });
@@ -1752,7 +1791,8 @@ impl ShaderState {
     pub(crate) fn centroid_barycentrics(&mut self) -> [u32; 3] {
         let fixed = |st: &mut Self, r: u8| {
             let v = st.prog.fresh();
-            st.prog.loc.insert(v, Loc::Fixed(r));
+            let l = st.sys_loc(r);
+            st.prog.loc.insert(v, l);
             st.frag.per_pixel_fixed.insert(v);
             v
         };
@@ -1820,7 +1860,9 @@ impl ShaderState {
     pub(crate) fn noperspective_barycentrics(&mut self) -> [u32; 3] {
         let lam = [5u8, 6, 7].map(|r| {
             let v = self.prog.fresh();
-            self.prog.loc.insert(v, Loc::Fixed(r));
+            let l = self.sys_loc(r);
+
+            self.prog.loc.insert(v, l);
             self.frag.per_pixel_fixed.insert(v);
             v
         });

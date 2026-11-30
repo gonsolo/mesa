@@ -184,7 +184,8 @@ impl Selection<'_> {
 
     pub(crate) fn fixed(&mut self, r: u8) -> u32 {
         let v = self.prog.fresh();
-        self.prog.loc.insert(v, Loc::Fixed(r));
+        let l = self.sys_loc(r);
+        self.prog.loc.insert(v, l);
         v
     }
 

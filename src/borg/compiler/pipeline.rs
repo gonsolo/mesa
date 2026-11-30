@@ -8,7 +8,7 @@ use crate::fixed::{allocate, fixed_regs};
 use crate::opt::{dce, fuse_fmadd, schedule_for_latency, schedule_for_pressure};
 use crate::state::{Selection, Selector, ShaderState, Stage};
 use crate::survey::{survey, Survey};
-use crate::opcodes::{CSR_BARY0, CSR_FRAG_X, CSR_LOCAL_INDEX, CSR_ROOT, CSR_VERTEX_INDEX};
+use crate::opcodes::CSR_ROOT;
 use crate::{BorgInstr, Flags, Loc, Mnem, NO_DST};
 use crate::HashMap;
 use compiler::bindings::*;
@@ -414,22 +414,15 @@ impl ShaderState {
         (ta.0, sa.0, rest.0)
     }
 
-    /// The CSR that holds what selection keeps in a role register or a Loc::Csr, for this stage.
+    /// The CSR of a system value (sys_loc).
     fn sys_csr(&self, v: u32) -> Option<u32> {
-        match (self.stage, self.prog.loc.get(&v)) {
-            (Stage::Fragment, Some(&Loc::Fixed(r @ (30 | 31)))) => Some(CSR_FRAG_X + r as u32 - 30),
-            (Stage::Fragment, Some(&Loc::Fixed(29))) => Some(CSR_FRAG_X + 2),
-            (Stage::Fragment, Some(&Loc::Fixed(8))) => Some(CSR_FRAG_X + 3),
-            (Stage::Fragment, Some(&Loc::Fixed(r @ 5..=7))) => Some(CSR_BARY0 + r as u32 - 5),
-            (Stage::Vertex, Some(&Loc::Fixed(r @ (30 | 31)))) => Some(CSR_VERTEX_INDEX + r as u32 - 30),
-            (Stage::Compute, Some(&Loc::Fixed(r @ (30 | 31)))) => Some(CSR_LOCAL_INDEX + r as u32 - 30),
-            (_, Some(&Loc::Csr(c))) => Some(c),
+        match self.prog.loc.get(&v) {
+            Some(&Loc::Csr(c)) => Some(c),
             _ => None,
         }
     }
 
-    /// ISA v2 (B8 step 7): system values are read with CSRRS, once per block; the role registers
-    /// and Loc::Csr values selection uses are no operands any more.
+    /// ISA v2 (B8 step 7): system values are read with CSRRS, once per block.
     pub(crate) fn sys_reads(&mut self) {
         let mut cache: HashMap<u32, u32> = HashMap::default();
         let mut out = Vec::new();
