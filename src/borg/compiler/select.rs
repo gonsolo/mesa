@@ -1,7 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Instruction selection: NIR ALU, texture and intrinsic instructions to BorgInstr.
-use crate::{Comp, CompMap, Producers};
+use crate::Comp;
 use crate::opcodes::{CSR_DISCARD, CSR_OUT_C0, CSR_OUT_DEPTH, CSR_OUT_POS0, CSR_SAMPLE_MASK};
 use crate::compute::Val;
 use crate::state::{Selection, ShaderState, Stage};
@@ -22,70 +22,6 @@ use crate::Mnem;
 
 /// Where a window shader finds its push words: the heap region's slot 33, past the 32 binding slots.
 const PUSH_WINDOW_WORDS: u32 = 16384 * 33;
-
-/// The heap region's slot of a flat descriptor: the 32 before the push words and spills (33, 34), then the rest.
-const fn window_slot(flat: u32) -> u32 {
-    if flat < 32 { 1 + flat } else { 3 + flat }
-}
-
-fn decompose_vertex_offset(
-    vec_map: &CompMap,
-    prod: &Producers,
-    consts: &crate::HashMap<u32, u32>,
-    descriptor_defs: &crate::HashSet<u32>,
-    vertex_id_def: u32,
-    offset_def: u32,
-) -> Option<(i32, i32)> {
-    fn walk(
-        vec_map: &CompMap,
-        prod: &Producers,
-        consts: &crate::HashMap<u32, u32>,
-        descriptor_defs: &crate::HashSet<u32>,
-        vertex_id_def: u32,
-        d: u32,
-    ) -> Option<(i32, Option<i32>)> {
-        if d == vertex_id_def {
-            return Some((0, Some(1)));
-        }
-        if descriptor_defs.contains(&d) {
-            return Some((0, None));
-        }
-        if let Some(&v) = consts.get(&d) {
-            return Some((v as i32, None));
-        }
-        // A constant already mapped to a register by alu().
-        if let Some((&k, _)) = vec_map.iter().find(|(k, c)| consts.contains_key(k) && c.first() == Some(&(d, 0))) {
-            return Some((consts[&k] as i32, None));
-        }
-        let (op, srcs) = prod.get(&d)?;
-        match *op {
-            nir_op_iadd if srcs.len() == 2 => {
-                let (c0, s0) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, srcs[0].0)?;
-                let (c1, s1) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, srcs[1].0)?;
-                let stride = match (s0, s1) {
-                    (Some(s), None) | (None, Some(s)) => Some(s),
-                    (None, None) => None,
-                    (Some(_), Some(_)) => return None, // two dynamic terms: not this shape
-                };
-                Some((c0 + c1, stride))
-            }
-            nir_op_ishl if srcs.len() == 2 && srcs[0].0 == vertex_id_def => {
-                Some((0, Some(1i32 << *consts.get(&srcs[1].0)?)))
-            }
-            _ => None,
-        }
-    }
-    let (d, _) = resolve_vm(vec_map, offset_def, 0);
-    let (base, stride) = walk(vec_map, prod, consts, descriptor_defs, vertex_id_def, d)?;
-    if base % 4 != 0 {
-        return None;
-    }
-    let stride = stride.unwrap_or(0);
-    if stride % 4 != 0 {
-        return None;
-    }
-    Some((base / 4, stride / 4))
-}
 
 /// What a texture instruction asks for besides its coordinate.
 struct TexForm {
@@ -832,7 +768,7 @@ impl Selection<'_> {
             }
             nir_intrinsic_load_input if self.stage == Stage::Vertex && self.flags.fetching() => self.vertex_fetch(intr),
             nir_intrinsic_load_ubo => self.ssbo(intr),
-            nir_intrinsic_load_input if self.stage == Stage::Vertex => self.uniform_load(intr),
+            nir_intrinsic_load_input if self.stage == Stage::Vertex => self.vertex_input(intr),
             nir_intrinsic_store_output => self.store_output(intr),
             nir_intrinsic_load_scratch | nir_intrinsic_store_scratch => self.scratch(intr),
             nir_intrinsic_load_front_face => {
@@ -1292,51 +1228,16 @@ impl Selection<'_> {
         self.sel.vec_map.insert(intr.def.index, comps);
     }
 
-    /// A vertex input or a UBO load at a known address shape, as word loads; other loads go to ssbo().
-    unsafe fn uniform_load(&mut self, intr: &nir_intrinsic_instr) {
-        let is_input = intr.intrinsic == nir_intrinsic_load_input;
-        let offset_def = if is_input { 0 } else { intr.get_src(1).as_def().index };
-        let n = intr.def.num_components as usize;
+    /// A vertex input in the fixed layout: four words per vertex at word 16 + 144 * location.
+    unsafe fn vertex_input(&mut self, intr: &nir_intrinsic_instr) {
         const VERT_ATTRIB_GENERIC0: u32 = 15;
-        let input_slot = if is_input {
-            let loc = intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F;
-            Some(loc.wrapping_sub(VERT_ATTRIB_GENERIC0))
-        } else {
-            None
-        };
-        let (base_words, stride_words) = match input_slot
-            .map(|l| Some((16 + 144 * l as i32, 4i32)))
-            .unwrap_or_else(|| decompose_vertex_offset(
-                &self.sel.vec_map, &self.sel.nir.prod, &self.sel.nir.consts, &self.vert.descriptor_defs,
-                self.vert.vertex_id_def.unwrap_or(u32::MAX), offset_def,
-            )) {
-            Some(bs) => bs,
-            None if !is_input => return self.ssbo(intr),
-            None => {
-                self.refuse(format!("load_ubo offset (def {offset_def}) of an unknown address shape"));
-                (-1, 0)
-            }
-        };
-        let base_words = self.binding_base(intr, is_input, base_words);
+        let loc = intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F;
+        let base_words = 16 + 144 * loc.wrapping_sub(VERT_ATTRIB_GENERIC0) as i32;
         if base_words >= 0 {
-            let addr = self.load_address(base_words, stride_words, n);
-            let comps = self.load_words(addr, n, base_words, stride_words);
+            let n = intr.def.num_components as usize;
+            let addr = self.load_address(base_words, 4, n);
+            let comps = self.load_words(addr, n, base_words, 4);
             self.sel.vec_map.insert(intr.def.index, comps);
-        }
-    }
-
-    /// A UBO's base word, moved into its binding's window.
-    unsafe fn binding_base(&mut self, intr: &nir_intrinsic_instr, is_input: bool, base_words: i32) -> i32 {
-        if base_words >= 0 && !is_input {
-            let mut d = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0).0;
-            for _ in 0..8 {
-                if self.sel.nir.res_binding.contains_key(&d) { break; }
-                match self.sel.nir.prod.get(&d) { Some((_, srcs)) if !srcs.is_empty() => d = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0, _ => break }
-            }
-            let b = self.sel.nir.res_binding.get(&d).copied().unwrap_or(0);
-            if b == 0 { base_words } else { base_words + 16384 * window_slot(b as u32) as i32 }
-        } else {
-            base_words
         }
     }
 
