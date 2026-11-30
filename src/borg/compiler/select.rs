@@ -1492,10 +1492,11 @@ impl Selection<'_> {
                 self.loop_mark(m.mnem, id, lv[id], loops.uniform[id]);
                 continue;
             }
+            // A compare's integer serves as well as its float: EXPUSH and BEQ test for zero.
             let cond = m.cond.map(|c| match self.sel.nir.consts.get(&c) {
                 Some(&b) if !self.sel.vec_map.contains_key(&c) => (self.konst(b), 0),
                 _ => resolve_vm(&self.sel.vec_map, c, 0),
-            });
+            }).map(|c| self.sel.int_bool.get(&c.0).copied().filter(|_| c.1 == 0).unwrap_or(c));
             self.prog.instrs.push(BorgInstr {
                 mnem: m.mnem,
                 dst: NO_DST,
