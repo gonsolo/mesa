@@ -11,7 +11,6 @@
 #include "nir_builtin_builder.h"
 #include "util/format/u_format.h"
 #include "util/ralloc.h"
-#include "vulkan/vulkan_core.h"
 
 #include <stdlib.h>
 
@@ -191,9 +190,9 @@ borg_image_desc(nir_builder *b, nir_deref_instr *deref, nir_variable *var, unsig
    nir_def *idx = nir_vulkan_resource_index(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
                                             borg_deref_elem(b, deref), .desc_set = var->data.descriptor_set,
                                             .binding = var->data.binding,
-                                            .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                            .desc_type = nir_descriptor_type_storage_buffer);
    nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
-                                              idx, .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                              idx, .desc_type = nir_descriptor_type_storage_buffer);
    return nir_load_ssbo(b, n, 32, nir_channel(b, desc, 0), nir_imm_int(b, 4 * word), .align_mul = 4);
 }
 
@@ -316,9 +315,9 @@ borg_image_size(nir_builder *b, nir_intrinsic_instr *i)
    nir_def *idx = nir_vulkan_resource_index(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
                                             borg_deref_elem(b, deref), .desc_set = var->data.descriptor_set,
                                             .binding = var->data.binding,
-                                            .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                            .desc_type = nir_descriptor_type_storage_buffer);
    nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
-                                              idx, .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                              idx, .desc_type = nir_descriptor_type_storage_buffer);
    nir_def *size = nir_load_ssbo(b, 3, 32, nir_channel(b, desc, 0), nir_imm_int(b, BORG_CS_SLOT_BYTES - 16), .align_mul = 16);
    nir_def *w = nir_channel(b, size, 0), *h = nir_channel(b, size, 1), *d = nir_channel(b, size, 2);
    switch (nir_intrinsic_image_dim(i)) {
@@ -370,10 +369,10 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
                                                 nir_address_format_bit_size(afmt), borg_deref_elem(b, nir_src_as_deref(st->src[0])),
                                                 .desc_set = ivar->data.descriptor_set,
                                                 .binding = ivar->data.binding,
-                                                .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                                .desc_type = nir_descriptor_type_storage_buffer);
       nir_def *rdesc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(afmt),
                                                   nir_address_format_bit_size(afmt), ridx,
-                                                  .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                                  .desc_type = nir_descriptor_type_storage_buffer);
       nir_def *buf = nir_channel(b, rdesc, 0);
       nir_def *width = nir_load_ssbo(b, 1, 32, buf, nir_imm_int(b, 0), .align_mul = 4);
       if (!borg_image_words(st)) {
@@ -455,10 +454,10 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
                                                  nir_address_format_bit_size(tf), borg_deref_elem(b, deref),
                                                  .desc_set = tvar->data.descriptor_set,
                                                  .binding = tvar->data.binding,
-                                                 .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                                 .desc_type = nir_descriptor_type_storage_buffer);
          nir_def *td = nir_load_vulkan_descriptor(b, nir_address_format_num_components(tf),
                                                   nir_address_format_bit_size(tf), ti,
-                                                  .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                                  .desc_type = nir_descriptor_type_storage_buffer);
          nir_def *tb = nir_channel(b, td, 0);
          nir_def *w = nir_load_ssbo(b, 1, 32, tb, nir_imm_int(b, 0), .align_mul = 16);
          nir_def *y = nir_channel(b, tex->src[ci].src.ssa, 1);
@@ -483,10 +482,10 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
                                             nir_address_format_bit_size(fmt), borg_deref_elem(b, deref),
                                             .desc_set = var->data.descriptor_set,
                                             .binding = var->data.binding,
-                                            .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                            .desc_type = nir_descriptor_type_storage_buffer);
    nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(fmt),
                                               nir_address_format_bit_size(fmt), idx,
-                                              .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                              .desc_type = nir_descriptor_type_storage_buffer);
    /* Robust: an index past the end stays at the last texel; the count is in the window's last 16
     * bytes (past the decoded texels the window holds whatever was there before). */
    nir_def *n = nir_load_ssbo(b, 1, 32, nir_channel(b, desc, 0), nir_imm_int(b, BORG_CS_SLOT_BYTES - 16), .align_mul = 16);
@@ -1098,9 +1097,9 @@ borg_vertex_pull(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    const nir_address_format f = borg_spirv_options.ssbo_addr_format;
    nir_def *res = nir_vulkan_resource_index(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
                                             nir_imm_int(b, 0), .desc_set = 0, .binding = BORG_VB_SLOT0 + a->binding,
-                                            .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                            .desc_type = nir_descriptor_type_storage_buffer);
    nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
-                                              res, .desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                                              res, .desc_type = nir_descriptor_type_storage_buffer);
    const unsigned nw = DIV_ROUND_UP(d->block.bits, 32);
    nir_def *ld = nir_load_ssbo(b, nw, 32, nir_channel(b, desc, 0), off, .align_mul = 4);
    nir_def *words[4];
