@@ -11,7 +11,8 @@ use crate::HashMap;
 /// The first binding of a pulled vertex buffer (borg_nir_passes.h BORG_VB_SLOT0).
 const VB_SLOT0: u32 = 128;
 use crate::cf::{collect_cf_marks, CfMark};
-use crate::{decompose_vertex_offset, packed_layout, resolve_vm, BorgInstr, Loc, NO_DST, PUSH_WINDOW_WORDS};
+use crate::epilogue::packed_layout;
+use crate::{decompose_vertex_offset, resolve_vm, BorgInstr, Loc, NO_DST, PUSH_WINDOW_WORDS};
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 use crate::opcodes::Op;

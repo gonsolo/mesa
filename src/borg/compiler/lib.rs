@@ -45,37 +45,9 @@ mod state;
 mod survey;
 
 use compiler::bindings::*;
-use borgc_flags::*;
 use config::Flags;
 use isel::resolve_vm;
 use state::ShaderState;
-
-fn packed_layout(flags: Flags) -> (u32, Vec<(usize, u32, u32)>) {
-    let vfetch = flags.0;
-    let kind = (vfetch >> BORGC_FS_PACKED_KIND_SHIFT) & 7;
-    if (vfetch >> BORGC_FS_PACKED_SIZE_SHIFT) & 3 == 3 {
-        let id = kind | ((vfetch >> BORGC_FS_PACKED_N_SHIFT) & 7) << 3;
-        let l: &[(usize, u32, u32)] = match id {
-            0 => &[(0, 10, 5), (1, 5, 5), (2, 0, 5), (3, 15, 1)],    // A1R5G5B5
-            1 => &[(0, 11, 5), (1, 6, 5), (2, 1, 5), (3, 0, 1)],     // R5G5B5A1
-            2 => &[(2, 11, 5), (1, 6, 5), (0, 1, 5), (3, 0, 1)],     // B5G5R5A1
-            3 => &[(0, 12, 4), (1, 8, 4), (2, 4, 4), (3, 0, 4)],     // R4G4B4A4
-            4 => &[(2, 12, 4), (1, 8, 4), (0, 4, 4), (3, 0, 4)],     // B4G4R4A4
-            5 => &[(3, 12, 4), (0, 8, 4), (1, 4, 4), (2, 0, 4)],     // A4R4G4B4
-            6 => &[(3, 12, 4), (2, 8, 4), (1, 4, 4), (0, 0, 4)],     // A4B4G4R4
-            7 | 12 => &[(0, 0, 10), (1, 10, 10), (2, 20, 10), (3, 30, 2)],  // A2B10G10R10
-            8 | 13 => &[(2, 0, 10), (1, 10, 10), (0, 20, 10), (3, 30, 2)],  // A2R10G10B10
-            9 => &[(0, 0, 5), (1, 5, 6), (2, 11, 5)],                // B5G6R5
-            11 => &[(0, 11, 5), (1, 5, 6), (2, 0, 5)],               // R5G6B5
-            _ => &[(0, 4, 4), (1, 0, 4)],                            // R4G4
-        };
-        return (if id >= 12 { 4 } else { 0 }, l.to_vec());
-    }
-    let bits: u32 = match (vfetch >> BORGC_FS_PACKED_SIZE_SHIFT) & 3 { 0 => 8, 1 => 16, _ => 32 };
-    let n = ((vfetch >> BORGC_FS_PACKED_N_SHIFT) & 3) as usize + 1;
-    let swap = (vfetch >> BORGC_FS_PACKED_SWAP_SHIFT) & 1 != 0;
-    (kind, (0..n).map(|k| (if swap && k < 3 { 2 - k } else { k }, k as u32 * bits, bits)).collect())
-}
 
 /// Where a window shader finds its push words: the heap region's slot 33, past the 32 binding slots.
 pub(crate) const PUSH_WINDOW_WORDS: u32 = 16384 * 33;
