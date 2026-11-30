@@ -383,6 +383,7 @@ impl Selection<'_> {
             Val::K(b) => self.set(alu.def.index, &[Val::K(if b != 0 { 1.0f32.to_bits() } else { 0 })]),
             Val::R(v, c) => {
                 let f = self.prog.opc(Op::FcvtSW, &[(v, c)]);
+                self.sel.int_bool.insert(f, (v, c));
                 self.sel.vec_map.insert(alu.def.index, vec![(f, 0)]);
             }
         }
