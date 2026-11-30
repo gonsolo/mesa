@@ -78,7 +78,7 @@ pub struct NirFacts {
     pub res_binding: HashMap<u32, u32>,
 }
 
-/// Compile state of one shader: selector, constant pool, window and output bookkeeping.
+/// Compile state of one shader: its program, selection's state, its constants, outputs and per-stage parts.
 pub struct ShaderState {
     /// The instructions and where their values live.
     pub prog: Program,
