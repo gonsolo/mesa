@@ -5,13 +5,13 @@
  * See borg_nir_passes.h for why this is shared rather than duplicated.
  */
 #include "borg_nir_passes.h"
-#include "util/format/u_format.h"
 
 #include "glsl_types.h"
 #include "nir_builder.h"
 #include "nir_builtin_builder.h"
-#include "vulkan/vulkan_core.h"
+#include "util/format/u_format.h"
 #include "util/ralloc.h"
+#include "vulkan/vulkan_core.h"
 
 #include <stdlib.h>
 
