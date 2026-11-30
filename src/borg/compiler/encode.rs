@@ -50,7 +50,7 @@ pub(crate) fn encode(mnem: Mnem, rd: u8, rs1: u8, rs2: u8, rs3: u8) -> Option<u3
     // Custom-0..3 (B8 step 15); TLD's word goes into its fine bit.
     let custom = match op {
         Op::Frcp => Some(Op::FrcpV2), Op::Frsq => Some(Op::FrsqV2), Op::Ddx => Some(Op::DdxV2),
-        Op::Ddy => Some(Op::DdyV2), Op::Ztest => Some(Op::ZtestV2), Op::Expush => Some(Op::ExpushV2),
+        Op::Ddy => Some(Op::DdyV2), Op::Expush => Some(Op::ExpushV2),
         Op::Exelse => Some(Op::ExelseV2), Op::Expop => Some(Op::ExpopV2), Op::Exany => Some(Op::ExanyV2),
         Op::Barrier => Some(Op::BarrierV2), _ => None,
     };
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn the_replaced_v1_forms_have_no_encoding() {
-        for m in [Op::Load, Op::Store, Op::Tex, Op::Texa, Op::Smask, Op::Attidx] {
+        for m in [Op::Load, Op::Store, Op::Tex, Op::Texa] {
             assert!(encode(m.into(), 7, 5, 6, 0).is_none(), "{m:?}");
         }
     }

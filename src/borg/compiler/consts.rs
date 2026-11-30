@@ -219,7 +219,7 @@ impl ShaderState {
                     }
                 }
                 // Registers do not survive the other quads' turns, nor a loop's back edge.
-                Mnem::Op(Op::Barrier | Op::Brz | Op::Brnz | Op::Bne | Op::Beq | Op::Jmp) | Mnem::Label => near.clear(),
+                Mnem::Op(Op::Barrier | Op::Brnz | Op::Bne | Op::Beq) | Mnem::Label => near.clear(),
                 Mnem::Op(Op::Exelse) if !hoist => near = frames.last().cloned().unwrap_or(near),
                 Mnem::Op(Op::Expop) => {
                     depth = depth.saturating_sub(1);

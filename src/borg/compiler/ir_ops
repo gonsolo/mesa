@@ -1,5 +1,7 @@
-# borgc's own operations, named after the ISA v1 instructions: they join the generated Op enum
-# with no encoding (isa_gen.py --ir), and encode.rs lowers them to ISA v2 or the passes before it.
+# borgc's own operations: they join the generated Op enum with no encoding (isa_gen.py --ir).
+# tex/texa and load/store address by descriptor index and word index; tex_addresses,
+# root_accesses and byte_accesses lower them. fneg and fmov are the RISC-V pseudo-instructions,
+# the rest the GPU's operations, which encode.rs writes in their v2 forms.
 tex
 texa
 fneg
@@ -10,17 +12,12 @@ ddx
 ddy
 load
 store
-brz
 brnz
 expush
 exelse
 expop
 barrier
 exany
-ztest
 sout
 fattr
-smask
-attidx
 tld
-jmp

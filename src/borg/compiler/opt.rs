@@ -185,11 +185,11 @@ fn barrier(i: &BorgInstr) -> bool {
     crate::has_effect(i)
         || !matches!(i.mnem, Mnem::Op(_) | Mnem::Mov | Mnem::Tld1)
         || matches!(i.mnem, Mnem::Op(Op::Tex | Op::Texa | Op::Texd | Op::Texad | Op::Texs | Op::Fattr | Op::FattrV2
-            | Op::Sout | Op::SoutV2 | Op::Ztest | Op::ZtestV2 | Op::Fexp2 | Op::Flog2 | Op::Load | Op::Store
-            | Op::Lb | Op::Lh | Op::Lw | Op::Lbu | Op::Lhu | Op::Sw | Op::Jal | Op::Jmp | Op::Brz | Op::Brnz
+            | Op::Sout | Op::SoutV2 | Op::ZtestV2 | Op::Fexp2 | Op::Flog2 | Op::Load | Op::Store
+            | Op::Lb | Op::Lh | Op::Lw | Op::Lbu | Op::Lhu | Op::Sw | Op::Jal | Op::Brnz
             | Op::Beq | Op::Bne | Op::Blt | Op::Bge | Op::Bltu | Op::Bgeu | Op::Expush | Op::Exelse | Op::Expop
             | Op::Exany | Op::ExpushV2 | Op::ExelseV2 | Op::ExpopV2 | Op::ExanyV2 | Op::Barrier | Op::BarrierV2
-            | Op::Csrrw | Op::Smask | Op::Attidx))
+            | Op::Csrrw))
 }
 
 /// Reorders each run between barriers so that an instruction issues LATENCY slots after the ones
