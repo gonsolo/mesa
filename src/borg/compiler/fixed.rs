@@ -1,3 +1,5 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
 //! Registers the hardware fixes (TEX results, presets), then the call into the allocator.
 use crate::regalloc::regalloc;
 use crate::state::{ShaderState, Stage};

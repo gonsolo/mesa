@@ -1,3 +1,5 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
 //! Fragment epilogues: colour packed for the attachment format, several targets, point quads.
 use crate::state::ShaderState;
 use crate::{packed_layout, BorgInstr, Loc, NO_DST};

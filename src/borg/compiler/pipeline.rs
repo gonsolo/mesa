@@ -1,3 +1,5 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
 //! The compile steps in order (start, outputs, optimise, assemble) and the passes between them.
 use crate::block::block_starts;
 use crate::emit::{build_blob, encode_program, Encoded};

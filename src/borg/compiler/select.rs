@@ -1,3 +1,5 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
 //! Instruction selection: NIR ALU, texture and intrinsic instructions to BorgInstr.
 use crate::opcodes::{CSR_DISCARD, CSR_OUT_C0, CSR_OUT_DEPTH, CSR_OUT_POS0, CSR_SAMPLE_MASK};
 use crate::compute::Val;

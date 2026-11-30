@@ -1,3 +1,5 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
 //! Records each shader's result in BORGC_CORPUS_DIR, for A/B runs over a corpus.
 
 pub fn key(nir_text: &str, vfetch: u32) -> u64 {

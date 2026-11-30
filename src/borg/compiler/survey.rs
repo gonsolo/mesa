@@ -1,3 +1,5 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
 //! A first pass over the NIR: instruction and texture counts that pick the register set.
 use crate::isel::borg_isel;
 use compiler::bindings::*;

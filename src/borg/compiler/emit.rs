@@ -1,3 +1,5 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
 //! The allocated program as words: physical operands, branch layout, then the blob.
 use crate::legal::{imm_form, operands};
 use crate::encode::{emit_blob, encode, encode_csrw, encode_fattr, encode_imm, encode_jal, encode_rv_branch, encode_sout};
