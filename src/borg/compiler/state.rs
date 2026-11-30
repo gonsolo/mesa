@@ -46,11 +46,18 @@ pub struct Selector {
     pub int_bool: HashMap<u32, Comp>,
     /// F2I of a select's condition in the current block.
     pub cond_int: HashMap<Comp, Comp>,
+    /// 1.0, once built.
+    pub one_vreg: Option<u32>,
+    /// Each push constant word's index, built once.
+    pub push_const_reg: HashMap<u32, u32>,
+    /// After a constant-data load in this block: the word that follows and its address.
+    pub const_addr_chain: Option<(i32, u32)>,
 }
 
 impl Selector {
     pub fn new() -> Self {
-        Selector { vec_map: HashMap::default(), prog: Vec::new(), next_vreg: 1_000_000, no_contract: Default::default(), loc: HashMap::default(), x0: None, int_bool: HashMap::default(), cond_int: HashMap::default() }
+        Selector { vec_map: HashMap::default(), prog: Vec::new(), next_vreg: 1_000_000, no_contract: Default::default(), loc: HashMap::default(), x0: None, int_bool: HashMap::default(), cond_int: HashMap::default(),
+            one_vreg: None, push_const_reg: HashMap::default(), const_addr_chain: None }
     }
 }
 
@@ -148,12 +155,6 @@ pub struct ShaderState {
     pub tex_dsts: HashSet<u32>,
     /// FATTR results: like TEX's, component c is register rd + c.
     pub fattr_dsts: HashSet<u32>,
-    /// 1.0, once built.
-    pub one_vreg: Option<u32>,
-    /// Each push constant word's index, built once.
-    pub push_const_reg: HashMap<u32, u32>,
-    /// After a constant-data load in this block: the word that follows and its address.
-    pub const_addr_chain: Option<(i32, u32)>,
     /// Why the shader is refused: the first reason, reported when the phase ends.
     pub refused: Option<String>,
     pub frag: Frag,
@@ -243,9 +244,6 @@ impl ShaderState {
             prod: Default::default(),
             tex_dsts: Default::default(),
             fattr_dsts: Default::default(),
-            one_vreg: Default::default(),
-            push_const_reg: Default::default(),
-            const_addr_chain: Default::default(),
             refused: None,
             frag: Frag {
                 alpha: crate::config::env().frag_alpha || (stage == Stage::Fragment && flags.alpha_output()),

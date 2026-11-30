@@ -173,7 +173,7 @@ impl ShaderState {
 
     /// 1.0, built once.
     pub fn one(&mut self) -> u32 {
-        if let Some(v) = self.one_vreg {
+        if let Some(v) = self.sel.one_vreg {
             return v;
         }
         let v = match self.stage {
@@ -186,7 +186,7 @@ impl ShaderState {
                 v
             }
         };
-        self.one_vreg = Some(v);
+        self.sel.one_vreg = Some(v);
         v
     }
 

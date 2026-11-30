@@ -1114,11 +1114,11 @@ impl ShaderState {
                     }
                     let word_idx = (byte_off / 4) as u32;
                     // A window word per run (a pinned GPR is clobbered by the fragment pass).
-                    let idx_reg = match self.push_const_reg.get(&word_idx) {
+                    let idx_reg = match self.sel.push_const_reg.get(&word_idx) {
                         Some(&r) => r,
                         None => {
                             let r = self.konst(word_idx);
-                            self.push_const_reg.insert(word_idx, r);
+                            self.sel.push_const_reg.insert(word_idx, r);
                             r
                         }
                     };
@@ -1366,7 +1366,7 @@ impl ShaderState {
             base_words
         };
         if base_words >= 0 {
-            let addr = match (stride_words, self.const_addr_chain) {
+            let addr = match (stride_words, self.sel.const_addr_chain) {
                 (0, Some((next, a))) if next == base_words => a,
                 (0, _) if self.stage != Stage::Vertex && base_words > 0 => self.konst(base_words as u32),
                 (0, _) if self.stage != Stage::Vertex => self.konst(base_words as u32),
@@ -1411,7 +1411,7 @@ impl ShaderState {
                 let one_v = self.konst(1);
                 let past = self.sel.next_vreg; self.sel.next_vreg += 1;
                 self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: past, srcs: vec![cur, one_v], swz: vec![0, 0], imm: 0 });
-                self.const_addr_chain = Some((base_words + n as i32, past));
+                self.sel.const_addr_chain = Some((base_words + n as i32, past));
             }
             self.sel.vec_map.insert(intr.def.index, comps);
         }
@@ -1592,7 +1592,7 @@ impl ShaderState {
         }
         for block in (*entry).iter_blocks() {
             // A chained address is only valid in the lanes of the block that computed it.
-            self.const_addr_chain = None;
+            self.sel.const_addr_chain = None;
             self.sel.cond_int.clear();
             if let Some(ms) = cf_marks.get(&(block as *const nir_block as usize)) {
                 for m in ms {
@@ -1664,7 +1664,7 @@ impl ShaderState {
         for (c, &w) in regs.iter().enumerate() {
             let (v, vc) = self.operand(d, c as u8);
             let fixed = self.tex_dsts.contains(&v) || self.fattr_dsts.contains(&v) || self.sel.loc.contains_key(&v);
-            let cached = self.cp.zero == Some(v) || self.one_vreg == Some(v) || self.push_const_reg.values().any(|&r| r == v);
+            let cached = self.cp.zero == Some(v) || self.sel.one_vreg == Some(v) || self.sel.push_const_reg.values().any(|&r| r == v);
             let own = (v == d || v >= base) && self.sel.prog[start..].iter().filter(|i| i.dst == v).count() == 1;
             if vc == 0 && own && !fixed && !cached {
                 for i in &mut self.sel.prog[start..] {
@@ -1681,7 +1681,7 @@ impl ShaderState {
             self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
         }
         self.sel.vec_map.insert(d, regs.iter().map(|&w| (w, 0)).collect());
-        self.const_addr_chain = None;
+        self.sel.const_addr_chain = None;
     }
     /// Phi copies on one edge: the pairs (destination, source) as one sequence of copies.
     fn parallel_copy(&mut self, copies: &[(u32, u32, u8)]) {
