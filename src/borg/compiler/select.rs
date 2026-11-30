@@ -1649,9 +1649,37 @@ impl ShaderState {
         }
         // Per loop: lanes still looping, lanes going round this time, and whether any lane is.
         let lv: Vec<(u32, u32, u32)> = (0..loops.count).map(|_| (self.sel.fresh(), self.sel.fresh(), self.sel.fresh())).collect();
+        let (redirect, phi_copies) = self.phi_webs(entry);
+        for block in (*entry).iter_blocks() {
+            let key = block as *const nir_block as usize;
+            // A chained address is only valid in the lanes of the block that computed it.
+            self.sel.const_addr_chain = None;
+            self.sel.cond_int.clear();
+            if let Some(ms) = cf_marks.get(&key) {
+                self.block_marks(ms, &lv, &loops);
+            }
+            let mut jump = None;
+            for instr in block.iter_instr_list() {
+                if let Some(j) = instr.as_jump() {
+                    if let Some(&id) = loops.jumps.get(&key) {
+                        jump = Some(self.jump(j, id, lv[id]));
+                    }
+                    continue;
+                }
+                self.select_instr(instr, &redirect);
+            }
+            if let Some(c) = phi_copies.get(&key) {
+                self.parallel_copy(c);
+            }
+            // After the copies, so the block's last run stays as it was.
+            self.sel.prog.extend(jump);
+        }
+    }
 
-        // A phi web is a register per component: its phis read it, its other values are written
-        // to it, and a source outside it is copied at the end of the predecessor.
+    /// A phi web is a register per component: its phis read it, its other values are written
+    /// to it, and a source outside it is copied at the end of the predecessor. Returns the web
+    /// register of each member that is not a phi, and each predecessor block's copies.
+    unsafe fn phi_webs(&mut self, entry: *mut nir_function_impl) -> (HashMap<u32, Vec<u32>>, HashMap<usize, Vec<(u32, u32, u8)>>) {
         let webs = crate::phis::Webs::new(entry);
         let mut web_regs: HashMap<usize, Vec<u32>> = HashMap::default();
         let mut redirect: HashMap<u32, Vec<u32>> = HashMap::default();
@@ -1679,71 +1707,63 @@ impl ShaderState {
                 }
             }
         }
-        for block in (*entry).iter_blocks() {
-            // A chained address is only valid in the lanes of the block that computed it.
-            self.sel.const_addr_chain = None;
-            self.sel.cond_int.clear();
-            if let Some(ms) = cf_marks.get(&(block as *const nir_block as usize)) {
-                for m in ms {
-                    if let Some(id) = m.lp {
-                        self.loop_mark(m.mnem, id, lv[id], loops.uniform[id]);
-                        continue;
-                    }
-                    let cond = m.cond.map(|c| match self.nir.consts.get(&c) {
-                        Some(&b) if !self.sel.vec_map.contains_key(&c) => (self.konst(b), 0),
-                        _ => resolve_vm(&self.sel.vec_map, c, 0),
-                    });
-                    self.sel.prog.push(BorgInstr {
-                        mnem: m.mnem,
-                        dst: NO_DST,
-                        srcs: cond.map(|c| vec![c.0]).unwrap_or_default(),
-                        swz: cond.map(|c| vec![c.1]).unwrap_or_default(),
-                        imm: m.uniform as u32,
-                    });
-                }
+        (redirect, phi_copies)
+    }
+
+    /// A block's control-flow markers: the loop marks, and EXPUSH/EXELSE/EXPOP with their conditions.
+    unsafe fn block_marks(&mut self, ms: &[CfMark], lv: &[(u32, u32, u32)], loops: &crate::cf::Loops) {
+        for m in ms {
+            if let Some(id) = m.lp {
+                self.loop_mark(m.mnem, id, lv[id], loops.uniform[id]);
+                continue;
             }
-            let mut jump = None;
-            for instr in block.iter_instr_list() {
-                if let Some(j) = instr.as_jump() {
-                    if let Some(&id) = loops.jumps.get(&(block as *const nir_block as usize)) {
-                        let (alive, go, _) = lv[id];
-                        let zero = self.konst(0);
-                        let (clear, mnem) = if j.type_ == nir_jump_break { (vec![alive, go], Mnem::Break) } else { (vec![go], Mnem::Continue) };
-                        for d in clear {
-                            self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: d, srcs: vec![zero, zero], swz: vec![0, 0], imm: 0 });
-                        }
-                        jump = Some(BorgInstr { mnem, dst: NO_DST, srcs: vec![], swz: vec![], imm: id as u32 });
-                    }
-                    continue;
-                }
-                let (start, base) = (self.sel.prog.len(), self.sel.next_vreg);
-                if let Some(alu) = instr.as_alu() {
-                    self.alu(alu);
-                } else if let Some(intr) = instr.as_intrinsic() {
-                    self.intrinsic(intr);
-                } else if let Some(tex) = instr.as_tex() {
-                    if self.stage == Stage::Compute && !tex_op_ok(tex.op, self.stage) {
-                        self.skipped.push("tex");
-                        continue;
-                    }
-                    self.tex(tex);
-                } else if let Some(lc) = instr.as_load_const() {
-                    self.load_const(lc);
-                } else if let Some(u) = instr.as_undef() {
-                    self.undef(u);
-                }
-                let def = nir_instr_def(instr as *const nir_instr as *mut nir_instr);
-                if let Some(regs) = def.as_ref().and_then(|d| redirect.get(&d.index)) {
-                    self.into_web((*def).index, regs, start, base);
-                }
-            }
-            if let Some(c) = phi_copies.get(&(block as *const nir_block as usize)) {
-                self.parallel_copy(c);
-            }
-            // After the copies, so the block's last run stays as it was.
-            self.sel.prog.extend(jump);
+            let cond = m.cond.map(|c| match self.nir.consts.get(&c) {
+                Some(&b) if !self.sel.vec_map.contains_key(&c) => (self.konst(b), 0),
+                _ => resolve_vm(&self.sel.vec_map, c, 0),
+            });
+            self.sel.prog.push(BorgInstr {
+                mnem: m.mnem,
+                dst: NO_DST,
+                srcs: cond.map(|c| vec![c.0]).unwrap_or_default(),
+                swz: cond.map(|c| vec![c.1]).unwrap_or_default(),
+                imm: m.uniform as u32,
+            });
         }
-    
+    }
+
+    /// A break or continue: clears the loop's lane masks; the jump goes after the phi copies.
+    fn jump(&mut self, j: &nir_jump_instr, id: usize, lv: (u32, u32, u32)) -> BorgInstr {
+        let (alive, go, _) = lv;
+        let zero = self.konst(0);
+        let (clear, mnem) = if j.type_ == nir_jump_break { (vec![alive, go], Mnem::Break) } else { (vec![go], Mnem::Continue) };
+        for d in clear {
+            self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: d, srcs: vec![zero, zero], swz: vec![0, 0], imm: 0 });
+        }
+        BorgInstr { mnem, dst: NO_DST, srcs: vec![], swz: vec![], imm: id as u32 }
+    }
+
+    /// Selects one NIR instruction; a phi web member is then written to its web's register.
+    unsafe fn select_instr(&mut self, instr: &nir_instr, redirect: &HashMap<u32, Vec<u32>>) {
+        let (start, base) = (self.sel.prog.len(), self.sel.next_vreg);
+        if let Some(alu) = instr.as_alu() {
+            self.alu(alu);
+        } else if let Some(intr) = instr.as_intrinsic() {
+            self.intrinsic(intr);
+        } else if let Some(tex) = instr.as_tex() {
+            if self.stage == Stage::Compute && !tex_op_ok(tex.op, self.stage) {
+                self.skipped.push("tex");
+                return;
+            }
+            self.tex(tex);
+        } else if let Some(lc) = instr.as_load_const() {
+            self.load_const(lc);
+        } else if let Some(u) = instr.as_undef() {
+            self.undef(u);
+        }
+        let def = nir_instr_def(instr as *const nir_instr as *mut nir_instr);
+        if let Some(regs) = def.as_ref().and_then(|d| redirect.get(&d.index)) {
+            self.into_web((*def).index, regs, start, base);
+        }
     }
     /// A value of a phi web, selected from `start` with registers from `base`: its own register
     /// becomes the web's, or it is copied there when it is shared or a result block.
