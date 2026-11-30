@@ -1881,30 +1881,29 @@ impl ShaderState {
         }
     }
     pub fn log_uniformity(&self) {
-    let uniform_roots: crate::HashSet<u32> = self.prog.loc
-        .iter()
-        .filter_map(|(&v, u)| match u {
-            Loc::Uniform(_) => Some(v),
-            Loc::Fixed(_) if !self.frag.per_pixel_fixed.contains(&v) => Some(v),
-            _ => None,
-        })
-        .collect();
-    let uniform = classify_uniform(&self.prog.instrs, &uniform_roots);
-    if crate::config::env().dump_isa {
-        let n_uniform = self.prog.instrs.iter().filter(|i| uniform.contains(&i.dst)).count();
-        eprintln!(
-            "borgc: uniformity — {} of {} instr(s) are primitive-uniform (hoistable)",
-            n_uniform,
-            self.prog.instrs.len()
-        );
-        for i in &self.prog.instrs {
-            if uniform.contains(&i.dst) {
-                let s: Vec<String> = i.srcs.iter().map(|v| format!("v{v}")).collect();
-                eprintln!("borgc:   [uniform] {} v{}, {}", i.mnem, i.dst, s.join(", "));
+        let uniform_roots: crate::HashSet<u32> = self.prog.loc
+            .iter()
+            .filter_map(|(&v, u)| match u {
+                Loc::Uniform(_) => Some(v),
+                Loc::Fixed(_) if !self.frag.per_pixel_fixed.contains(&v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        let uniform = classify_uniform(&self.prog.instrs, &uniform_roots);
+        if crate::config::env().dump_isa {
+            let n_uniform = self.prog.instrs.iter().filter(|i| uniform.contains(&i.dst)).count();
+            eprintln!(
+                "borgc: uniformity — {} of {} instr(s) are primitive-uniform (hoistable)",
+                n_uniform,
+                self.prog.instrs.len()
+            );
+            for i in &self.prog.instrs {
+                if uniform.contains(&i.dst) {
+                    let s: Vec<String> = i.srcs.iter().map(|v| format!("v{v}")).collect();
+                    eprintln!("borgc:   [uniform] {} v{}, {}", i.mnem, i.dst, s.join(", "));
+                }
             }
         }
-    }
-    
     }
 }
 
