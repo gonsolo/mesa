@@ -1,7 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! ShaderState, the compile state of one shader, and the Selector that creates its instructions.
-use crate::Comp;
+use crate::{Comp, CompMap};
 use crate::config::Flags;
 use crate::opcodes::Op;
 use crate::Mnem;
@@ -21,7 +21,7 @@ pub struct DrawOutputs {
     pub roots: Vec<u32>,
 }
 pub struct Selector {
-    pub vec_map: HashMap<u32, Vec<Comp>>,
+    pub vec_map: CompMap,
     pub prog: Vec<crate::BorgInstr>,
     pub next_vreg: u32,
     /// FADD and FMUL results the shader forbids fusing (NoContraction).

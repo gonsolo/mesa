@@ -9,6 +9,9 @@ pub(crate) const NO_DST: u32 = u32::MAX;
 /// Component c of value v: a NIR def index or a virtual register, which share one numbering.
 pub(crate) type Comp = (u32, u8);
 
+/// Per NIR def, the value component each of its components stands for.
+pub(crate) type CompMap = crate::HashMap<u32, Vec<Comp>>;
+
 /// An instruction that changes memory or state: kept without a used result, never reordered.
 pub(crate) fn has_effect(i: &BorgInstr) -> bool {
     i.dst == NO_DST || matches!(i.mnem, Mnem::Op(Op::AmoaddW | Op::AmoswapW | Op::AmoxorW | Op::AmoandW | Op::AmoorW
