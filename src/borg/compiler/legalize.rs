@@ -3,7 +3,7 @@
 //! Rewrites before allocation that leave only operand forms the hardware has.
 use crate::Comp;
 use crate::opcodes::{Op, CSR_UNIFORM0};
-use crate::state::{ShaderState, Stage};
+use crate::state::{Selection, ShaderState, Stage};
 use crate::{BorgInstr, Loc, Mnem};
 use crate::{HashMap, HashSet};
 
@@ -123,7 +123,9 @@ impl ShaderState {
             }
         }
     }
+}
 
+impl Selection<'_> {
     /// A constant a live instruction reads without a register (integer math the selector left as an
     /// immediate, a vertex shader's `% 3`, say): the register it got later, or one of its own.
     pub(crate) fn place_const_operands(&mut self) {
@@ -145,7 +147,10 @@ impl ShaderState {
                 Some(_) => crate::isel::resolve_vm(&self.sel.vec_map, d, 0),
                 // A vertex shader's konst(0) is built where selection stands: here, after the uses.
                 None if self.sel.nir.consts[&d] == 0 && self.stage == Stage::Vertex => (self.materialize(&mut front, 0), 0),
-                None => (self.konst(self.sel.nir.consts[&d]), 0),
+                None => {
+                    let bits = self.sel.nir.consts[&d];
+                    (self.konst(bits), 0)
+                }
             };
             for ins in self.prog.instrs.iter_mut() {
                 for (s, sc) in ins.srcs.iter_mut().zip(ins.swz.iter_mut()) {

@@ -46,7 +46,7 @@ mod survey;
 
 use compiler::bindings::*;
 use config::Flags;
-use state::ShaderState;
+use state::{Selection, ShaderState};
 
 /// What the driver stages beside a graphics blob (borgc_info in borg_nir_passes.h).
 #[repr(C)]
@@ -135,21 +135,22 @@ unsafe fn compile_nir_inner(
     if nir.is_null() {
         return 0;
     }
-    let (mut cx, entry, total) = ShaderState::start(nir, flags, out_select);
+    let (mut cx, sel, entry, total) = ShaderState::start(nir, flags, out_select);
     (info.push_window, info.spill_slots) = (cx.frag.push_window as u32, 0);
-    cx.select_entry(entry);
-    let mut prog = std::mem::take(&mut cx.cs.prologue);
-    prog.append(&mut cx.prog.instrs);
-    cx.prog.instrs = prog;
-    if cx.spill.base.is_some() {
-        cx.late_head();
+    let mut s = Selection { cx: &mut cx, sel };
+    s.select_entry(entry);
+    let mut prog = std::mem::take(&mut s.cs.prologue);
+    prog.append(&mut s.prog.instrs);
+    s.prog.instrs = prog;
+    if s.spill.base.is_some() {
+        s.late_head();
     }
-    if let Err(e) = cx.check_selected() {
+    if let Err(e) = s.check_selected() {
         eprintln!("borgc: refused: {e}");
         return 0;
     }
-    cx.lower_outputs();
-    cx.place_const_operands();
+    s.lower_outputs();
+    s.place_const_operands();
     cx.optimise();
     if let Err(e) = cx.refusal() {
         eprintln!("borgc: refused: {e}");

@@ -6,7 +6,7 @@ use crate::block::block_starts;
 use crate::emit::{build_blob, encode_program, Encoded};
 use crate::fixed::{allocate, fixed_regs};
 use crate::opt::{dce, fuse_fmadd, schedule_for_latency, schedule_for_pressure};
-use crate::state::{ShaderState, Stage};
+use crate::state::{Selection, Selector, ShaderState, Stage};
 use crate::survey::{survey, Survey};
 use crate::opcodes::{CSR_BARY0, CSR_FRAG_X, CSR_GROUP_ID_X, CSR_LOCAL_INDEX, CSR_ROOT, CSR_VERTEX_INDEX};
 use crate::{BorgInstr, Flags, Loc, Mnem, NO_DST};
@@ -29,8 +29,27 @@ struct TexAddrs {
     texs: Option<(u32, u32)>,
 }
 
+impl Selection<'_> {
+    /// After instruction selection: logs the result, and refuses the shader when a NIR op had no
+    /// Borg instruction, so no wrong shader is emitted.
+    pub fn check_selected(&mut self) -> Result<(), String> {
+        self.refusal()?;
+        debug!("borgc: selected {} Borg instruction(s) (virtual regs)", self.prog.instrs.len());
+        if crate::config::env().dump_isa {
+            for i in &self.prog.instrs {
+                let s: Vec<String> = i.srcs.iter().map(|v| format!("v{v}")).collect();
+                eprintln!("borgc:   {} v{}, {}", i.mnem, i.dst, s.join(", "));
+            }
+        }
+        if !self.sel.skipped.is_empty() {
+            return Err(format!("unsupported: {}", self.sel.skipped.join(", ")));
+        }
+        Ok(())
+    }
+}
+
 impl ShaderState {
-    pub unsafe fn start(nir: *mut nir_shader, flags: Flags, out_select: i32) -> (ShaderState, *mut nir_function_impl, u32) {
+    pub unsafe fn start(nir: *mut nir_shader, flags: Flags, out_select: i32) -> (ShaderState, Selector, *mut nir_function_impl, u32) {
         let mesa_stage = (*nir).info.stage();
         let stage = Stage::of(mesa_stage);
         if crate::config::env().dump_nir {
@@ -48,8 +67,9 @@ impl ShaderState {
             _ => &[17, 18, 19, 23],
         };
         let mut st = ShaderState::new(regs, stage, flags);
+        let mut sel = Selector::default();
         if stage != Stage::Compute && !(*nir).constant_data.is_null() {
-            st.sel.cdata = crate::words(std::slice::from_raw_parts((*nir).constant_data as *const u8, (*nir).constant_data_size as usize));
+            sel.cdata = crate::words(std::slice::from_raw_parts((*nir).constant_data as *const u8, (*nir).constant_data_size as usize));
         }
         // Private arrays a run-time index reaches take the first spill slots, a word each.
         if stage != Stage::Compute && (*nir).scratch_size > 0 {
@@ -93,24 +113,7 @@ impl ShaderState {
                 st.frag.noperspective_bary = st.noperspective_barycentrics();
             }
         }
-        (st, entry, total)
-    }
-
-    /// After instruction selection: logs the result, and refuses the shader when a NIR op had no
-    /// Borg instruction, so no wrong shader is emitted.
-    pub fn check_selected(&mut self) -> Result<(), String> {
-        self.refusal()?;
-        debug!("borgc: selected {} Borg instruction(s) (virtual regs)", self.prog.instrs.len());
-        if crate::config::env().dump_isa {
-            for i in &self.prog.instrs {
-                let s: Vec<String> = i.srcs.iter().map(|v| format!("v{v}")).collect();
-                eprintln!("borgc:   {} v{}, {}", i.mnem, i.dst, s.join(", "));
-            }
-        }
-        if !self.sel.skipped.is_empty() {
-            return Err(format!("unsupported: {}", self.sel.skipped.join(", ")));
-        }
-        Ok(())
+        (st, sel, entry, total)
     }
 
     /// Final pass over the outputs: runs the epilogues the option word asks for (point quads,
@@ -668,7 +671,7 @@ impl ShaderState {
 mod tests {
     use crate::config::Flags;
     use crate::opcodes::Op;
-    use crate::state::{ShaderState, Stage};
+    use crate::state::{Selection, Selector, ShaderState, Stage};
     use crate::{BorgInstr, Mnem, NO_DST};
 
     fn op(op: Op, dst: u32, srcs: Vec<u32>) -> BorgInstr {

@@ -5,7 +5,7 @@
 use crate::Comp;
 use crate::{BorgInstr, NO_DST};
 use crate::isel::resolve_vm;
-use crate::state::ShaderState;
+use crate::state::{Selection, ShaderState};
 use crate::Loc;
 use compiler::bindings::*;
 use compiler::nir::AsDef;
@@ -129,6 +129,9 @@ impl ShaderState {
         }
     }
 
+}
+
+impl Selection<'_> {
     /// A source component as a register operand; a scalar constant gets its register here.
     pub(crate) fn operand(&mut self, d: u32, c: u8) -> Comp {
         if !self.sel.vec_map.contains_key(&d) {
@@ -733,22 +736,23 @@ pub(crate) unsafe fn compile_unified(nir: *mut nir_shader) -> Result<Out, String
 /// One compute compile: `compact` sinks loads to their uses and keeps pool loads in branches,
 /// `pack` runs four 1x1x1 workgroups in one quad.
 unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) -> Result<Out, String> {
-    let (mut cx, entry, _) = ShaderState::start(nir, crate::config::Flags(0), -1);
+    let (mut cx, sel, entry, _) = ShaderState::start(nir, crate::config::Flags(0), -1);
     let ws = (*nir).info.workgroup_size;
     cx.cs.ws = [ws[0] as u32, ws[1] as u32, ws[2] as u32];
     if pack && cx.cs.ws == [1, 1, 1] {
         (cx.cs.ws, cx.cs.packed) = ([LANES, 1, 1], true);
     }
-    cx.select_entry(entry);
-    let mut prog = std::mem::take(&mut cx.cs.prologue);
-    prog.append(&mut cx.prog.instrs);
-    cx.prog.instrs = prog;
-    cx.check_selected()?;
-    cx.sys_reads();
+    let mut s = Selection { cx: &mut cx, sel };
+    s.select_entry(entry);
+    let mut prog = std::mem::take(&mut s.cs.prologue);
+    prog.append(&mut s.prog.instrs);
+    s.prog.instrs = prog;
+    s.check_selected()?;
+    s.sys_reads();
     if compact {
-        cx.sink_loads();
+        s.sink_loads();
     }
-    cx.place_const_operands();
+    s.place_const_operands();
     cx.optimise();
     cx.byte_accesses();
     cx.pool_consts(!compact)?;

@@ -4,7 +4,7 @@
 use crate::{Comp, CompMap, Producers};
 use crate::opcodes::{CSR_DISCARD, CSR_OUT_C0, CSR_OUT_DEPTH, CSR_OUT_POS0, CSR_SAMPLE_MASK};
 use crate::compute::Val;
-use crate::state::{ShaderState, Stage};
+use crate::state::{Selection, ShaderState, Stage};
 use crate::isel::borg_isel;
 use crate::opt::classify_uniform;
 use crate::HashMap;
@@ -119,7 +119,7 @@ fn tex_op_ok(op: nir_texop, stage: Stage) -> bool {
     }
 }
 
-impl ShaderState {
+impl Selection<'_> {
     /// The texture and sampler descriptor indices; a vertex shader's table is its attributes', so its
     /// textures are borg_core's BORG_VTEX_SLOT copies.
     fn tex_slot(&self, tex: &nir_tex_instr) -> u32 {
@@ -181,7 +181,8 @@ impl ShaderState {
             None => (self.konst(0), 0u8),
         };
         self.prog.instrs.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wz, lv, wz], swz: vec![0, lc, 0], imm: 0 });
-        let ctl = self.konst(3u32 << 16 | self.tex_slot(tex));
+        let slot = self.tex_slot(tex);
+        let ctl = self.konst(3u32 << 16 | slot);
         let ctl = self.tex_dyn_slot(tex, ctl);
         let tex_v = self.prog.next_vreg;
         self.prog.next_vreg += 1;
@@ -713,16 +714,6 @@ impl ShaderState {
         r
     }
 
-    /// x0, the zero register of ISA v2 instructions (only they may read it).
-    pub(crate) fn x0(&mut self) -> Comp {
-        let z = *self.prog.x0.get_or_insert_with(|| self.prog.next_vreg);
-        if z == self.prog.next_vreg {
-            self.prog.next_vreg += 1;
-        }
-        self.prog.loc.insert(z, Loc::Fixed(0));
-        (z, 0)
-    }
-
     /// Integer min and max: Zbb MIN, MINU, MAX, MAXU.
     /// pow(x, y) = FEXP2(y * FLOG2(x)), Vulkan's definition of its precision.
     unsafe fn fpow(&mut self, alu: &nir_alu_instr) {
@@ -1070,123 +1061,6 @@ impl ShaderState {
             })
             .collect();
         self.sel.vec_map.insert(intr.def.index, comps);
-    }
-
-    /// Varying `index` at the pixel, perspective-correct with r5-r7.
-    pub(crate) fn interpolated(&mut self, index: u32) -> u32 {
-        let bary = [5u8, 6, 7].map(|r| {
-            let v = self.prog.fresh();
-            self.prog.loc.insert(v, Loc::Fixed(r));
-            self.frag.per_pixel_fixed.insert(v);
-            v
-        });
-        let a = self.prog.fresh();
-        self.prog.fattr_dsts.insert(a);
-        self.prog.instrs.push(BorgInstr { mnem: Op::Fattr.into(), dst: a, srcs: vec![], swz: vec![], imm: index });
-        let t1 = self.prog.op(Op::Fmadd, vec![bary[1], a, a], vec![0, 1, 0]);
-        self.prog.op(Op::Fmadd, vec![bary[2], a, t1], vec![0, 2, 0])
-    }
-
-    /// A word of the triangle's record (u0-u19), through its CSR as the raster ROM reads it.
-    fn record_word(&mut self, u: u8) -> u32 {
-        let t = self.prog.fresh();
-        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_UNIFORM0 + u as u32 });
-        t
-    }
-
-    /// Screen-space barycentrics `lk wk / sum(lj wj)` from the perspective-correct ones (r5-r7).
-    /// The corners' w, up to a common factor, is the last row of the planes' inverse:
-    /// `wk ~ a(k+1) b(k+2) - b(k+1) a(k+2)`.
-    pub(crate) fn noperspective_barycentrics(&mut self) -> [u32; 3] {
-        let lam = [5u8, 6, 7].map(|r| {
-            let v = self.prog.fresh();
-            self.prog.loc.insert(v, Loc::Fixed(r));
-            self.frag.per_pixel_fixed.insert(v);
-            v
-        });
-        let ab = [0u8, 1, 2].map(|k| [0u8, 1].map(|c| self.record_word(3 * k + c)));
-        let p = [0usize, 1, 2].map(|k| {
-            let ([a1, b1], [a2, b2]) = (ab[(k + 1) % 3], ab[(k + 2) % 3]);
-            let t = self.prog.op0(Op::Fmul, vec![b1, a2]);
-            let nt = self.prog.op0(Op::Fneg, vec![t]);
-            let w = self.prog.op0(Op::Fmadd, vec![a1, b2, nt]);
-            self.prog.op0(Op::Fmul, vec![lam[k], w])
-        });
-        let s01 = self.prog.op0(Op::Fadd, vec![p[0], p[1]]);
-        let sum = self.prog.op0(Op::Fadd, vec![s01, p[2]]);
-        let one = self.konst(1.0f32.to_bits());
-        let r = self.prog.op0(Op::Frcp, vec![sum]);
-        let ns = self.prog.op0(Op::Fneg, vec![sum]);
-        let err = self.prog.op0(Op::Fmadd, vec![ns, r, one]);
-        let r = self.prog.op0(Op::Fmadd, vec![r, err, r]);
-        p.map(|x| self.prog.op0(Op::Fmul, vec![x, r]))
-    }
-
-    /// Barycentrics inside both the pixel and the triangle: the centre's when the centre is inside
-    /// all three edges, else the first covered sample's (`Ek` there, normalized).
-    pub(crate) fn centroid_barycentrics(&mut self) -> [u32; 3] {
-        let fixed = |st: &mut Self, r: u8| {
-            let v = st.prog.fresh();
-            st.prog.loc.insert(v, Loc::Fixed(r));
-            st.frag.per_pixel_fixed.insert(v);
-            v
-        };
-        let one = self.konst(1.0f32.to_bits());
-        let not = |st: &mut Self, x: u32| {
-            let n = st.prog.op0(Op::Fneg, vec![x]);
-            st.prog.op0(Op::Fadd, vec![one, n])
-        };
-        // Inside by the barycentrics (r5-r7): the planes' sign depends on the winding.
-        let lam = [5u8, 6, 7].map(|r| fixed(self, r));
-        let mut rest = one;
-        for &lk in &lam {
-            let n = self.prog.op0(Op::Fneg, vec![lk]);
-            let out = self.prog.op0(Op::Fstep, vec![n]);
-            let inn = not(self, out);
-            rest = self.prog.op0(Op::Fmul, vec![rest, inn]);
-        }
-        rest = not(self, rest);
-        let outside = rest;
-        let mask = self.prog.fresh();
-        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: mask, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_SAMPLE_MASK });
-        let bit1 = self.konst(1);
-        let (mut ox, mut oy) = (None, None);
-        for (i, (x, y)) in [(-0.125f32, -0.375f32), (0.375, -0.125), (-0.375, 0.125), (0.125, 0.375)].into_iter().enumerate() {
-            let shifted = if i == 0 { mask } else { let k = self.konst(i as u32); self.prog.op0(Op::Isrl, vec![mask, k]) };
-            let b = self.prog.op0(Op::Iand, vec![shifted, bit1]);
-            let b = self.prog.op0(Op::I2f, vec![b]);
-            let w = self.prog.op0(Op::Fmul, vec![b, rest]);
-            if i < 3 {
-                let nb = not(self, b);
-                rest = self.prog.op0(Op::Fmul, vec![rest, nb]);
-            }
-            let (kx, ky) = (self.konst(x.to_bits()), self.konst(y.to_bits()));
-            ox = Some(match ox { None => self.prog.op0(Op::Fmul, vec![w, kx]), Some(o) => self.prog.op0(Op::Fmadd, vec![w, kx, o]) });
-            oy = Some(match oy { None => self.prog.op0(Op::Fmul, vec![w, ky]), Some(o) => self.prog.op0(Op::Fmadd, vec![w, ky, o]) });
-        }
-        // The planes at the sample, from the record as the raster ROM evaluates them.
-        let (px, py) = (fixed(self, 30), fixed(self, 31));
-        let x = self.prog.op0(Op::Fadd, vec![px, ox.unwrap()]);
-        let y = self.prog.op0(Op::Fadd, vec![py, oy.unwrap()]);
-        let es = [0u8, 1, 2].map(|k| {
-            let (a, b, c) = (self.record_word(3 * k), self.record_word(3 * k + 1), self.record_word(3 * k + 2));
-            let t = self.prog.op0(Op::Fmadd, vec![b, y, c]);
-            self.prog.op0(Op::Fmadd, vec![a, x, t])
-        });
-        let s01 = self.prog.op0(Op::Fadd, vec![es[0], es[1]]);
-        let sum = self.prog.op0(Op::Fadd, vec![s01, es[2]]);
-        // One Newton step, as the raster ROM's: 1 - l1 - l2 must not dip below 0 inside the triangle.
-        let r = self.prog.op0(Op::Frcp, vec![sum]);
-        let ns = self.prog.op0(Op::Fneg, vec![sum]);
-        let err = self.prog.op0(Op::Fmadd, vec![ns, r, one]);
-        let r = self.prog.op0(Op::Fmadd, vec![r, err, r]);
-        // A centre inside keeps the raster ROM's barycentrics bit for bit.
-        [0usize, 1, 2].map(|k| {
-            let c = self.prog.op0(Op::Fmul, vec![es[k], r]);
-            let nl = self.prog.op0(Op::Fneg, vec![lam[k]]);
-            let d = self.prog.op0(Op::Fadd, vec![c, nl]);
-            self.prog.op0(Op::Fmadd, vec![outside, d, lam[k]])
-        })
     }
 
     /// Push constants, from the uniform window or, with a buffer in the shader, the heap window.
@@ -1611,7 +1485,8 @@ impl ShaderState {
             // (a texture result) needs a copy.
             if vc != 0 || matches!(self.prog.loc.get(&vd), Some(Loc::Uniform(_))) {
                 // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
-                let zero = self.consts.cp.zero(&mut self.prog);
+                let cx = &mut *self.cx;
+                let zero = cx.consts.cp.zero(&mut cx.prog);
                 let out = self.prog.next_vreg; self.prog.next_vreg += 1;
                 self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
                 vd = out;
@@ -1626,17 +1501,6 @@ impl ShaderState {
             } else {
                 self.sout_varying(vd, index);
             }
-        }
-    }
-
-    /// Varying `index` of the three corners as a0, a1 - a0 and a2 - a0: the corners are lanes 0-2,
-    /// so the coarse derivatives are the differences, and a constant interpolates exactly.
-    pub(crate) fn sout_varying(&mut self, v: u32, index: u32) {
-        let dx = self.prog.op0(Op::Ddx, vec![v]);
-        let dy = self.prog.op0(Op::Ddy, vec![v]);
-        for (src, corner) in [(v, 0), (dx, 2 << 8), (dy, 3 << 8)] {
-            self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![src], swz: vec![0], imm: index | corner });
-            self.outs.roots.push(src);
         }
     }
 
@@ -1836,49 +1700,30 @@ impl ShaderState {
             self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
         }
     }
-    /// Gives each fragment output a register of its own where the value lives elsewhere (a
-    /// uniform, a TEX or FATTR result block), so it can be placed in the output register.
-    pub unsafe fn copy_frag_outputs(&mut self) {
-        let mut seen = crate::HashSet::default();
-        for c in 0..4 {
-            let Some((v, comp)) = self.outs.frag[c] else { continue };
-            // A TEX result block (r20-r23) or FATTR block is not the output register: copy that too;
-            // so is a value that already is another channel's output.
-            if seen.insert(v) && self.prog.instrs.iter().any(|i| i.dst == v) && !self.prog.tex_dsts.contains(&v) && !self.prog.fattr_dsts.contains(&v) {
-                continue;
-            }
-            let out = self.prog.next_vreg;
+}
+
+impl ShaderState {
+    /// x0, the zero register of ISA v2 instructions (only they may read it).
+    pub(crate) fn x0(&mut self) -> Comp {
+        let z = *self.prog.x0.get_or_insert_with(|| self.prog.next_vreg);
+        if z == self.prog.next_vreg {
             self.prog.next_vreg += 1;
-            if self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: out, srcs: vec![v, v], swz: vec![comp, comp], imm: 0 });
-            } else {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v], swz: vec![comp], imm: 0 });
-            }
-            self.outs.frag[c] = Some((out, 0));
-            self.prog.out_roots.push(out);
+        }
+        self.prog.loc.insert(z, Loc::Fixed(0));
+        (z, 0)
+    }
+
+    /// Varying `index` of the three corners as a0, a1 - a0 and a2 - a0: the corners are lanes 0-2,
+    /// so the coarse derivatives are the differences, and a constant interpolates exactly.
+    pub(crate) fn sout_varying(&mut self, v: u32, index: u32) {
+        let dx = self.prog.op0(Op::Ddx, vec![v]);
+        let dy = self.prog.op0(Op::Ddy, vec![v]);
+        for (src, corner) in [(v, 0), (dx, 2 << 8), (dy, 3 << 8)] {
+            self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![src], swz: vec![0], imm: index | corner });
+            self.outs.roots.push(src);
         }
     }
-    /// ISA v2 (B8 step 8): each fragment output also through its CSR, out_c0..out_c3.
-    pub fn csr_frag_outputs(&mut self) {
-        for c in 0..4 {
-            if let Some((v, comp)) = self.outs.frag[c] {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_C0 + c as u32 });
-            }
-        }
-        for (o, csr) in [(self.outs.depth, CSR_OUT_DEPTH), (self.outs.mask, CSR_SAMPLE_MASK)] {
-            if let Some((v, comp)) = o {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: csr });
-            }
-        }
-    }
-    /// gl_Position through out_pos0..out_pos3.
-    pub fn csr_vert_outputs(&mut self) {
-        for c in 0..4 {
-            if let Some((v, comp)) = self.outs.pos[c] {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_POS0 + c as u32 });
-            }
-        }
-    }
+
     pub fn log_uniformity(&self) {
         let uniform_roots: crate::HashSet<u32> = self.prog.loc
             .iter()
@@ -1904,5 +1749,169 @@ impl ShaderState {
             }
         }
     }
+
+    /// Varying `index` at the pixel, perspective-correct with r5-r7.
+    pub(crate) fn interpolated(&mut self, index: u32) -> u32 {
+        let bary = [5u8, 6, 7].map(|r| {
+            let v = self.prog.fresh();
+            self.prog.loc.insert(v, Loc::Fixed(r));
+            self.frag.per_pixel_fixed.insert(v);
+            v
+        });
+        let a = self.prog.fresh();
+        self.prog.fattr_dsts.insert(a);
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fattr.into(), dst: a, srcs: vec![], swz: vec![], imm: index });
+        let t1 = self.prog.op(Op::Fmadd, vec![bary[1], a, a], vec![0, 1, 0]);
+        self.prog.op(Op::Fmadd, vec![bary[2], a, t1], vec![0, 2, 0])
+    }
+
+    /// gl_Position through out_pos0..out_pos3.
+    pub fn csr_vert_outputs(&mut self) {
+        for c in 0..4 {
+            if let Some((v, comp)) = self.outs.pos[c] {
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_POS0 + c as u32 });
+            }
+        }
+    }
+
+    /// ISA v2 (B8 step 8): each fragment output also through its CSR, out_c0..out_c3.
+    pub fn csr_frag_outputs(&mut self) {
+        for c in 0..4 {
+            if let Some((v, comp)) = self.outs.frag[c] {
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_C0 + c as u32 });
+            }
+        }
+        for (o, csr) in [(self.outs.depth, CSR_OUT_DEPTH), (self.outs.mask, CSR_SAMPLE_MASK)] {
+            if let Some((v, comp)) = o {
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: csr });
+            }
+        }
+    }
+
+    /// Gives each fragment output a register of its own where the value lives elsewhere (a
+    /// uniform, a TEX or FATTR result block), so it can be placed in the output register.
+    pub unsafe fn copy_frag_outputs(&mut self) {
+        let mut seen = crate::HashSet::default();
+        for c in 0..4 {
+            let Some((v, comp)) = self.outs.frag[c] else { continue };
+            // A TEX result block (r20-r23) or FATTR block is not the output register: copy that too;
+            // so is a value that already is another channel's output.
+            if seen.insert(v) && self.prog.instrs.iter().any(|i| i.dst == v) && !self.prog.tex_dsts.contains(&v) && !self.prog.fattr_dsts.contains(&v) {
+                continue;
+            }
+            let out = self.prog.next_vreg;
+            self.prog.next_vreg += 1;
+            if self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) {
+                self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: out, srcs: vec![v, v], swz: vec![comp, comp], imm: 0 });
+            } else {
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v], swz: vec![comp], imm: 0 });
+            }
+            self.outs.frag[c] = Some((out, 0));
+            self.prog.out_roots.push(out);
+        }
+    }
+
+    /// Barycentrics inside both the pixel and the triangle: the centre's when the centre is inside
+    /// all three edges, else the first covered sample's (`Ek` there, normalized).
+    pub(crate) fn centroid_barycentrics(&mut self) -> [u32; 3] {
+        let fixed = |st: &mut Self, r: u8| {
+            let v = st.prog.fresh();
+            st.prog.loc.insert(v, Loc::Fixed(r));
+            st.frag.per_pixel_fixed.insert(v);
+            v
+        };
+        let one = self.konst(1.0f32.to_bits());
+        let not = |st: &mut Self, x: u32| {
+            let n = st.prog.op0(Op::Fneg, vec![x]);
+            st.prog.op0(Op::Fadd, vec![one, n])
+        };
+        // Inside by the barycentrics (r5-r7): the planes' sign depends on the winding.
+        let lam = [5u8, 6, 7].map(|r| fixed(self, r));
+        let mut rest = one;
+        for &lk in &lam {
+            let n = self.prog.op0(Op::Fneg, vec![lk]);
+            let out = self.prog.op0(Op::Fstep, vec![n]);
+            let inn = not(self, out);
+            rest = self.prog.op0(Op::Fmul, vec![rest, inn]);
+        }
+        rest = not(self, rest);
+        let outside = rest;
+        let mask = self.prog.fresh();
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: mask, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_SAMPLE_MASK });
+        let bit1 = self.konst(1);
+        let (mut ox, mut oy) = (None, None);
+        for (i, (x, y)) in [(-0.125f32, -0.375f32), (0.375, -0.125), (-0.375, 0.125), (0.125, 0.375)].into_iter().enumerate() {
+            let shifted = if i == 0 { mask } else { let k = self.konst(i as u32); self.prog.op0(Op::Isrl, vec![mask, k]) };
+            let b = self.prog.op0(Op::Iand, vec![shifted, bit1]);
+            let b = self.prog.op0(Op::I2f, vec![b]);
+            let w = self.prog.op0(Op::Fmul, vec![b, rest]);
+            if i < 3 {
+                let nb = not(self, b);
+                rest = self.prog.op0(Op::Fmul, vec![rest, nb]);
+            }
+            let (kx, ky) = (self.konst(x.to_bits()), self.konst(y.to_bits()));
+            ox = Some(match ox { None => self.prog.op0(Op::Fmul, vec![w, kx]), Some(o) => self.prog.op0(Op::Fmadd, vec![w, kx, o]) });
+            oy = Some(match oy { None => self.prog.op0(Op::Fmul, vec![w, ky]), Some(o) => self.prog.op0(Op::Fmadd, vec![w, ky, o]) });
+        }
+        // The planes at the sample, from the record as the raster ROM evaluates them.
+        let (px, py) = (fixed(self, 30), fixed(self, 31));
+        let x = self.prog.op0(Op::Fadd, vec![px, ox.unwrap()]);
+        let y = self.prog.op0(Op::Fadd, vec![py, oy.unwrap()]);
+        let es = [0u8, 1, 2].map(|k| {
+            let (a, b, c) = (self.record_word(3 * k), self.record_word(3 * k + 1), self.record_word(3 * k + 2));
+            let t = self.prog.op0(Op::Fmadd, vec![b, y, c]);
+            self.prog.op0(Op::Fmadd, vec![a, x, t])
+        });
+        let s01 = self.prog.op0(Op::Fadd, vec![es[0], es[1]]);
+        let sum = self.prog.op0(Op::Fadd, vec![s01, es[2]]);
+        // One Newton step, as the raster ROM's: 1 - l1 - l2 must not dip below 0 inside the triangle.
+        let r = self.prog.op0(Op::Frcp, vec![sum]);
+        let ns = self.prog.op0(Op::Fneg, vec![sum]);
+        let err = self.prog.op0(Op::Fmadd, vec![ns, r, one]);
+        let r = self.prog.op0(Op::Fmadd, vec![r, err, r]);
+        // A centre inside keeps the raster ROM's barycentrics bit for bit.
+        [0usize, 1, 2].map(|k| {
+            let c = self.prog.op0(Op::Fmul, vec![es[k], r]);
+            let nl = self.prog.op0(Op::Fneg, vec![lam[k]]);
+            let d = self.prog.op0(Op::Fadd, vec![c, nl]);
+            self.prog.op0(Op::Fmadd, vec![outside, d, lam[k]])
+        })
+    }
+
+    /// Screen-space barycentrics `lk wk / sum(lj wj)` from the perspective-correct ones (r5-r7).
+    /// The corners' w, up to a common factor, is the last row of the planes' inverse:
+    /// `wk ~ a(k+1) b(k+2) - b(k+1) a(k+2)`.
+    pub(crate) fn noperspective_barycentrics(&mut self) -> [u32; 3] {
+        let lam = [5u8, 6, 7].map(|r| {
+            let v = self.prog.fresh();
+            self.prog.loc.insert(v, Loc::Fixed(r));
+            self.frag.per_pixel_fixed.insert(v);
+            v
+        });
+        let ab = [0u8, 1, 2].map(|k| [0u8, 1].map(|c| self.record_word(3 * k + c)));
+        let p = [0usize, 1, 2].map(|k| {
+            let ([a1, b1], [a2, b2]) = (ab[(k + 1) % 3], ab[(k + 2) % 3]);
+            let t = self.prog.op0(Op::Fmul, vec![b1, a2]);
+            let nt = self.prog.op0(Op::Fneg, vec![t]);
+            let w = self.prog.op0(Op::Fmadd, vec![a1, b2, nt]);
+            self.prog.op0(Op::Fmul, vec![lam[k], w])
+        });
+        let s01 = self.prog.op0(Op::Fadd, vec![p[0], p[1]]);
+        let sum = self.prog.op0(Op::Fadd, vec![s01, p[2]]);
+        let one = self.konst(1.0f32.to_bits());
+        let r = self.prog.op0(Op::Frcp, vec![sum]);
+        let ns = self.prog.op0(Op::Fneg, vec![sum]);
+        let err = self.prog.op0(Op::Fmadd, vec![ns, r, one]);
+        let r = self.prog.op0(Op::Fmadd, vec![r, err, r]);
+        p.map(|x| self.prog.op0(Op::Fmul, vec![x, r]))
+    }
 }
 
+impl ShaderState {
+    /// A word of the triangle's record (u0-u19), through its CSR as the raster ROM reads it.
+    fn record_word(&mut self, u: u8) -> u32 {
+        let t = self.prog.fresh();
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_UNIFORM0 + u as u32 });
+        t
+    }
+}

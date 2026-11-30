@@ -82,8 +82,6 @@ pub struct NirFacts {
 pub struct ShaderState {
     /// The instructions and where their values live.
     pub prog: Program,
-    /// Selection's own state.
-    pub sel: Selector,
     /// Where its constants live.
     pub consts: Consts,
     /// What the shader writes.
@@ -98,6 +96,25 @@ pub struct ShaderState {
     pub vert: Vert,
     pub spill: Spill,
     pub cs: crate::compute::ComputeState,
+}
+
+/// Selection: the shader's state and what only selection keeps, dropped when selection ends.
+pub struct Selection<'a> {
+    pub cx: &'a mut ShaderState,
+    pub sel: Selector,
+}
+
+impl std::ops::Deref for Selection<'_> {
+    type Target = ShaderState;
+    fn deref(&self) -> &ShaderState {
+        self.cx
+    }
+}
+
+impl std::ops::DerefMut for Selection<'_> {
+    fn deref_mut(&mut self) -> &mut ShaderState {
+        self.cx
+    }
 }
 
 /// What only a fragment shader has.
@@ -167,7 +184,6 @@ impl ShaderState {
     pub fn new(regs: &'static [u8], stage: Stage, flags: Flags) -> Self {
         ShaderState {
             prog: Program::new(),
-            sel: Selector::default(),
             consts: Consts::new(regs, stage),
             outs: DrawOutputs::default(),
             stage,
