@@ -14,14 +14,9 @@ use crate::pipeline::Pipeline;
 #[cfg(borgc)]
 pub use crate::compile::{clear_hoist, compile_compute_stage, compile_empty_frag, compile_stage};
 
-/// The number of varyings a vertex shader blob writes, from its header; 0 without the flag.
+/// The number of varyings a vertex shader blob writes, from its header (docs/spirb.md).
 pub fn num_varyings(b: &[u8]) -> u32 {
-    if b.len() < 6 || b[5] & 1 == 0 {
-        return 0;
-    }
-    let words = b[0] as usize | ((b[5] >> 1) as usize) << 8;
-    let at = 6 + 4 * words + b[3] as usize + 5 * b[4] as usize;
-    b.get(at).map_or(0, |&n| n as u32)
+    b.get(2).map_or(0, |&n| n as u32)
 }
 
 /// The pipeline layout being compiled for, from its handle.
@@ -100,25 +95,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn varyings_follow_the_header_tables() {
-        let mut b = vec![0u8; 32];
-        b[0] = 1; // one word of something
-        b[3] = 2;
-        b[4] = 1;
-        b[5] = 1;
-        b[6 + 4 + 2 + 5] = 7;
-        assert_eq!(num_varyings(&b), 7);
-        b[5] = 0;
-        assert_eq!(num_varyings(&b), 0);
-        assert_eq!(num_varyings(&b[..4]), 0);
-    }
-
-    #[test]
-    fn varyings_follow_a_program_of_256_words_or_more() {
-        let mut b = vec![0u8; 6 + 4 * 300 + 1];
-        b[0] = 300u32 as u8;
-        b[5] = 1 | ((300 >> 8) << 1) as u8;
-        b[6 + 4 * 300] = 5;
-        assert_eq!(num_varyings(&b), 5);
+    fn varyings_are_the_third_header_byte() {
+        assert_eq!(num_varyings(&[44, 1, 7, 0, 1, 2, 3, 4]), 7);
+        assert_eq!(num_varyings(&[0, 0]), 0);
     }
 }

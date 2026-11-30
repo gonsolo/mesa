@@ -153,7 +153,6 @@ impl ShaderState {
         } else if is_vertex {
             self.csr_vert_outputs();
         }
-        self.frag.out = self.outs.frag.map(|v| v.map(|(d, _)| d));
         self.prog.out_roots.extend(self.outs.roots.iter().copied());
         debug!(
             "borgc: draw-mode I/O map — {} vertex-pulling/MVP load(s), {} SOUT(s), gl_Position={}",
@@ -565,7 +564,7 @@ impl ShaderState {
             return None;
         }
         words.push(0x0000_0000);
-        Some(build_blob(self, &words, n_body, &self.frag.out))
+        Some(build_blob(self, &words, n_body))
     }
 }
 

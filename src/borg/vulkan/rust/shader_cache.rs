@@ -42,7 +42,8 @@ pub fn code(si: &VkPipelineShaderStageCreateInfo) -> Option<&[u8]> {
 
 fn key(si: &VkPipelineShaderStageCreateInfo, vfetch: u32) -> Option<u64> {
     let name = unsafe { std::ffi::CStr::from_ptr(si.pName) }.to_bytes();
-    let h = fnv(0xcbf29ce484222325, code(si)?);
+    // The blob format's version: a cache recorded with another layout finds nothing.
+    let h = fnv(fnv(0xcbf29ce484222325, &[2]), code(si)?);
     let h = fnv(fnv(h, name), &si.stage.to_ne_bytes());
     Some(fnv(h, &vfetch.to_ne_bytes()))
 }

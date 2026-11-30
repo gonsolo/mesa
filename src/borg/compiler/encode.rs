@@ -5,28 +5,14 @@
 use crate::opcodes::{Fields, Op};
 use crate::Mnem;
 
-pub(crate) fn emit_blob(words: &[u32], outputs: &[u8], consts: &[(u8, u32)],
-                        draw: Option<u8>) -> Vec<u8> {
-    let mut b = Vec::new();
-    b.push(words.len() as u8); // num_instrs, low byte; the high bits ride in the extensions byte
-    b.push(0); // num_uniforms
-    b.push(0); // num_attributes
-    b.push(outputs.len() as u8); // num_outputs
-    b.push(consts.len() as u8); // num_consts
-    b.push((if draw.is_some() { 1 } else { 0 }) | ((words.len() >> 8) as u8) << 1); // extensions: bit 0 = draw, bits 7:1 = num_instrs >> 8
+/// The SPIR-B blob (docs/spirb.md): the instruction count (u16), the number of varying
+/// components the shader writes, a zero byte, then the words, little-endian.
+pub(crate) fn emit_blob(words: &[u32], num_varyings: u8) -> Vec<u8> {
+    let mut b = Vec::with_capacity(4 + 4 * words.len());
+    b.extend_from_slice(&(words.len() as u16).to_le_bytes());
+    b.extend_from_slice(&[num_varyings, 0]);
     for &w in words {
         b.extend_from_slice(&w.to_le_bytes());
-    }
-    b.extend_from_slice(outputs); // output_regs
-    for &(reg, _) in consts {
-        b.push(reg); // const_regs[]
-    }
-    for &(_, val) in consts {
-        b.extend_from_slice(&val.to_le_bytes()); // const_vals[] (LE u32)
-    }
-    if let Some(num_varyings) = draw {
-        b.push(num_varyings);
-        b.push(0); // num_window: borgc builds every constant in code
     }
     b
 }
@@ -119,28 +105,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blob_constants_are_raw_little_endian_words() {
-        let b = emit_blob(&[0], &[], &[(17, 1.0f32.to_bits()), (23, 9)], None);
-        assert_eq!(&b[..6], &[1, 0, 0, 0, 2, 0], "header: 1 instr, 2 consts");
-        assert_eq!(&b[10..12], &[17, 23], "const registers");
-        assert_eq!(&b[12..16], &[0x00, 0x00, 0x80, 0x3F], "1.0f as LE binary32");
-        assert_eq!(&b[16..20], &[9, 0, 0, 0], "raw integer (a word index)");
-        assert_eq!(b.len(), 20, "a legacy blob ends at const_vals");
-    }
-
-    #[test]
-    fn blob_counts_more_than_255_instructions() {
-        let b = emit_blob(&[0; 300], &[], &[], None);
-        assert_eq!(&b[..6], &[44, 0, 0, 0, 0, 2], "300 = 1 * 256 + 44");
-        assert_eq!(b.len(), 6 + 300 * 4);
-    }
-
-    #[test]
-    fn blob_carries_the_draw_extension() {
-        let b = emit_blob(&[0], &[], &[], Some(7));
-        assert_eq!(&b[..6], &[1, 0, 0, 0, 0, 1], "header: extensions bit 0");
-        assert_eq!(&b[10..12], &[7, 0], "7 varyings, no window words");
-        assert_eq!(b.len(), 12);
+    fn blob_is_a_count_the_varyings_and_the_words() {
+        let b = emit_blob(&[0x0403_0201; 300], 7);
+        assert_eq!(&b[..8], &[44, 1, 7, 0, 1, 2, 3, 4], "300 = 0x12c, 7 varyings, then the first word");
+        assert_eq!(b.len(), 4 + 300 * 4);
     }
 
     #[test]

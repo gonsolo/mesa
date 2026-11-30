@@ -132,31 +132,17 @@ fn record_shift(num_varyings: u32) -> Option<u32> {
     (SHIFT_MIN..=SHIFT_MAX).find(|&s| bytes <= 1 << s)
 }
 
-/// A SPIR-B blob's draw extension (docs/spirb.md): the varying components a vertex shader writes
-/// and its constant window, u-index and word.
-struct DrawExt {
-    varyings: u32,
-    window: Vec<(u32, u32)>,
-}
+/// A SPIR-B blob (docs/spirb.md): a 4-byte header, then the words.
+const BLOB_HEADER: usize = 4;
 
-/// None without the extension or for a malformed blob.
-fn draw_ext(b: &[u8]) -> Option<DrawExt> {
-    let h = b.get(..6)?;
-    let n = h[0] as usize | (h[5] as usize >> 1) << 8;
-    if n > DRAW_FRAG_SHADER_MAX_WORDS as usize || h[1..5].iter().any(|&k| k > 32) || h[5] & 1 == 0 {
-        return None;
-    }
-    let p = 6 + 4 * n + h[1..5].iter().map(|&k| k as usize).sum::<usize>() + 4 * h[4] as usize;
-    let (varyings, nw) = (*b.get(p)? as u32, *b.get(p + 1)? as usize);
-    if nw > 32 {
-        return None;
-    }
-    let (regs, vals) = (b.get(p + 2..p + 2 + nw)?, b.get(p + 2 + nw..p + 2 + 5 * nw)?);
-    Some(DrawExt { varyings, window: regs.iter().zip(vals.chunks_exact(4)).map(|(&r, v)| (r as u32, le32(v))).collect() })
+/// The varying components a vertex shader writes; None for a malformed blob.
+fn blob_varyings(b: &[u8]) -> Option<u32> {
+    let n = blob_instrs(b.get(..BLOB_HEADER)?) as usize;
+    (n <= DRAW_FRAG_SHADER_MAX_WORDS as usize && b.len() >= BLOB_HEADER + 4 * n).then_some(b[2] as u32)
 }
 
 fn blob_instrs(b: &[u8]) -> u32 {
-    b[0] as u32 | ((b[5] >> 1) as u32) << 8
+    u16::from_le_bytes([b[0], b[1]]) as u32
 }
 
 #[derive(Default)]
@@ -225,8 +211,9 @@ pub struct Builder {
     setup_base: u32,
     half_w: u32,
     half_h: u32,
-    vert: Option<DrawExt>,
-    frag: Option<DrawExt>,
+    /// The staged blobs: the vertex shader's varying components, and the fragment shader's.
+    vert: Option<u32>,
+    frag: Option<u32>,
     vertex_count: u32,
     dp: DrawParams,
     clear: [u16; 3],
@@ -350,19 +337,15 @@ impl Builder {
         if n > max {
             return;
         }
-        let (u0, words) = if stage == 0 { (DRAW_VS_CONST_U0, DRAW_VS_CONST_MAX_WORDS) } else { (DRAW_FS_CONST_U0, DRAW_FS_CONST_WORDS) };
-        let Some(parsed) = draw_ext(blob) else { return };
-        if parsed.window.iter().any(|&(r, _)| r < u0 || r >= u0 + words) {
-            return;
-        }
-        let bytes = 6 + n as usize * 4;
+        let Some(varyings) = blob_varyings(blob) else { return };
+        let bytes = BLOB_HEADER + n as usize * 4;
         if bytes <= blob.len() && self.sh[stage].blob[..] != blob[..bytes] {
             self.sh[stage].blob = blob[..bytes].to_vec();
             self.sh[stage].code = 0;
         }
         let addr = if stage == 0 { DRAW_VERT_SHADER_SPI } else { DRAW_FRAG_SHADER_SPI };
         for i in 0..n {
-            g.mem(addr + i * 4, le32(&blob[6 + 4 * i as usize..]));
+            g.mem(addr + i * 4, le32(&blob[BLOB_HEADER + 4 * i as usize..]));
         }
         if n < max {
             g.mem(addr + n * 4, 0);
@@ -370,11 +353,11 @@ impl Builder {
         if stage == 0 {
             g.reg(r!(seq_vert_addr), DRAW_VERT_SHADER_SPI);
             g.reg(r!(seq_vert_len), n);
-            self.vert = Some(parsed);
+            self.vert = Some(varyings);
         } else {
             g.reg(r!(seq_frag_addr), DRAW_FRAG_SHADER_SPI);
             g.reg(r!(seq_frag_len), n);
-            self.frag = Some(parsed);
+            self.frag = Some(varyings);
         }
     }
 
@@ -460,19 +443,15 @@ impl Builder {
     }
 
     fn list_code(&mut self, g: &mut Prog, stage: usize, n: u32) -> (u32, u32) {
-        let window = if stage == 0 { &self.vert } else { &self.frag }.as_ref().unwrap().window.clone();
-        let (words, u0) = if stage == 0 { (DRAW_VS_CONST_MAX_WORDS, DRAW_VS_CONST_U0) } else { (DRAW_FS_CONST_WORDS, DRAW_FS_CONST_U0) };
+        let words = if stage == 0 { DRAW_VS_CONST_MAX_WORDS } else { DRAW_FS_CONST_WORDS };
         let a = self.alloc((n + 1) * 4);
         for i in 0..n {
-            g.mem(a + i * 4, le32(&self.sh[stage].blob[6 + 4 * i as usize..]));
+            g.mem(a + i * 4, le32(&self.sh[stage].blob[BLOB_HEADER + 4 * i as usize..]));
         }
         g.mem(a + n * 4, 0);
         let c = self.alloc(words * 4);
         for i in 0..words {
             g.mem(c + i * 4, 0);
-        }
-        for (r, v) in window {
-            g.mem(c + (r - u0) * 4, v);
         }
         self.list.codes.push((stage, self.sh[stage].blob.clone(), a, c));
         (a, c)
@@ -495,7 +474,7 @@ impl Builder {
     /// room goes in parts.
     pub fn draw(&mut self, g: &mut Prog) {
         let (n, dp, bias) = (self.vertex_count, self.dp, self.bias);
-        let room = self.vert.as_ref().and_then(|v| record_shift(v.varyings)).map_or(0, |s| self.setup_room_tris(s) / 3 * 3);
+        let room = self.vert.and_then(record_shift).map_or(0, |s| self.setup_room_tris(s) / 3 * 3);
         // A triangle list's indices split like its vertices: the triangle index is 16 bits.
         let isz = [0, 2, 4][dp.index_type.min(2) as usize];
         if dp.topology != 0 || isz != 0 && dp.restart != 0 || dp.instance_count > 1 || room == 0 || n <= room {
@@ -513,7 +492,7 @@ impl Builder {
     fn draw_part(&mut self, g: &mut Prog) {
         let (bias_c, bias_s) = (self.bias[0], self.bias[1]);
         self.bias = [0; 2];
-        let Some(shift) = self.vert.as_ref().and_then(|v| record_shift(v.varyings)) else { return };
+        let Some(shift) = self.vert.and_then(record_shift) else { return };
         if self.vertex_count == 0 || self.sh[0].blob.is_empty() || self.sh[1].blob.is_empty() || self.frag.is_none() {
             return;
         }
@@ -1098,16 +1077,12 @@ mod tests {
     }
 
     #[test]
-    fn draw_extension() {
-        // Two instructions, one uniform, no constants; 3 varyings and a window of u25 = 7.
-        let mut b = vec![2, 1, 0, 0, 0, 1];
+    fn blob_header() {
+        // Two instructions and 3 varyings.
+        let mut b = vec![2, 0, 3, 0];
         b.extend([0; 8]);
-        b.extend([4, 3, 1, 25, 7, 0, 0, 0]);
-        let e = draw_ext(&b).unwrap();
-        assert_eq!((e.varyings, e.window), (3, vec![(25, 7)]));
-        assert!(draw_ext(&b[..b.len() - 1]).is_none());
-        b[5] = 0;
-        assert!(draw_ext(&b).is_none());
+        assert_eq!((blob_instrs(&b), blob_varyings(&b)), (2, Some(3)));
+        assert!(blob_varyings(&b[..b.len() - 1]).is_none());
     }
 
     #[test]

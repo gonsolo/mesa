@@ -121,8 +121,6 @@ impl std::ops::DerefMut for Selection<'_> {
 pub struct Frag {
     /// The colour target stores alpha.
     pub alpha: bool,
-    /// The colour output's components as values, for the blob.
-    pub out: [Option<u32>; 4],
     /// Fixed-register values that differ per pixel (gl_FragCoord, the edge functions).
     pub per_pixel_fixed: HashSet<u32>,
     /// The shader reads gl_FragCoord, whose w is in r8.
@@ -191,7 +189,6 @@ impl ShaderState {
             refused: None,
             frag: Frag {
                 alpha: crate::config::env().frag_alpha || (stage == Stage::Fragment && flags.alpha_output()),
-                out: [None; 4],
                 per_pixel_fixed: Default::default(),
                 coord_w: false,
                 push_window: false,

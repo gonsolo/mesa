@@ -196,7 +196,6 @@ pub fn build_blob(
     cx: &ShaderState,
     words: &[u32],
     n_body: usize,
-    frag_out: &[Option<u32>; 4],
 ) -> Vec<u8> {
     let is_vertex = cx.stage == Stage::Vertex;
     debug!(
@@ -214,28 +213,14 @@ pub fn build_blob(
         eprintln!("borgc:   first words: {}", hex.join(" "));
     }
 
-    let outputs: Vec<u8> = if !is_vertex {
-        // Fragment colour outputs r26/27/28, alpha in r24.
-        let mut o: Vec<u8> = (0..3).filter(|&c| frag_out[c].is_some()).map(|c| 26 + c as u8).collect();
-        if frag_out[3].is_some() {
-            o.push(24);
-        }
-        o
-    } else {
-        vec![]
-    };
     let num_varyings: u8 = cx.prog.instrs
         .iter()
         .filter(|i| i.mnem == Op::Sout)
         .map(|i| (i.imm & 0xFF) as u8 + 1)
         .max()
         .unwrap_or(0);
-    let blob = emit_blob(words, &outputs, cx.consts.cp.presets(),
-                         Some(num_varyings));
-    debug!(
-        "borgc: .borg blob = {} bytes ({} instr, {} output regs, {} varyings)",
-        blob.len(), words.len(), outputs.len(), num_varyings
-    );
+    let blob = emit_blob(words, num_varyings);
+    debug!("borgc: .borg blob = {} bytes ({} instr, {} varyings)", blob.len(), words.len(), num_varyings);
     if let Some(prefix) = &crate::config::env().emit_blob {
         let path = format!("{prefix}.{}.borg", if is_vertex { "vert" } else { "frag" });
         match std::fs::write(&path, &blob) {
