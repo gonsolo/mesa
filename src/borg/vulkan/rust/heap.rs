@@ -421,7 +421,7 @@ mod tests {
     fn pages_are_reused_and_coalesce() {
         let flags = (MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE) as i32;
         let m = unsafe { mmap(std::ptr::null_mut(), BYTES, (PROT_READ | PROT_WRITE) as i32, flags, -1, 0) };
-        let h = Heap { fd: -1, base: m.cast(), free: Mutex::new(vec![(0, BYTES)]), board: None };
+        let h = Heap { fd: -1, base: m.cast(), free: Mutex::new(vec![(0, BYTES)]), board: None, writes: None };
         let (_, a) = h.alloc(1).unwrap();
         let (_, b) = h.alloc(PAGE + 1).unwrap();
         let (_, c) = h.alloc(PAGE).unwrap();
