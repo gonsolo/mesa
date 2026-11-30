@@ -1839,25 +1839,24 @@ impl ShaderState {
     /// Gives each fragment output a register of its own where the value lives elsewhere (a
     /// uniform, a TEX or FATTR result block), so it can be placed in the output register.
     pub unsafe fn copy_frag_outputs(&mut self) {
-    let mut seen = crate::HashSet::default();
-    for c in 0..4 {
-        let Some((v, comp)) = self.outs.frag[c] else { continue };
-        // A TEX result block (r20-r23) or FATTR block is not the output register: copy that too;
-        // so is a value that already is another channel's output.
-        if seen.insert(v) && self.prog.instrs.iter().any(|i| i.dst == v) && !self.prog.tex_dsts.contains(&v) && !self.prog.fattr_dsts.contains(&v) {
-            continue;
+        let mut seen = crate::HashSet::default();
+        for c in 0..4 {
+            let Some((v, comp)) = self.outs.frag[c] else { continue };
+            // A TEX result block (r20-r23) or FATTR block is not the output register: copy that too;
+            // so is a value that already is another channel's output.
+            if seen.insert(v) && self.prog.instrs.iter().any(|i| i.dst == v) && !self.prog.tex_dsts.contains(&v) && !self.prog.fattr_dsts.contains(&v) {
+                continue;
+            }
+            let out = self.prog.next_vreg;
+            self.prog.next_vreg += 1;
+            if self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) {
+                self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: out, srcs: vec![v, v], swz: vec![comp, comp], imm: 0 });
+            } else {
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v], swz: vec![comp], imm: 0 });
+            }
+            self.outs.frag[c] = Some((out, 0));
+            self.prog.out_roots.push(out);
         }
-        let out = self.prog.next_vreg;
-        self.prog.next_vreg += 1;
-        if self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) {
-            self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: out, srcs: vec![v, v], swz: vec![comp, comp], imm: 0 });
-        } else {
-            self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v], swz: vec![comp], imm: 0 });
-        }
-        self.outs.frag[c] = Some((out, 0));
-        self.prog.out_roots.push(out);
-    }
-    
     }
     /// ISA v2 (B8 step 8): each fragment output also through its CSR, out_c0..out_c3.
     pub fn csr_frag_outputs(&mut self) {
