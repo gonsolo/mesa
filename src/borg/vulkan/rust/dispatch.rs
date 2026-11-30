@@ -30,8 +30,7 @@ const SAMPLERS: u32 = 64 * BORGVK_TEX_PAIRS as u32;
 const TEXELS: u32 = SAMPLERS + 16 * BORGVK_TEX_PAIRS as u32;
 const HDR: usize = 12;
 
-/// One window of the job: a buffer, a decoded image or texel buffer, the push constants or the
-/// constant pool.
+/// One window of the job: a buffer, a decoded image or texel buffer, or the push constants.
 struct CsBuf {
     host: *mut u8,
     decoded: Option<Vec<u8>>,
@@ -82,7 +81,7 @@ pub fn unpack(pf: pipe_format, dst: &mut [u8], host: &Host, off: usize) {
     host.with_bytes(off, fmt::blocksize(pf) as usize, |t| fmt::unpack_rgba(pf, t, out));
 }
 
-/// The windows of the bound sets, the push constants and buffer sizes (slot WINDOWS) and the constant pool (slot WINDOWS + 2).
+/// The windows of the bound sets, and the push constants and buffer sizes (slot WINDOWS).
 fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
     let mut bufs = Vec::new();
     let mut sizes = [0u32; WINDOWS as usize];
@@ -245,10 +244,6 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
     bufs.push(decoded(BASE_BYTES + WINDOWS * SLOT_BYTES, pc, n));
     let root: Vec<u8> = [0, TEX_BYTES, TEX_BYTES + SAMPLERS, 0].iter().flat_map(|w: &u32| w.to_ne_bytes()).collect();
     bufs.push(decoded(ROOT_BYTES, root, 16));
-    if pl.cs_npool != 0 {
-        let pool: Vec<u8> = pl.cs_pool[..pl.cs_npool as usize].iter().flat_map(|w| w.to_ne_bytes()).collect();
-        bufs.push(decoded(BASE_BYTES + (WINDOWS + 2) * SLOT_BYTES, pool, pl.cs_npool * 4));
-    }
     if pl.tex_npairs != 0 && bufs.len() < BORGVK_CS_MAX_BUFS as usize {
         let n = textures(c, pl);
         let len = n.len() as u32;

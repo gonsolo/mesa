@@ -12,7 +12,7 @@ use crate::types::ShaderBlob;
 
 #[derive(Clone)]
 pub struct Stages {
-    blobs: Vec<(Vec<u8>, Vec<u32>, Vec<u32>)>,
+    blobs: Vec<(Vec<u8>, Vec<u32>)>,
     tex_pairs: Vec<[u8; 2]>,
     tex_binding: [i32; 2],
     ubo: [u128; 2],
@@ -92,7 +92,7 @@ pub fn key(sc: &Scratch, stages: &[VkPipelineShaderStageCreateInfo], opts: &[u32
 fn save(sc: &Scratch) -> Stages {
     let blob = |b: &ShaderBlob| {
         let l = (b.len as usize).min(b.data.len());
-        (b.data[..l].to_vec(), b.pool[..b.npool as usize].to_vec(), b.cdata[..b.ncdata as usize].to_vec())
+        (b.data[..l].to_vec(), b.cdata[..b.ncdata as usize].to_vec())
     };
     Stages {
         blobs: sc.shader_blob.iter().map(blob).collect(),
@@ -110,11 +110,9 @@ fn save(sc: &Scratch) -> Stages {
 }
 
 fn restore(sc: &mut Scratch, s: &Stages) {
-    for (b, (data, pool, cdata)) in sc.shader_blob.iter_mut().zip(&s.blobs) {
+    for (b, (data, cdata)) in sc.shader_blob.iter_mut().zip(&s.blobs) {
         b.data[..data.len()].copy_from_slice(data);
         b.len = data.len() as u32;
-        b.pool[..pool.len()].copy_from_slice(pool);
-        b.npool = pool.len() as u32;
         b.cdata[..cdata.len()].copy_from_slice(cdata);
         b.ncdata = cdata.len() as u32;
     }

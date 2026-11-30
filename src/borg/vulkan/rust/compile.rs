@@ -27,7 +27,7 @@ fn to_nir(dev: &Device, si: &VkPipelineShaderStageCreateInfo) -> Result<*mut nir
 }
 
 fn empty_info() -> BorgcInfo {
-    BorgcInfo { pool: [0; 64], npool: 0, spill_slots: 0, push_window: 0, sample_mask: 0 }
+    BorgcInfo { spill_slots: 0, push_window: 0, sample_mask: 0 }
 }
 
 /// A pipeline without a fragment stage (depth only): a shader that writes nothing.
@@ -40,7 +40,6 @@ pub fn compile_empty_frag(sc: &mut Scratch, opt: u32) {
         borgc_compile_nir(nb.shader, b.data.as_mut_ptr(), BLOB_MAX, &mut len, opt, -1, null_mut());
     }
     b.len = if len <= BLOB_MAX { len } else { 0 };
-    b.npool = 0;
     sc.frag_reads_pntc = false;
     sc.frag_tex_binding = -1;
     sc.stage_ubo[1] = 0;
@@ -52,7 +51,7 @@ pub fn compile_empty_frag(sc: &mut Scratch, opt: u32) {
     unsafe { ralloc_free(nb.shader.cast()) };
 }
 
-/// The blob from the shader cache, which knows neither the blend state nor a constant pool.
+/// The blob from the shader cache, which does not know the blend state.
 fn from_cache(sc: &mut Scratch, si: &VkPipelineShaderStageCreateInfo, vfetch: u32, slot: usize) -> bool {
     let Some(pntc) = shader_cache::get(si, vfetch, &mut sc.shader_blob[slot]).filter(|_| !sc.pull) else {
         return false;
@@ -73,7 +72,6 @@ fn from_cache(sc: &mut Scratch, si: &VkPipelineShaderStageCreateInfo, vfetch: u3
     if fs {
         sc.frag_sample_mask = false;
     }
-    sc.shader_blob[slot].npool = 0;
     log(MESA_LOG_INFO, format!("borgvk: shader blob from the cache ({} bytes)", sc.shader_blob[slot].len));
     true
 }
@@ -197,9 +195,6 @@ fn compile_blob(
     let kind = if fs { "fragment" } else { "vertex" };
     if len > 0 && len <= BLOB_MAX {
         b.len = len;
-        b.npool = info.npool.min(BORGVK_POOL_MAX);
-        let n = b.npool as usize;
-        b.pool[..n].copy_from_slice(&info.pool[..n]);
         let cdata = match unsafe { ((*used).constant_data as *const u8).as_ref() } {
             Some(d) => borgc_rs::words(unsafe { std::slice::from_raw_parts(d, (*used).constant_data_size as usize) }),
             None => Vec::new(),
@@ -211,7 +206,7 @@ fn compile_blob(
         }
         b.ncdata = cdata.len() as u32;
         b.cdata[..cdata.len()].copy_from_slice(&cdata);
-        if blend.is_null() && n == 0 && cdata.is_empty() && !(fs && sc.frag_sample >= 0) {
+        if blend.is_null() && cdata.is_empty() && !(fs && sc.frag_sample >= 0) {
             if !sc.pull {
                 shader_cache::record(si, vfetch, b, sc.frag_reads_pntc);
             }
@@ -258,7 +253,6 @@ pub fn compile_compute_stage(dev: &Device, sc: &mut Scratch, si: &VkPipelineShad
             p.cs_words.as_mut_ptr(), BORGVK_CS_WORDS_MAX, &mut p.cs_nwords,
             p.cs_regs.as_mut_ptr(), 32, &mut p.cs_nregs,
             p.cs_local.as_mut_ptr(), &mut p.cs_flags,
-            p.cs_pool.as_mut_ptr(), BORGVK_CS_POOL_MAX, &mut p.cs_npool,
         )
     };
     p.cs_ok = rc == 0;

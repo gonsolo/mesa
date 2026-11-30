@@ -27,7 +27,6 @@ use crate::state_upload::{send_draw_state, send_shaders, DEFAULT_SAMPLER};
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
 use crate::transport::{borgvk_transport_capture_begin, capture_end};
 use crate::util::log;
-use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
 entrypoint! {
@@ -210,7 +209,6 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
     c.nocc = 0;
     c.nwb = 0;
     c.region_set = null_mut();
-    (c.batch_pool, c.batch_vpool) = (null(), null());
     (c.heap_top, c.batch_draws, c.batch_img, c.batch_nextra) = (0, 0, null_mut(), 0);
     Some(r)
 }
@@ -559,14 +557,6 @@ impl Ctx<'_> {
         if c.batch_draws != 0 && (c.heap_top as u64 + need + 4 > HEAP_BYTES as u64 || full) {
             flush_draws(c);
         }
-        // The constant pool's slot is one per pass.
-        let me: *const c_void = std::ptr::from_ref(pl).cast();
-        if c.batch_draws != 0 && pl.blob[BORGVK_STAGE_FRAG as usize].npool != 0 && !c.batch_pool.is_null() && c.batch_pool != me {
-            flush_draws(c);
-        }
-        if c.batch_draws != 0 && pl.blob[BORGVK_STAGE_VERT as usize].npool != 0 && !c.batch_vpool.is_null() && c.batch_vpool != me {
-            flush_draws(c);
-        }
     }
 
     fn state(&mut self) {
@@ -759,12 +749,9 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    fn pool_stage(&mut self, vert: bool) -> Result<(), Reject> {
-        let pl = self.pl;
-        let me: *const c_void = std::ptr::from_ref(pl).cast();
-        let (stage, slot) = if vert { (BORGVK_STAGE_VERT, BORGVK_VPOOL_SLOT) } else { (BORGVK_STAGE_FRAG, BORGVK_POOL_SLOT) };
-        let batch = if vert { &mut self.c.batch_vpool } else { &mut self.c.batch_pool };
-        let fb = &pl.blob[stage as usize];
+    fn constant_data(&mut self, vert: bool) -> Result<(), Reject> {
+        let stage = if vert { BORGVK_STAGE_VERT } else { BORGVK_STAGE_FRAG };
+        let fb = &self.pl.blob[stage as usize];
         if fb.ncdata > 0 {
             let mut words = vec![0u32; fb.ncdata.next_multiple_of(4) as usize];
             words[..fb.ncdata as usize].copy_from_slice(&fb.cdata[..fb.ncdata as usize]);
@@ -772,16 +759,6 @@ impl Ctx<'_> {
             let f = fetch(VK_FORMAT_R32G32B32A32_UINT)?;
             send_vattr(if vert { BORGVK_VCDATA_SLOT } else { BORGVK_CDATA_SLOT }, f.code, off, words.len() as u32 / 4, f.read_bytes, f.swz);
         }
-        if fb.npool == 0 || *batch == me {
-            return Ok(());
-        }
-        let mut words = [0u32; BORGVK_POOL_MAX as usize + 4];
-        words[..fb.npool as usize].copy_from_slice(&fb.pool[..fb.npool as usize]);
-        let rows = fb.npool.div_ceil(4);
-        let off = self.heap.upload(bytes_of(&words[..rows as usize * 4]))?;
-        let f = fetch(VK_FORMAT_R32G32B32A32_UINT)?;
-        send_vattr(slot, f.code, off, rows, f.read_bytes, f.swz);
-        *batch = me;
         Ok(())
     }
 
@@ -1031,8 +1008,8 @@ impl Ctx<'_> {
     fn record(&mut self) -> Result<(), Reject> {
         self.vertex_attrs()?;
         self.point_corners()?;
-        self.pool_stage(false)?;
-        self.pool_stage(true)?;
+        self.constant_data(false)?;
+        self.constant_data(true)?;
         self.line_consts()?;
         self.indices()?;
         self.buffers()?;

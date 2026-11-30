@@ -38,7 +38,6 @@ pub(crate) struct Out {
     /// bit 1: reads NumWorkGroups; bits 8-12 name the preset register of x (y, z below it).
     /// bit 2: packed: four one-invocation workgroups along x share a quad, `local` is (4, 1, 1).
     pub flags: u32,
-    pub pool: Vec<u32>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -794,7 +793,7 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
         regs.extend((0..3).map(|c| ((WG_BASE_REG + c) as u8, 0)));
     }
     let flags = cx.cs.atomics as u32 | cx.cs.nwg.map_or(0, |r| 2 | (r as u32) << 8) | (cx.cs.packed as u32) << 2;
-    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags, pool: Vec::new() })
+    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags })
 }
 
 #[no_mangle]
@@ -803,7 +802,6 @@ pub unsafe extern "C" fn borgc_compile_compute(
     words: *mut u32, word_cap: u32, nwords: *mut u32,
     regs: *mut u32, reg_cap: u32, nregs: *mut u32,
     local: *mut u32, flags: *mut u32,
-    pool: *mut u32, pool_cap: u32, npool: *mut u32,
 ) -> u32 {
     crate::borgc_capture(nir, 1, 0, -1);
     let key = if !nir.is_null() && crate::config::env().corpus_dir.is_some() {
@@ -811,7 +809,7 @@ pub unsafe extern "C" fn borgc_compile_compute(
     } else {
         None
     };
-    let ret = compile_compute_inner(nir, words, word_cap, nwords, regs, reg_cap, nregs, local, flags, pool, pool_cap, npool);
+    let ret = compile_compute_inner(nir, words, word_cap, nwords, regs, reg_cap, nregs, local, flags);
     if let Some(key) = key {
         // flags, local size, program words, then the (register, value) presets.
         let mut blob: Vec<u32> = vec![];
@@ -832,10 +830,8 @@ unsafe fn compile_compute_inner(
     words: *mut u32, word_cap: u32, nwords: *mut u32,
     regs: *mut u32, reg_cap: u32, nregs: *mut u32,
     local: *mut u32, flags: *mut u32,
-    pool: *mut u32, pool_cap: u32, npool: *mut u32,
 ) -> u32 {
     // A compiler bug refuses the shader instead of aborting the driver.
-    *npool = 0;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_unified(nir))) {
         Ok(r) => r,
         Err(_) => return 1,
@@ -855,9 +851,6 @@ unsafe fn compile_compute_inner(
                 *local.add(k) = o.local[k];
             }
             *flags = o.flags;
-            let n = o.pool.len().min(pool_cap as usize);
-            std::ptr::copy_nonoverlapping(o.pool.as_ptr(), pool, n);
-            *npool = n as u32;
             0
         }
         Ok(o) => {

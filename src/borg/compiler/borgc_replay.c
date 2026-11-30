@@ -20,10 +20,8 @@
 #include <string.h>
 
 #define BLOB_MAX 4096
-#define POOL_MAX 64
 #define CS_WORDS_MAX 16384
 #define CS_REGS_MAX 32
-#define CS_POOL_MAX 4096
 
 static void
 put(struct blob *o, const void *p, size_t n)
@@ -49,19 +47,17 @@ compile_graphics(struct blob *o, nir_shader *nir, uint32_t vfetch, int32_t out_s
    put(o, buf, len <= BLOB_MAX ? len : 0);
    put32(o, info.push_window);
    put32(o, info.spill_slots);
-   /* The pool of the shader's stage, read only for a blob the driver keeps. */
-   uint32_t n = len > 0 && len <= BLOB_MAX ? MIN2(info.npool, POOL_MAX) : 0;
-   put32(o, n);
-   put(o, info.pool, 4 * n);
+   /* An empty constant pool, as before borgc dropped it: old outputs stay comparable. */
+   put32(o, 0);
 }
 
 static void
 compile_compute(struct blob *o, nir_shader *nir)
 {
-   static uint32_t words[CS_WORDS_MAX], regs[2 * CS_REGS_MAX], pool[CS_POOL_MAX];
-   uint32_t nwords = 0, nregs = 0, local[3] = { 0 }, flags = 0, npool = 0;
+   static uint32_t words[CS_WORDS_MAX], regs[2 * CS_REGS_MAX];
+   uint32_t nwords = 0, nregs = 0, local[3] = { 0 }, flags = 0;
    uint32_t rc = borgc_compile_compute(nir, words, CS_WORDS_MAX, &nwords, regs, CS_REGS_MAX,
-                                       &nregs, local, &flags, pool, CS_POOL_MAX, &npool);
+                                       &nregs, local, &flags);
    put32(o, rc);
    if (rc == 0) {
       put32(o, nwords);
@@ -71,8 +67,7 @@ compile_compute(struct blob *o, nir_shader *nir)
       put(o, local, sizeof local);
       put32(o, flags);
    }
-   put32(o, rc == 0 ? npool : 0);
-   put(o, pool, rc == 0 ? 4 * npool : 0);
+   put32(o, 0);
 }
 
 static bool

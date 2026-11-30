@@ -73,8 +73,6 @@ pub struct CommandBuffer {
     pub occ_open: bool, // counted in the open batch, its run is the last
     pub occ: [OccRun; 16],
     pub nocc: u32,
-    pub batch_pool: *const c_void,
-    pub batch_vpool: *const c_void,
     pub region_set: *mut DescriptorSet, // the set whose buffer region is at region_base
     pub region_base: u32,
     pub region_table: u32, // its binding table

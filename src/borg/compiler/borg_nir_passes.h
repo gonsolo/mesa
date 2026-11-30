@@ -97,12 +97,9 @@ void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_bl
  * locations whose binding is instance-rate. 0 keeps the cube's uniform-buffer pulling. */
 /* out_select: a fragment shader keeps only colour output k (-1: all), for a target drawn on its
  * own. info, if not NULL, gets what the driver stages beside the blob. */
-#define BORGC_POOL_MAX 64
 /* A compute binding's window (compute.rs, dispatch.rs). */
 #define BORG_CS_SLOT_BYTES (0x80000 * 4)
 struct borgc_info {
-   uint32_t pool[BORGC_POOL_MAX]; /* with a blob: words fetched from vertex slot 40 (fragment) or 42 */
-   uint32_t npool;
    uint32_t spill_slots;          /* scratch slots of the draw's buffer region */
    uint32_t push_window;          /* push constants read from the heap window */
    uint32_t sample_mask;          /* the fragment shader writes gl_SampleMask */
@@ -112,13 +109,11 @@ uint32_t borgc_compile_nir(struct nir_shader *nir, uint8_t *out_buf,
                            int32_t out_select, struct borgc_info *info);
 uint32_t borgc_selftest(void);
 
-/* Compute: program words, (register, value) presets, LocalSize and the constant pool for the
- * job's slot 34. 0 on success. */
+/* Compute: program words, (register, value) presets and LocalSize. 0 on success. */
 uint32_t borgc_compile_compute(struct nir_shader *nir,
                                uint32_t *words, uint32_t word_cap, uint32_t *nwords,
                                uint32_t *regs, uint32_t reg_cap, uint32_t *nregs,
-                               uint32_t *local, uint32_t *flags,
-                               uint32_t *pool, uint32_t pool_cap, uint32_t *npool);
+                               uint32_t *local, uint32_t *flags);
 
 #ifdef __cplusplus
 }

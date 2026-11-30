@@ -51,8 +51,6 @@ use state::{Selection, ShaderState};
 /// What the driver stages beside a graphics blob (borgc_info in borg_nir_passes.h).
 #[repr(C)]
 pub struct BorgcInfo {
-    pub pool: [u32; 64],
-    pub npool: u32,
     pub spill_slots: u32,
     pub push_window: u32,
     pub sample_mask: u32,
@@ -94,7 +92,7 @@ pub unsafe extern "C" fn borgc_compile_nir(
     } else {
         None
     };
-    let mut inf = BorgcInfo { pool: [0; 64], npool: 0, spill_slots: 0, push_window: 0, sample_mask: 0 };
+    let mut inf = BorgcInfo { spill_slots: 0, push_window: 0, sample_mask: 0 };
     // A compiler bug refuses the shader instead of aborting the driver.
     let ret = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         compile_nir_inner(nir, out_buf, buf_cap, out_len, Flags(vfetch), out_select, &mut inf)

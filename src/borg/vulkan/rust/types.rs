@@ -9,9 +9,6 @@ pub const BORGVK_STAGE_VERT: u32 = 0;
 pub const BORGVK_STAGE_FRAG: u32 = 1;
 pub const BORGVK_SHADER_STAGE_COUNT: u32 = 2;
 pub const BORGVK_SHADER_BLOB_MAX: u32 = 65536;
-pub const BORGVK_POOL_MAX: u32 = 64;
-pub const BORGVK_POOL_SLOT: u32 = 40;
-pub const BORGVK_VPOOL_SLOT: u32 = 42;
 // borgc constant_load: a stage's constant data, rows of four words.
 pub const BORGVK_CDATA_SLOT: u32 = 41;
 pub const BORGVK_VCDATA_SLOT: u32 = 23;
@@ -24,8 +21,7 @@ pub const BORGVK_MAX_VERTEX_ATTRS: u32 = 16;
 pub const BORGVK_MAX_BINDINGS: u32 = 64;
 pub const BORGVK_MAX_WRITEBACKS: u32 = 64;
 pub const BORGVK_SSBO_SLOT_BYTES: u32 = 65536;
-pub const BORGVK_CS_MAX_BUFS: u32 = 88; // 40 binding slots, the push constants, the constant pool and the root table
-pub const BORGVK_CS_POOL_MAX: u32 = 4096;
+pub const BORGVK_CS_MAX_BUFS: u32 = 88; // 40 binding slots, the push constants, the root table and textures
 pub const BORGVK_CS_WORDS_MAX: u32 = 16384;
 pub const BORGVK_CORPUS_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 pub const BORGVK_TEXG_CHUNK: u32 = 256;
@@ -35,15 +31,13 @@ pub const BORGVK_TEX_PAIRS: usize = 32;
 pub struct ShaderBlob {
     pub data: [u8; BORGVK_SHADER_BLOB_MAX as usize],
     pub len: u32, // 0: not compiled, or did not fit
-    pub pool: [u32; BORGVK_POOL_MAX as usize],
-    pub npool: u32,
     pub cdata: [u32; BORGVK_CDATA_MAX as usize],
     pub ncdata: u32,
 }
 
 impl Default for ShaderBlob {
     fn default() -> Self {
-        Self { data: [0; BORGVK_SHADER_BLOB_MAX as usize], len: 0, pool: [0; BORGVK_POOL_MAX as usize], npool: 0, cdata: [0; BORGVK_CDATA_MAX as usize], ncdata: 0 }
+        Self { data: [0; BORGVK_SHADER_BLOB_MAX as usize], len: 0, cdata: [0; BORGVK_CDATA_MAX as usize], ncdata: 0 }
     }
 }
 
