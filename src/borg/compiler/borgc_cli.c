@@ -25,10 +25,50 @@
 
 #include "compiler/glsl_types.h"
 #include "util/ralloc.h"
+#include "vulkan/runtime/vk_instance.h"
+#include "vulkan/runtime/vk_physical_device.h"
+#include "spirv/spirv_info.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The SPIR-V capabilities borgvk's device offers (vulkan/rust/physical_device.rs), so the CLI
+ * accepts what the driver accepts instead of everything spirv_to_nir implements. */
+static struct spirv_capabilities
+borg_capabilities(void)
+{
+   static struct vk_instance instance;
+   static struct vk_physical_device pdev;
+   instance.app_info.api_version = VK_API_VERSION_1_0;
+   pdev.instance = &instance;
+   pdev.supported_extensions.KHR_16bit_storage = true;
+   pdev.supported_extensions.KHR_storage_buffer_storage_class = true;
+   pdev.supported_extensions.EXT_host_query_reset = true;
+   pdev.supported_features.robustBufferAccess = true;
+   pdev.supported_features.textureCompressionBC = true;
+   pdev.supported_features.largePoints = true;
+   pdev.supported_features.occlusionQueryPrecise = true;
+   pdev.supported_features.storageBuffer16BitAccess = true;
+   pdev.supported_features.uniformAndStorageBuffer16BitAccess = true;
+   pdev.supported_features.storagePushConstant16 = true;
+   pdev.supported_features.hostQueryReset = true;
+   return vk_physical_device_get_spirv_capabilities(&pdev);
+}
+
+/* spirv_to_nir only warns about a capability the device does not offer, as a valid Vulkan
+ * application never declares one; borgc's passes then fail on its types. The first such
+ * capability, or SpvCapabilityMax. */
+static SpvCapability
+unsupported_capability(const uint32_t *spirv, size_t words, const struct spirv_capabilities *caps)
+{
+   for (size_t i = 5; i < words && spirv[i] >> 16; i += spirv[i] >> 16) {
+      if ((spirv[i] & 0xffff) == SpvOpCapability && i + 1 < words &&
+          !spirv_capabilities_get(caps, spirv[i + 1]))
+         return spirv[i + 1];
+   }
+   return SpvCapabilityMax;
+}
 
 static void
 usage(const char *argv0)
@@ -157,8 +197,18 @@ main(int argc, char **argv)
 
    glsl_type_singleton_init_or_ref();
 
-   nir_shader *nir = spirv_to_nir(spirv, words, NULL, stage, entry,
-                                  &borg_spirv_options, &borg_nir_options);
+   const struct spirv_capabilities caps = borg_capabilities();
+   const SpvCapability missing = unsupported_capability(spirv, words, &caps);
+   if (missing != SpvCapabilityMax) {
+      fprintf(stderr, "borgc-cli: %s needs SPIR-V capability %s, which borgvk does not offer\n",
+              in, spirv_capability_to_string(missing));
+      free(spirv);
+      glsl_type_singleton_decref();
+      return 1;
+   }
+   struct spirv_to_nir_options options = borg_spirv_options;
+   options.capabilities = &caps;
+   nir_shader *nir = spirv_to_nir(spirv, words, NULL, stage, entry, &options, &borg_nir_options);
    if (!nir) {
       fprintf(stderr, "borgc-cli: SPIR-V → NIR failed for %s (%s stage, entry '%s')\n",
               in, stage_name, entry);
@@ -172,7 +222,7 @@ main(int argc, char **argv)
       size_t fwords = 0;
       uint32_t *fspirv = read_spirv(frag, &fwords);
       nir_shader *fs = fspirv ? spirv_to_nir(fspirv, fwords, NULL, MESA_SHADER_FRAGMENT, "main",
-                                             &borg_spirv_options, &borg_nir_options) : NULL;
+                                             &options, &borg_nir_options) : NULL;
       if (!fs) {
          fprintf(stderr, "borgc-cli: SPIR-V → NIR failed for %s\n", frag);
          return 1;

@@ -76,9 +76,9 @@ idep_borgc = declare_dependency(
 # the two verification gaps that closes.
 borgc_cli = executable(
   'borgc-cli',
-  files('borgc_cli.c'),
+  files('borgc_cli.c'), vk_physical_device_spirv_caps,
   include_directories : [inc_include, inc_src, inc_compiler],
-  dependencies : [idep_borgc, idep_vtn, idep_nir, idep_mesautil],
+  dependencies : [idep_borgc, idep_vtn, idep_nir, idep_mesautil, idep_vulkan_util_headers, idep_vulkan_runtime_headers],
   link_with : [libborgc],
   install : false,
 )
