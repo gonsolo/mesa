@@ -162,7 +162,6 @@ impl ShaderState {
     }
 
     pub unsafe fn optimise(&mut self) {
-        self.place_const_operands();
         self.sys_reads();
         self.before_pool();
         self.pool_window();

@@ -748,6 +748,7 @@ unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) 
     if compact {
         cx.sink_loads();
     }
+    cx.place_const_operands();
     cx.optimise();
     cx.byte_accesses();
     cx.pool_consts(!compact)?;

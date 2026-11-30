@@ -149,6 +149,7 @@ unsafe fn compile_nir_inner(
         return 0;
     }
     cx.lower_outputs();
+    cx.place_const_operands();
     cx.optimise();
     if let Err(e) = cx.refusal() {
         eprintln!("borgc: refused: {e}");
