@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Compute shaders: their entry point, memory windows and value tracking.
 
 use crate::{BorgInstr, NO_DST};
 use crate::isel::resolve_vm;

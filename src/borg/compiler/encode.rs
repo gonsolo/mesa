@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! The bits of each instruction form, and the blob's layout.
 
 use crate::opcodes::{Fields, Op};
 use crate::Mnem;

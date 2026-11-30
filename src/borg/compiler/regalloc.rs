@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Register allocation: each value, in definition order, takes a register free over its live range.
 
 use crate::BorgInstr;
 

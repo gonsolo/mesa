@@ -1,3 +1,4 @@
+//! The compile steps in order (start, outputs, optimise, assemble) and the passes between them.
 use crate::block::block_starts;
 use crate::emit::{build_blob, encode_program, Encoded};
 use crate::fixed::{allocate, fixed_regs};

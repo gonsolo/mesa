@@ -1,3 +1,4 @@
+//! Registers the hardware fixes (TEX results, presets), then the call into the allocator.
 use crate::regalloc::regalloc;
 use crate::state::{ShaderState, Stage};
 use crate::opcodes::CSR_BARY0;

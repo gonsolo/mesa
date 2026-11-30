@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Spilling to the lane's scratch slots when registers run out, and rebuilding constants instead.
 
 use crate::state::{ShaderState, Stage};
 use crate::{BorgInstr, Loc, NO_DST};

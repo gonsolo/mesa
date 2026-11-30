@@ -1,3 +1,4 @@
+//! ShaderState, the compile state of one shader, and the Selector that creates its instructions.
 use crate::config::Flags;
 use crate::opcodes::Op;
 use crate::Mnem;

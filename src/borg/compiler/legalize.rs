@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Rewrites before allocation that leave only operand forms the hardware has.
 use crate::opcodes::{Op, CSR_UNIFORM0};
 use crate::state::{ShaderState, Stage};
 use crate::{BorgInstr, Loc, Mnem};

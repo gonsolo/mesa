@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Blocks, the CFG, live ranges and next-use distances of a selected program.
 use crate::opcodes::Op;
 use crate::{BorgInstr, Mnem, NO_DST};
 use compiler::cfg::{CFGBuilder, CFG};

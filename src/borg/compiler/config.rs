@@ -1,3 +1,4 @@
+//! The BORGC_* environment variables and the driver's option word (Flags).
 use borgc_flags::*;
 use std::sync::OnceLock;
 

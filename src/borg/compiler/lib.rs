@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! borgc, the Borg shader compiler: the vertex and fragment entry point, and the IR (BorgInstr, Mnem).
 
 #![allow(non_upper_case_globals)]
 

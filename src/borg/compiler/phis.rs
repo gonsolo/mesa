@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Phi webs: NIR values that share one register.
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 use crate::HashMap;

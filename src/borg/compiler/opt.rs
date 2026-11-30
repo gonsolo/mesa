@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Dead-code removal, FMA fusion, and scheduling for register pressure and for latency.
 
 use crate::BorgInstr;
 use crate::{HashMap, HashSet};

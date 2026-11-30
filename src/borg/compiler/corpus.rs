@@ -1,3 +1,4 @@
+//! Records each shader's result in BORGC_CORPUS_DIR, for A/B runs over a corpus.
 
 pub fn key(nir_text: &str, vfetch: u32) -> u64 {
     let mut h = 0xcbf29ce484222325u64;

@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! Where constants live: preset registers, the uniform window and its pool in memory.
 
 use crate::state::{Selector, ShaderState, Stage};
 use crate::{BorgInstr, Loc};

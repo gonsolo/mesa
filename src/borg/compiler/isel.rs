@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! The NIR ALU ops that map to one Borg opcode, and following vec_map's copies to a value.
 
 use crate::opcodes::Op;
 use crate::Mnem;

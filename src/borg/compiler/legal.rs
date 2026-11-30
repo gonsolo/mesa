@@ -1,5 +1,6 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
+//! The check after allocation: every instruction's operands fit its encoding.
 use crate::encode::encode;
 use crate::opcodes::Op;
 use crate::state::ShaderState;
