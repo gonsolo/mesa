@@ -347,92 +347,18 @@ impl ShaderState {
         if self.stage == Stage::Compute && self.fold_const(alu) {
             return;
         }
-        if self.stage == Stage::Compute || (matches!(alu.op, nir_op_fadd | nir_op_fmul | nir_op_ffma
-            | nir_op_flt | nir_op_fge | nir_op_feq | nir_op_fneu | nir_op_bcsel | nir_op_fmin | nir_op_fmax
-            | nir_op_slt | nir_op_sge | nir_op_seq | nir_op_sne
-            | nir_op_ieq | nir_op_ine | nir_op_ilt | nir_op_ige | nir_op_ult | nir_op_uge)
-            || (self.stage == Stage::Fragment && matches!(alu.op, nir_op_iadd | nir_op_imul | nir_op_ishl
-                | nir_op_ishr | nir_op_ushr | nir_op_isub | nir_op_iand | nir_op_ior
-                | nir_op_ixor))
-            // Vertex bit operations are never address math (gl_VertexIndex & 2, say).
-            || (self.stage == Stage::Vertex && matches!(alu.op, nir_op_ishr | nir_op_ushr | nir_op_iand | nir_op_ior
-                | nir_op_ixor))
-            || (self.stage == Stage::Vertex && self.flags.fetching() && matches!(alu.op, nir_op_iadd | nir_op_imul
-                | nir_op_isub | nir_op_ishl | nir_op_umin | nir_op_umax | nir_op_imin | nir_op_imax)))
-        {
-            let first = if alu.op == nir_op_bcsel { 1 } else { 0 };
-            for sr in &alu.srcs_as_slice()[first..] {
-                let d = sr.src.as_def().index;
-                let bits = match self.nir.consts.get(&d) {
-                    Some(&b) if !self.sel.vec_map.contains_key(&d) => b,
-                    _ => continue,
-                };
-                let v = self.konst(bits);
-                self.sel.vec_map.insert(d, vec![(v, 0u8)]);
-            }
+        if self.consts_in_registers(alu.op) {
+            self.alu_consts(alu);
         }
         match alu.op {
-            nir_op_vec2 | nir_op_vec3 | nir_op_vec4 => {
-                let c: Vec<Comp> = alu
-                    .srcs_as_slice()
-                    .iter()
-                    .map(|s| (s.src.as_def().index, s.swizzle[0]))
-                    .collect();
-                self.sel.vec_map.insert(alu.def.index, c);
-            }
-            // A 16-bit value is the low half of its register, the upper half undefined.
-            nir_op_u2u32 | nir_op_i2i32 if alu.srcs_as_slice()[0].src.as_def().bit_size == 16 => {
-                let s = &alu.srcs_as_slice()[0];
-                let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                let c16 = self.konst(16);
-                let (op, srcs, swz) = if alu.op == nir_op_u2u32 {
-                    (Op::Iand, vec![x.0, self.konst(0xffff)], vec![x.1, 0])
-                } else {
-                    (Op::Ishr, vec![self.sel.opc(Op::Ishl, &[x, (c16, 0)]), c16], vec![0, 0])
-                };
-                self.sel.prog.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
-            }
-            nir_op_f2f32 | nir_op_f2f16 | nir_op_unpack_32_2x16_split_y => {
-                let s = &alu.srcs_as_slice()[0];
-                let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                let (op, srcs, swz) = match alu.op {
-                    nir_op_f2f32 => (Op::H2f, vec![x.0], vec![x.1]),
-                    nir_op_f2f16 => (Op::F2h, vec![x.0], vec![x.1]),
-                    _ => (Op::Isrl, vec![x.0, self.konst(16)], vec![x.1, 0]),
-                };
-                self.sel.prog.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
-            }
-            nir_op_pack_32_2x16_split => {
-                let sl = alu.srcs_as_slice();
-                let lo = resolve_vm(&self.sel.vec_map, sl[0].src.as_def().index, sl[0].swizzle[0]);
-                let hi = resolve_vm(&self.sel.vec_map, sl[1].src.as_def().index, sl[1].swizzle[0]);
-                let m = self.konst(0xffff);
-                let c16 = self.konst(16);
-                let lo = self.sel.opc(Op::Iand, &[lo, (m, 0)]);
-                let hi = self.sel.opc(Op::Ishl, &[hi, (c16, 0)]);
-                self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
-            }
-            // A graphics condition already is 1.0 or 0.0 (comparisons below), so b2f is a copy.
+            nir_op_vec2 | nir_op_vec3 | nir_op_vec4 => self.gather(alu),
+            nir_op_u2u32 | nir_op_i2i32 if alu.srcs_as_slice()[0].src.as_def().bit_size == 16 => self.widen16(alu),
+            nir_op_f2f32 | nir_op_f2f16 | nir_op_unpack_32_2x16_split_y => self.half_conversion(alu),
+            nir_op_pack_32_2x16_split => self.pack_2x16_split(alu),
             nir_op_mov | nir_op_b2f16 | nir_op_b2f32 | nir_op_i2i16 | nir_op_i2i32 | nir_op_u2u16
-            | nir_op_u2u32 | nir_op_unpack_32_2x16_split_x => {
-                let s = &alu.srcs_as_slice()[0];
-                let n = alu.def.num_components as usize;
-                let c: Vec<Comp> =
-                    (0..n).map(|k| (s.src.as_def().index, s.swizzle[k])).collect();
-                self.sel.vec_map.insert(alu.def.index, c);
-            }
-            nir_op_ineg => {
-                let s = &alu.srcs_as_slice()[0];
-                let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                let zero = self.sel.pair(Op::Isub, x, x);
-                self.sel.prog.push(BorgInstr { mnem: Op::Isub.into(), dst: alu.def.index, srcs: vec![zero.0, x.0], swz: vec![0, x.1], imm: 0 });
-            }
-            // A condition is 1.0 or 0.0, so the integer 0 or 1 is its truncation.
-            nir_op_b2i32 => {
-                let s = &alu.srcs_as_slice()[0];
-                let (v, c) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                self.sel.prog.push(BorgInstr { mnem: Op::F2i.into(), dst: alu.def.index, srcs: vec![v], swz: vec![c], imm: 0 });
-            }
+            | nir_op_u2u32 | nir_op_unpack_32_2x16_split_x => self.alias(alu),
+            nir_op_ineg => self.negate(alu),
+            nir_op_b2i32 => self.bool_to_int(alu),
             nir_op_flt | nir_op_fge | nir_op_fneu | nir_op_feq | nir_op_slt | nir_op_sge | nir_op_sne | nir_op_seq
                 if self.stage == Stage::Compute => self.exact_compare(alu),
             // slt and friends are the same compares with a float result, which a condition is here.
@@ -446,97 +372,217 @@ impl ShaderState {
             nir_op_fpow => self.fpow(alu),
             nir_op_bit_count | nir_op_ufind_msb | nir_op_ifind_msb | nir_op_find_lsb | nir_op_umul_high
             | nir_op_imul_high => self.bit_op(alu),
-            // F2H leaves the half in the low 16 bits, H2F reads only those.
-            nir_op_pack_half_2x16 => {
-                let s = &alu.srcs_as_slice()[0];
-                let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                let y = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[1]);
-                let lo = self.sel.opc(Op::F2h, &[x]);
-                let hi = self.sel.opc(Op::F2h, &[y]);
-                let c16 = self.konst(16);
-                let hi = self.sel.op0(Op::Ishl, vec![hi, c16]);
-                self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
-            }
-            nir_op_unpack_half_2x16 => {
-                let s = &alu.srcs_as_slice()[0];
-                let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                let c16 = self.konst(16);
-                let lo = self.sel.opc(Op::H2f, &[x]);
-                let y = self.sel.opc(Op::Isrl, &[x, (c16, 0)]);
-                let hi = self.sel.op0(Op::H2f, vec![y]);
-                self.sel.vec_map.insert(alu.def.index, vec![(lo, 0), (hi, 0)]);
-            }
-            // |x|: clear the sign bit.
-            nir_op_fabs => {
-                let sl = &alu.srcs_as_slice()[0];
-                let (x, xc) = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
-                let m = self.konst(0x7fff_ffff);
-                self.sel.prog.push(BorgInstr { mnem: Op::Iand.into(), dst: alu.def.index, srcs: vec![x, m], swz: vec![xc, 0], imm: 0 });
-            }
-            // A condition is 1.0 or 0.0: its inverse is 1.0 - c.
-            nir_op_inot if alu.def.bit_size == 1 => {
-                let sl = &alu.srcs_as_slice()[0];
-                let (x, xc) = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
-                let one = self.konst(1.0f32.to_bits());
-                let n = self.sel.next_vreg;
-                self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Fneg.into(), dst: n, srcs: vec![x], swz: vec![xc], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![n, one], swz: vec![0, 0], imm: 0 });
-            }
-            nir_op_inot => {
-                let sl = &alu.srcs_as_slice()[0];
-                let x = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
-                let m = self.konst(u32::MAX);
-                self.sel.prog.push(BorgInstr { mnem: Op::Ixor.into(), dst: alu.def.index, srcs: vec![x.0, m], swz: vec![x.1, 0], imm: 0 });
-            }
-            nir_op_u2f16 | nir_op_u2f32 => {
-                let s = &alu.srcs_as_slice()[0];
-                let (x, xc) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                let c1 = self.konst(1);
-                let k = self.konst(2.0f32.to_bits());
-                let v = self.sel.next_vreg;
-                self.sel.next_vreg += 5;
-                self.sel.prog.push(BorgInstr { mnem: Op::Isrl.into(), dst: v, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Iand.into(), dst: v + 2, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 3, srcs: vec![v], swz: vec![0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 4, srcs: vec![v + 2], swz: vec![0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fmadd.into(), dst: alu.def.index, srcs: vec![v + 3, k, v + 4], swz: vec![0, 0, 0], imm: 0 });
-            }
-            _ => {
-                if let Some(mnem) = borg_isel(alu.op) {
-                    if mnem != Mnem::Mov {
-                        let (mut srcs, mut swz, mut pairs) = (Vec::new(), Vec::new(), Vec::new());
-                        for s in alu.srcs_as_slice() {
-                            let (d, c) =
-                                resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                            pairs.push((d, c));
-                            // A descriptor's offset (.z) is 0: the driver places each binding at its slot's start.
-                            let (d, c) = if c == 2 && self.vert.descriptor_defs.contains(&d) {
-                                (self.konst(0), 0)
-                            } else if let Some(bits) = self.scalar_const(d) {
-                                (self.konst(bits), 0)
-                            } else {
-                                (d, c)
-                            };
-                            srcs.push(d);
-                            swz.push(c);
-                        }
-                        let zero = |k: usize| pairs[k].1 == 2 && self.vert.descriptor_defs.contains(&pairs[k].0);
-                        let keep = (srcs.len() == 2 && matches!(alu.op, nir_op_iadd | nir_op_ior | nir_op_ixor))
-                            .then(|| (0..2).find(|&k| zero(1 - k) && !zero(k)))
-                            .flatten()
-                            .map(|k| pairs[k]);
-                        self.nir.prod.insert(alu.def.index, (alu.op, pairs));
-                        match keep {
-                            Some(v) => { self.sel.vec_map.insert(alu.def.index, vec![v]); }
-                            None => self.sel.prog.push(BorgInstr { mnem, dst: alu.def.index, srcs, swz, imm: 0 }),
-                        }
-                    }
+            nir_op_pack_half_2x16 => self.pack_half(alu),
+            nir_op_unpack_half_2x16 => self.unpack_half(alu),
+            nir_op_fabs => self.fabs(alu),
+            nir_op_inot if alu.def.bit_size == 1 => self.bool_not(alu),
+            nir_op_inot => self.int_not(alu),
+            nir_op_u2f16 | nir_op_u2f32 => self.u2f(alu),
+            _ => self.direct(alu),
+        }
+    }
+
+    /// Whether `op` takes its constant sources in registers; vertex address math keeps them as
+    /// constants for the offset analysis.
+    fn consts_in_registers(&self, op: nir_op) -> bool {
+        self.stage == Stage::Compute || (matches!(op, nir_op_fadd | nir_op_fmul | nir_op_ffma
+            | nir_op_flt | nir_op_fge | nir_op_feq | nir_op_fneu | nir_op_bcsel | nir_op_fmin | nir_op_fmax
+            | nir_op_slt | nir_op_sge | nir_op_seq | nir_op_sne
+            | nir_op_ieq | nir_op_ine | nir_op_ilt | nir_op_ige | nir_op_ult | nir_op_uge)
+            || (self.stage == Stage::Fragment && matches!(op, nir_op_iadd | nir_op_imul | nir_op_ishl
+                | nir_op_ishr | nir_op_ushr | nir_op_isub | nir_op_iand | nir_op_ior
+                | nir_op_ixor))
+            // Vertex bit operations are never address math (gl_VertexIndex & 2, say).
+            || (self.stage == Stage::Vertex && matches!(op, nir_op_ishr | nir_op_ushr | nir_op_iand | nir_op_ior
+                | nir_op_ixor))
+            || (self.stage == Stage::Vertex && self.flags.fetching() && matches!(op, nir_op_iadd | nir_op_imul
+                | nir_op_isub | nir_op_ishl | nir_op_umin | nir_op_umax | nir_op_imin | nir_op_imax)))
+    }
+
+    /// The constant sources of `alu` as registers.
+    unsafe fn alu_consts(&mut self, alu: &nir_alu_instr) {
+        let first = if alu.op == nir_op_bcsel { 1 } else { 0 };
+        for sr in &alu.srcs_as_slice()[first..] {
+            let d = sr.src.as_def().index;
+            let bits = match self.nir.consts.get(&d) {
+                Some(&b) if !self.sel.vec_map.contains_key(&d) => b,
+                _ => continue,
+            };
+            let v = self.konst(bits);
+            self.sel.vec_map.insert(d, vec![(v, 0u8)]);
+        }
+    }
+
+    /// vecN: the def's components are its sources', no code.
+    unsafe fn gather(&mut self, alu: &nir_alu_instr) {
+        let c: Vec<Comp> = alu
+            .srcs_as_slice()
+            .iter()
+            .map(|s| (s.src.as_def().index, s.swizzle[0]))
+            .collect();
+        self.sel.vec_map.insert(alu.def.index, c);
+    }
+
+    /// A 16-bit value is the low half of its register, the upper half undefined.
+    unsafe fn widen16(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+        let c16 = self.konst(16);
+        let (op, srcs, swz) = if alu.op == nir_op_u2u32 {
+            (Op::Iand, vec![x.0, self.konst(0xffff)], vec![x.1, 0])
+        } else {
+            (Op::Ishr, vec![self.sel.opc(Op::Ishl, &[x, (c16, 0)]), c16], vec![0, 0])
+        };
+        self.sel.prog.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
+    }
+
+    /// f2f32, f2f16 and the high half of a 32-bit word.
+    unsafe fn half_conversion(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+        let (op, srcs, swz) = match alu.op {
+            nir_op_f2f32 => (Op::H2f, vec![x.0], vec![x.1]),
+            nir_op_f2f16 => (Op::F2h, vec![x.0], vec![x.1]),
+            _ => (Op::Isrl, vec![x.0, self.konst(16)], vec![x.1, 0]),
+        };
+        self.sel.prog.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
+    }
+
+    /// Two 16-bit values in one word, the first in the low half.
+    unsafe fn pack_2x16_split(&mut self, alu: &nir_alu_instr) {
+        let sl = alu.srcs_as_slice();
+        let lo = resolve_vm(&self.sel.vec_map, sl[0].src.as_def().index, sl[0].swizzle[0]);
+        let hi = resolve_vm(&self.sel.vec_map, sl[1].src.as_def().index, sl[1].swizzle[0]);
+        let m = self.konst(0xffff);
+        let c16 = self.konst(16);
+        let lo = self.sel.opc(Op::Iand, &[lo, (m, 0)]);
+        let hi = self.sel.opc(Op::Ishl, &[hi, (c16, 0)]);
+        self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
+    }
+
+    /// A graphics condition already is 1.0 or 0.0 (comparisons below), so b2f is a copy.
+    unsafe fn alias(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let n = alu.def.num_components as usize;
+        let c: Vec<Comp> =
+            (0..n).map(|k| (s.src.as_def().index, s.swizzle[k])).collect();
+        self.sel.vec_map.insert(alu.def.index, c);
+    }
+
+    /// -x as 0 - x.
+    unsafe fn negate(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+        let zero = self.sel.pair(Op::Isub, x, x);
+        self.sel.prog.push(BorgInstr { mnem: Op::Isub.into(), dst: alu.def.index, srcs: vec![zero.0, x.0], swz: vec![0, x.1], imm: 0 });
+    }
+
+    /// A condition is 1.0 or 0.0, so the integer 0 or 1 is its truncation.
+    unsafe fn bool_to_int(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let (v, c) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+        self.sel.prog.push(BorgInstr { mnem: Op::F2i.into(), dst: alu.def.index, srcs: vec![v], swz: vec![c], imm: 0 });
+    }
+
+    /// F2H leaves the half in the low 16 bits, H2F reads only those.
+    unsafe fn pack_half(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+        let y = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[1]);
+        let lo = self.sel.opc(Op::F2h, &[x]);
+        let hi = self.sel.opc(Op::F2h, &[y]);
+        let c16 = self.konst(16);
+        let hi = self.sel.op0(Op::Ishl, vec![hi, c16]);
+        self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
+    }
+
+    /// Two halves of a word as floats.
+    unsafe fn unpack_half(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+        let c16 = self.konst(16);
+        let lo = self.sel.opc(Op::H2f, &[x]);
+        let y = self.sel.opc(Op::Isrl, &[x, (c16, 0)]);
+        let hi = self.sel.op0(Op::H2f, vec![y]);
+        self.sel.vec_map.insert(alu.def.index, vec![(lo, 0), (hi, 0)]);
+    }
+
+    /// |x|: clear the sign bit.
+    unsafe fn fabs(&mut self, alu: &nir_alu_instr) {
+        let sl = &alu.srcs_as_slice()[0];
+        let (x, xc) = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
+        let m = self.konst(0x7fff_ffff);
+        self.sel.prog.push(BorgInstr { mnem: Op::Iand.into(), dst: alu.def.index, srcs: vec![x, m], swz: vec![xc, 0], imm: 0 });
+    }
+
+    /// A condition is 1.0 or 0.0: its inverse is 1.0 - c.
+    unsafe fn bool_not(&mut self, alu: &nir_alu_instr) {
+        let sl = &alu.srcs_as_slice()[0];
+        let (x, xc) = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
+        let one = self.konst(1.0f32.to_bits());
+        let n = self.sel.next_vreg;
+        self.sel.next_vreg += 1;
+        self.sel.prog.push(BorgInstr { mnem: Op::Fneg.into(), dst: n, srcs: vec![x], swz: vec![xc], imm: 0 });
+        self.sel.prog.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![n, one], swz: vec![0, 0], imm: 0 });
+    }
+
+    /// ~x as x ^ 0xffffffff.
+    unsafe fn int_not(&mut self, alu: &nir_alu_instr) {
+        let sl = &alu.srcs_as_slice()[0];
+        let x = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
+        let m = self.konst(u32::MAX);
+        self.sel.prog.push(BorgInstr { mnem: Op::Ixor.into(), dst: alu.def.index, srcs: vec![x.0, m], swz: vec![x.1, 0], imm: 0 });
+    }
+
+    /// u2f: (x >> 1) * 2.0 + (x & 1), each half through I2F.
+    unsafe fn u2f(&mut self, alu: &nir_alu_instr) {
+        let s = &alu.srcs_as_slice()[0];
+        let (x, xc) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+        let c1 = self.konst(1);
+        let k = self.konst(2.0f32.to_bits());
+        let v = self.sel.next_vreg;
+        self.sel.next_vreg += 5;
+        self.sel.prog.push(BorgInstr { mnem: Op::Isrl.into(), dst: v, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
+        self.sel.prog.push(BorgInstr { mnem: Op::Iand.into(), dst: v + 2, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
+        self.sel.prog.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 3, srcs: vec![v], swz: vec![0], imm: 0 });
+        self.sel.prog.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 4, srcs: vec![v + 2], swz: vec![0], imm: 0 });
+        self.sel.prog.push(BorgInstr { mnem: Op::Fmadd.into(), dst: alu.def.index, srcs: vec![v + 3, k, v + 4], swz: vec![0, 0, 0], imm: 0 });
+    }
+
+    /// An op with one Borg opcode (borg_isel); one without is recorded as skipped.
+    unsafe fn direct(&mut self, alu: &nir_alu_instr) {
+        if let Some(mnem) = borg_isel(alu.op) {
+            if mnem != Mnem::Mov {
+                let (mut srcs, mut swz, mut pairs) = (Vec::new(), Vec::new(), Vec::new());
+                for s in alu.srcs_as_slice() {
+                    let (d, c) =
+                        resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
+                    pairs.push((d, c));
+                    // A descriptor's offset (.z) is 0: the driver places each binding at its slot's start.
+                    let (d, c) = if c == 2 && self.vert.descriptor_defs.contains(&d) {
+                        (self.konst(0), 0)
+                    } else if let Some(bits) = self.scalar_const(d) {
+                        (self.konst(bits), 0)
+                    } else {
+                        (d, c)
+                    };
+                    srcs.push(d);
+                    swz.push(c);
                 }
-                else if !self.skipped.contains(&alu.info().name()) {
-                    self.skipped.push(alu.info().name());
+                let zero = |k: usize| pairs[k].1 == 2 && self.vert.descriptor_defs.contains(&pairs[k].0);
+                let keep = (srcs.len() == 2 && matches!(alu.op, nir_op_iadd | nir_op_ior | nir_op_ixor))
+                    .then(|| (0..2).find(|&k| zero(1 - k) && !zero(k)))
+                    .flatten()
+                    .map(|k| pairs[k]);
+                self.nir.prod.insert(alu.def.index, (alu.op, pairs));
+                match keep {
+                    Some(v) => { self.sel.vec_map.insert(alu.def.index, vec![v]); }
+                    None => self.sel.prog.push(BorgInstr { mnem, dst: alu.def.index, srcs, swz, imm: 0 }),
                 }
             }
+        }
+        else if !self.skipped.contains(&alu.info().name()) {
+            self.skipped.push(alu.info().name());
         }
     }
 
