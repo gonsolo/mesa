@@ -1758,8 +1758,10 @@ borg_lower_nir_for_borgc_blend(struct nir_shader *nir, const struct borg_blend *
    borg_lower_nir_for_borgc_hoist(nir, blend, NULL);
 }
 
-void
-borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h)
+/* Variables that are private to borgc: a one-invocation workgroup's shared ones, depth and
+ * stencil outputs under early fragment tests. */
+static void
+borg_demote_variables(struct nir_shader *nir)
 {
    /* One invocation per workgroup: `shared` variables are private ones. */
    if (nir->info.stage == MESA_SHADER_COMPUTE && !nir->info.workgroup_size_variable &&
@@ -1776,6 +1778,12 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
             var->data.mode = nir_var_shader_temp;
       nir_fixup_deref_modes(nir);
    }
+}
+
+/* The passes vk_spirv_to_nir runs, for the CLI too (below). */
+static void
+borg_vulkan_preamble(struct nir_shader *nir)
+{
    /* The Vulkan-runtime preamble.
     *
     * The driver gets this from vk_spirv_to_nir before its own passes run; the
@@ -1806,7 +1814,12 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
    NIR_PASS(_, nir, nir_remove_dead_variables,
             nir_var_shader_in | nir_var_shader_out | nir_var_system_value, NULL);
    NIR_PASS(_, nir, nir_lower_var_copies);
+}
 
+/* Constant arrays, I/O at a run-time index, local arrays in scratch, outputs written in branches. */
+static void
+borg_lower_arrays(struct nir_shader *nir)
+{
    /* SSA + system values (gl_VertexIndex → load_vertex_id), then lower the UBO
     * deref I/O to load_ubo with byte offsets. The Borg core has integer ops
     * (iadd/ishl), so the offset address arithmetic is selectable. */
@@ -1851,6 +1864,12 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
                   glsl_get_natural_size_align_bytes);
       NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX);
    }
+}
+
+/* SSA and system values; a vertex shader's branches become selects. */
+static void
+borg_lower_to_ssa(struct nir_shader *nir)
+{
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
    NIR_PASS(_, nir, nir_lower_system_values);
    if (borg_front_always)
@@ -1872,6 +1891,12 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
       NIR_PASS(_, nir, nir_opt_access, &access);
       NIR_PASS(_, nir, nir_lower_readonly_images_to_tex, false);
    }
+}
+
+/* UBO, SSBO, push constant and shared memory as explicit offsets, image access, 16-bit types. */
+static void
+borg_lower_memory(struct nir_shader *nir)
+{
    NIR_PASS(_, nir, nir_shader_lower_instructions, borg_view_index_filter, borg_view_index_lower, NULL);
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo,
             borg_spirv_options.ubo_addr_format);
@@ -1909,6 +1934,12 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
       NIR_PASS(_, nir, nir_lower_pack);
       NIR_PASS(_, nir, nir_lower_bit_size, borg_bit_size, NULL);
    }
+}
+
+/* Varyings by location, vertex pulling, flat inputs and blending. */
+static void
+borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend)
+{
    uint64_t flat_slots = 0;
    if (nir->info.stage == MESA_SHADER_FRAGMENT)
       nir_foreach_shader_in_variable(var, nir)
@@ -1934,7 +1965,13 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_clamp_color, nir_metadata_control_flow,
                (void *)&blend->opts.rt[0].format);
    }
+}
 
+/* Texture and arithmetic lowerings, and the uniform hoist; returns whether loads are
+ * duplicated near their uses (borg_schedule). */
+static bool
+borg_lower_arith(struct nir_shader *nir, struct borg_hoist *h)
+{
    /* Lower/optimize toward the Borg ISA: scalarize, then fold and lower ALU ops
     * (fsub→fadd, fdiv→fmul·frcp via lower_fdiv, fdot→fmul+ffma, constant
     * folding) so the backend sees the small supported op set. */
@@ -1970,6 +2007,13 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
       NIR_PASS(_, nir, nir_shader_lower_instructions, borg_ubo_split_filter, borg_ubo_split_lower, NULL);
       NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in, NULL, NULL);
    }
+   return wide;
+}
+
+/* The optimisation loop, then the late algebraic passes. */
+static void
+borg_optimize(struct nir_shader *nir)
+{
    bool progress;
    do {
       progress = false;
@@ -2021,6 +2065,12 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
    NIR_PASS(_, nir, nir_opt_copy_prop);
    NIR_PASS(_, nir, nir_opt_dce);
 #endif
+}
+
+/* Instructions moved and duplicated near their uses. */
+static void
+borg_schedule(struct nir_shader *nir, bool wide)
+{
    struct hash_table *range = _mesa_pointer_hash_table_create(NULL);
    NIR_PASS(_, nir, nir_shader_alu_pass, borg_u2f_small, nir_metadata_control_flow, range);
    _mesa_hash_table_destroy(range, NULL);
@@ -2037,6 +2087,20 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
       NIR_PASS(_, nir, nir_shader_alu_pass, borg_dup_addr, nir_metadata_control_flow, NULL);
       NIR_PASS(_, nir, nir_opt_move, nir_move_load_ubo | nir_move_load_input | nir_move_const_undef | nir_move_alu);
    }
+}
+
+void
+borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h)
+{
+   borg_demote_variables(nir);
+   borg_vulkan_preamble(nir);
+   borg_lower_arrays(nir);
+   borg_lower_to_ssa(nir);
+   borg_lower_memory(nir);
+   borg_lower_varyings(nir, blend);
+   const bool wide = borg_lower_arith(nir, h);
+   borg_optimize(nir);
+   borg_schedule(nir, wide);
    if (getenv("BORGC_DUMP_NIR"))
       nir_print_shader(nir, stderr);
 }
