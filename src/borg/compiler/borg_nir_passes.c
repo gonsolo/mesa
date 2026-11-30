@@ -5,7 +5,6 @@
  * See borg_nir_passes.h for why this is shared rather than duplicated.
  */
 #include "borg_nir_passes.h"
-#include "borgc_flags.h"
 #include "util/format/u_format.h"
 
 #include "glsl_types.h"
