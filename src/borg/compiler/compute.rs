@@ -57,7 +57,6 @@ pub struct ComputeState {
     ws: [u32; 3],
     pub(crate) kreg: HashMap<u32, u32>, // constant bits -> placeholder vreg, placed by pool_consts
     pub(crate) kval: HashMap<u32, u32>,
-    pub pool: Vec<u32>,
     pub(crate) slots: HashMap<u32, (u32, u32)>, // binding slot -> base and limit vregs, loaded in the prologue
     pub(crate) prologue: Vec<BorgInstr>,
 }
@@ -792,7 +791,7 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
         regs.extend((0..3).map(|c| ((WG_BASE_REG + c) as u8, 0)));
     }
     let flags = cx.cs.atomics as u32 | cx.cs.nwg.map_or(0, |r| 2 | (r as u32) << 8) | (cx.cs.packed as u32) << 2;
-    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags, pool: std::mem::take(&mut cx.cs.pool) })
+    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags, pool: std::mem::take(&mut cx.pool) })
 }
 
 #[no_mangle]
