@@ -22,7 +22,7 @@ const LANES: u32 = 4; // BorgConfig.Simt: fragLanes
 const MAX_WORDS: usize = 16379; // the code at 0xF0000 up to the root table at 0xFFFF0, with its HALT
 pub(crate) const WG_BASE_REG: u32 = 12;
 /// Binding windows, enough for Vulkan 1.0's per-stage limits (12 uniform, 4 storage buffers, 16
-/// sampled and 4 storage images); the push constants, shared memory and the pool follow.
+/// sampled and 4 storage images); the push constants, shared memory and the spill slots follow.
 pub(crate) const WINDOWS: u32 = 40;
 /// Each binding slot's buffer size in bytes, after the 32 push constant words in slot WINDOWS.
 const SIZES_BASE: u32 = SLOT_BASE + WINDOWS * SLOT_BYTES + 128;
@@ -65,10 +65,11 @@ pub(crate) enum Val {
     R(u32, u8),
 }
 
-/// Word index of the constant pool, the compute job's slot WINDOWS + 2.
+/// Word index of the compute job's slot WINDOWS + 2. Its first POOL_MAX words held the constant
+/// pool and are unused now.
 pub(crate) const POOL_BASE_WORDS: u32 = SLOT_BASE_WORDS + (WINDOWS + 2) * SLOT_WORDS;
 pub(crate) const POOL_MAX: usize = 4096;
-/// Spill slots follow the pool in slot WINDOWS + 2, one word per invocation of the workgroup.
+/// Spill slots follow in slot WINDOWS + 2, one word per invocation of the workgroup.
 pub(crate) const SPILL_BASE_WORDS: u32 = POOL_BASE_WORDS + POOL_MAX as u32;
 
 impl ShaderState {
@@ -716,7 +717,7 @@ impl Selection<'_> {
 pub(crate) const OUT_OF_REGISTERS: &str = "out of registers";
 
 /// One compile with every constant in a register; the late spill makes it fit. Only when it runs
-/// out of registers: loads sunk to their uses and pool loads kept inside branches.
+/// out of registers: loads sunk to their uses and constants built inside branches.
 pub(crate) unsafe fn compile_unified(nir: *mut nir_shader) -> Result<Out, String> {
     let mut r = Err(String::new());
     for compact in [false, true] {
@@ -732,7 +733,7 @@ pub(crate) unsafe fn compile_unified(nir: *mut nir_shader) -> Result<Out, String
     r
 }
 
-/// One compute compile: `compact` sinks loads to their uses and keeps pool loads in branches,
+/// One compute compile: `compact` sinks loads to their uses and builds constants in branches,
 /// `pack` runs four 1x1x1 workgroups in one quad.
 unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) -> Result<Out, String> {
     let (mut cx, sel, entry, _) = ShaderState::start(nir, crate::config::Flags(0), -1);
@@ -754,7 +755,7 @@ unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) 
     s.place_const_operands();
     cx.optimise();
     cx.byte_accesses();
-    cx.pool_consts(!compact)?;
+    cx.place_compute_consts(!compact)?;
     cx.refusal()?;
     assemble_compute(&mut cx)
 }

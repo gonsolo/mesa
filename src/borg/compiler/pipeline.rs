@@ -117,8 +117,7 @@ impl ShaderState {
     }
 
     /// Final pass over the outputs: runs the epilogues the option word asks for (point quads,
-    /// multiple targets, packed, half or byte formats), records the output registers and, for
-    /// fragments, interpolates depth.
+    /// multiple targets, packed, half or byte formats) and records the output registers.
     pub unsafe fn lower_outputs(&mut self) {
         let (is_vertex, is_fragment, flags) = (self.stage == Stage::Vertex, self.stage == Stage::Fragment, self.flags);
         if is_vertex && flags.point_quads() {
@@ -272,7 +271,7 @@ impl ShaderState {
     }
 
     /// ISA v2 (B8 step 9): a draw shader's constant operands by immediates, built near each use and
-    /// reused for 16 instructions within a block (compute: pool_consts). A TEX's control
+    /// reused for 16 instructions within a block (compute: place_compute_consts). A TEX's control
     /// word stays for tex_addresses.
     pub(crate) fn const_immediates(&mut self) {
         if self.stage == Stage::Compute {

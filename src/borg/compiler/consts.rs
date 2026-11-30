@@ -18,7 +18,7 @@ pub struct Consts {
     pub cp: ConstPool,
     /// The uniform window: constants and push words read through funct3.
     pub win: Window,
-    /// Compute: each constant's placeholder vreg by its bits, and back; pool_consts places them.
+    /// Compute: each constant's placeholder vreg by its bits, and back; place_compute_consts places them.
     pub kreg: HashMap<u32, u32>,
     pub kval: HashMap<u32, u32>,
     /// 1.0, once built.
@@ -160,8 +160,8 @@ impl ShaderState {
         })
     }
 
-    /// A register holding `bits`: a window word in a fragment or vertex shader (in memory when the
-    /// window is full), a preset register or pool word in a compute shader.
+    /// A register holding `bits`: a window word in a fragment or vertex shader, which
+    /// const_immediates builds in code; a placeholder in a compute shader.
     pub fn konst(&mut self, bits: u32) -> u32 {
         match self.stage {
             Stage::Compute => self.cs_const(bits),
@@ -206,7 +206,7 @@ impl ShaderState {
         v
     }
 
-    /// A constant's placeholder register; pool_consts makes it a preset or a pool load.
+    /// A constant's placeholder register; place_compute_consts makes it a preset or builds it near its uses.
     pub(crate) fn cs_const(&mut self, bits: u32) -> u32 {
         if let Some(&v) = self.consts.kreg.get(&bits) {
             return v;
@@ -221,7 +221,7 @@ impl ShaderState {
     /// each use and reused for 16 instructions. One inside an `if` moves before its outermost
     /// EXPUSH, so the later uses find it in every lane; with `hoist` off it stays in place and a
     /// mask change forgets it.
-    pub(crate) fn pool_consts(&mut self, hoist: bool) -> Result<(), String> {
+    pub(crate) fn place_compute_consts(&mut self, hoist: bool) -> Result<(), String> {
         let mut uses: HashMap<u32, usize> = HashMap::default();
         for i in &self.prog.instrs {
             for s in &i.srcs {
