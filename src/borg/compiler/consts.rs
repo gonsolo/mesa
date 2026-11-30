@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 //! Where constants live: preset registers, the uniform window and its pool in memory.
 
-use crate::state::{Selector, ShaderState, Stage};
+use crate::state::{ShaderState, Stage};
+use crate::Program;
 use crate::{BorgInstr, Loc};
 use crate::{HashMap, HashSet};
 use crate::opcodes::Op;
@@ -40,7 +41,7 @@ impl Window {
     }
 
     /// The window word holding `bits`; None when the shader has more constants than fit.
-    pub fn word(&mut self, sel: &mut Selector, bits: u32) -> Option<u32> {
+    pub fn word(&mut self, prog: &mut Program, bits: u32) -> Option<u32> {
         if let Some(&v) = self.vregs.get(&bits) {
             return Some(v);
         }
@@ -49,8 +50,8 @@ impl Window {
         }
         let u = self.base + self.words.len() as u8;
         self.words.push((u, bits));
-        let v = sel.fresh();
-        sel.loc.insert(v, Loc::Uniform(u));
+        let v = prog.fresh();
+        prog.loc.insert(v, Loc::Uniform(u));
         self.vregs.insert(bits, v);
         Some(v)
     }
@@ -74,14 +75,14 @@ impl ConstPool {
     }
 
     /// 0, built once as r30 - r30.
-    pub fn zero(&mut self, sel: &mut Selector) -> u32 {
+    pub fn zero(&mut self, prog: &mut Program) -> u32 {
         if let Some(z) = self.zero {
             return z;
         }
-        let f = sel.fresh();
-        sel.loc.insert(f, crate::Loc::Fixed(30));
-        let z = sel.fresh();
-        sel.prog.push(crate::BorgInstr { mnem: Op::Isub.into(), dst: z, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
+        let f = prog.fresh();
+        prog.loc.insert(f, crate::Loc::Fixed(30));
+        let z = prog.fresh();
+        prog.instrs.push(crate::BorgInstr { mnem: Op::Isub.into(), dst: z, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
         self.zero = Some(z);
         z
     }
@@ -122,7 +123,7 @@ impl ConstPool {
 impl ShaderState {
     fn window_word(&mut self, bits: u32) -> u32 {
         // Beyond the window: a placeholder const_immediates builds in code.
-        match self.win.word(&mut self.sel, bits) {
+        match self.win.word(&mut self.prog, bits) {
             Some(v) => v,
             None => self.cs_const(bits),
         }
@@ -149,7 +150,7 @@ impl ShaderState {
     pub fn konst(&mut self, bits: u32) -> u32 {
         match self.stage {
             Stage::Compute => self.cs_const(bits),
-            Stage::Vertex if bits == 0 => self.cp.zero(&mut self.sel),
+            Stage::Vertex if bits == 0 => self.cp.zero(&mut self.prog),
             _ => self.window_word(bits),
         }
     }
@@ -164,7 +165,7 @@ impl ShaderState {
         if let Some(&b) = self.cs.kval.get(&v) {
             return Some(b);
         }
-        match self.sel.loc.get(&v) {
+        match self.prog.loc.get(&v) {
             Some(&Loc::Uniform(u)) => self.win.words.iter().find(|&&(w, _)| w == u).map(|&(_, b)| b),
             Some(&Loc::Fixed(r)) => self.cp.uniforms.iter().find(|&&(x, _)| x == r).map(|&(_, b)| b),
             _ => None,
@@ -181,8 +182,8 @@ impl ShaderState {
             // A pinned register is not staged for a draw's vertex shader.
             Stage::Vertex | Stage::Fragment => self.window_word(1.0f32.to_bits()),
             Stage::Other => {
-                let (v, reg) = (self.sel.fresh(), self.preset(1.0f32.to_bits()));
-                self.sel.loc.insert(v, crate::Loc::Fixed(reg));
+                let (v, reg) = (self.prog.fresh(), self.preset(1.0f32.to_bits()));
+                self.prog.loc.insert(v, crate::Loc::Fixed(reg));
                 v
             }
         };
@@ -198,8 +199,8 @@ impl ShaderState {
         }
         let (base, words) = (self.win.base, std::mem::take(&mut self.win.words));
         let mut uses: HashMap<u8, usize> = HashMap::default();
-        for s in self.sel.prog.iter().flat_map(|i| i.srcs.iter()) {
-            if let Some(&Loc::Uniform(u)) = self.sel.loc.get(s) {
+        for s in self.prog.instrs.iter().flat_map(|i| i.srcs.iter()) {
+            if let Some(&Loc::Uniform(u)) = self.prog.loc.get(s) {
                 *uses.entry(u).or_insert(0) += 1;
             }
         }
@@ -213,22 +214,22 @@ impl ShaderState {
         window.push((None, (1 << 16) | (128 + self.win.slot)));
         let renum: HashMap<u8, u8> = window.iter().enumerate().filter_map(|(k, &(u, _))| Some((u?, base + k as u8))).collect();
         let tag: HashMap<u8, u8> = pooled.iter().enumerate().map(|(k, &(u, _))| (u, POOL_TAG + k as u8)).collect();
-        for m in self.sel.loc.values_mut() {
+        for m in self.prog.loc.values_mut() {
             if let Loc::Uniform(u) = m {
                 *u = renum.get(u).or(tag.get(u)).copied().unwrap_or(*u);
             }
         }
         let n = window.len() as u8;
-        let ctl = self.sel.fresh();
-        self.sel.loc.insert(ctl, Loc::Uniform(base + n - 1));
-        let one = self.sel.fresh();
-        self.sel.loc.insert(one, Loc::Uniform(base + n - 2));
-        let f = self.sel.fresh();
-        self.sel.loc.insert(f, Loc::Fixed(30));
+        let ctl = self.prog.fresh();
+        self.prog.loc.insert(ctl, Loc::Uniform(base + n - 1));
+        let one = self.prog.fresh();
+        self.prog.loc.insert(one, Loc::Uniform(base + n - 2));
+        let f = self.prog.fresh();
+        self.prog.loc.insert(f, Loc::Fixed(30));
         if self.stage == Stage::Fragment {
             self.frag.per_pixel_fixed.insert(f);
         }
-        let zero = self.sel.fresh();
+        let zero = self.prog.fresh();
         let is_pool = |v: &u32, loc: &HashMap<u32, Loc>| match loc.get(v) {
             Some(&Loc::Uniform(u)) if u >= POOL_TAG => Some((u - POOL_TAG) as u32),
             _ => None,
@@ -248,7 +249,7 @@ impl ShaderState {
         if let Some(&v) = self.cs.kreg.get(&bits) {
             return v;
         }
-        let v = self.sel.fresh();
+        let v = self.prog.fresh();
         self.cs.kreg.insert(bits, v);
         self.cs.kval.insert(v, bits);
         v
@@ -260,7 +261,7 @@ impl ShaderState {
     /// mask change forgets it.
     pub(crate) fn pool_consts(&mut self, hoist: bool) -> Result<(), String> {
         let mut uses: HashMap<u32, usize> = HashMap::default();
-        for i in &self.sel.prog {
+        for i in &self.prog.instrs {
             for s in &i.srcs {
                 if self.cs.kval.contains_key(s) {
                     *uses.entry(*s).or_insert(0) += 1;
@@ -272,7 +273,7 @@ impl ShaderState {
         let (keep, built) = ks.split_at(ks.len().min(self.cp.free_regs()));
         for &(v, bits) in keep {
             let r = self.preset(bits);
-            self.sel.loc.insert(v, Loc::Fixed(r));
+            self.prog.loc.insert(v, Loc::Fixed(r));
             self.spill.pinned.push((v, r, bits));
         }
         if built.is_empty() {
@@ -283,8 +284,8 @@ impl ShaderState {
         let mut near: HashMap<u32, (u32, usize)> = HashMap::default();
         let mut frames: Vec<HashMap<u32, (u32, usize)>> = vec![];
         let (mut depth, mut anchor) = (0usize, 0usize);
-        let mut out: Vec<BorgInstr> = Vec::with_capacity(self.sel.prog.len());
-        for (n, mut ins) in std::mem::take(&mut self.sel.prog).into_iter().enumerate() {
+        let mut out: Vec<BorgInstr> = Vec::with_capacity(self.prog.instrs.len());
+        for (n, mut ins) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
             for s in ins.srcs.iter_mut() {
                 let Some(&bits) = built.get(s) else { continue };
                 if near.get(s).map_or(true, |&(_, last)| n - last > GAP) {
@@ -324,7 +325,7 @@ impl ShaderState {
             }
             out.push(ins);
         }
-        self.sel.prog = out;
+        self.prog.instrs = out;
         Ok(())
     }
 
@@ -333,17 +334,17 @@ impl ShaderState {
     fn fetch_pool(&mut self, words: &[u32], is_pool: impl Fn(&u32, &HashMap<u32, Loc>) -> Option<u32>,
                   ctl: u32, one: u32, f: u32, zero: u32) -> Vec<u32> {
         let mut fresh = |loc: &mut HashMap<u32, Loc>, u: Option<Loc>| {
-            let v = self.sel.next_vreg;
-            self.sel.next_vreg += 1;
+            let v = self.prog.next_vreg;
+            self.prog.next_vreg += 1;
             if let Some(u) = u {
                 loc.insert(v, u);
             }
             v
         };
         let mut first_use: Vec<Option<usize>> = vec![None; words.len()];
-        for (at, i) in self.sel.prog.iter().enumerate() {
+        for (at, i) in self.prog.instrs.iter().enumerate() {
             for s in i.srcs.iter() {
-                if let Some(k) = is_pool(s, &self.sel.loc) {
+                if let Some(k) = is_pool(s, &self.prog.loc) {
                     first_use[k as usize].get_or_insert(at);
                 }
             }
@@ -360,7 +361,7 @@ impl ShaderState {
         // The exec-mask region each instruction runs in: a fetch serves only uses in its region or one
         // nested in it, never a sibling branch whose lanes did not run it.
         let (mut stack, mut next) = (vec![0u32], 1u32);
-        let region: Vec<Vec<u32>> = self.sel.prog.iter().map(|i| {
+        let region: Vec<Vec<u32>> = self.prog.instrs.iter().map(|i| {
             let r = stack.clone();
             if i.mnem == Op::Expush {
                 stack.push(next);
@@ -374,9 +375,9 @@ impl ShaderState {
         }).collect();
         let mut last: Vec<Option<(usize, usize)>> = vec![None; ngroups];   // (last use, fetch point)
         let mut events: Vec<(usize, usize)> = Vec::new();   // (before instruction, group)
-        for (at, i) in self.sel.prog.iter().enumerate() {
+        for (at, i) in self.prog.instrs.iter().enumerate() {
             for s in i.srcs.iter() {
-                let Some(k) = is_pool(s, &self.sel.loc) else { continue };
+                let Some(k) = is_pool(s, &self.prog.loc) else { continue };
                 let g = slot_of[k as usize] / 4;
                 let fetch = match last[g] {
                     Some((l, f)) if at - l <= GAP && region[at].starts_with(&region[f]) => f,
@@ -384,13 +385,13 @@ impl ShaderState {
                         let mut p = at;
                         loop {
                             // Not between a TEXAD or TEXS and its TEXD: the fetch would take their state.
-                            while let Some(t) = (0..p).rev().find(|&t| matches!(self.sel.prog[t].mnem, crate::Mnem::Op(Op::Tex | Op::Texd | Op::Texs | Op::Texad))) {
-                                if !matches!(self.sel.prog[t].mnem, crate::Mnem::Op(Op::Texs | Op::Texad)) { break; }
+                            while let Some(t) = (0..p).rev().find(|&t| matches!(self.prog.instrs[t].mnem, crate::Mnem::Op(Op::Tex | Op::Texd | Op::Texs | Op::Texad))) {
+                                if !matches!(self.prog.instrs[t].mnem, crate::Mnem::Op(Op::Texs | Op::Texad)) { break; }
                                 p = t;
                             }
-                            let Some(t) = (0..p).rev().find(|&t| matches!(self.sel.prog[t].mnem, crate::Mnem::Op(Op::Tex | Op::Texd))) else { break };
-                            let d = self.sel.prog[t].dst;
-                            let used = self.sel.prog[p..].iter().any(|i| i.srcs.contains(&d));
+                            let Some(t) = (0..p).rev().find(|&t| matches!(self.prog.instrs[t].mnem, crate::Mnem::Op(Op::Tex | Op::Texd))) else { break };
+                            let d = self.prog.instrs[t].dst;
+                            let used = self.prog.instrs[p..].iter().any(|i| i.srcs.contains(&d));
                             if used && region[at].starts_with(&region[t]) { p = t; } else { break; }
                         }
                         events.push((p, g));
@@ -404,40 +405,40 @@ impl ShaderState {
         let mut cur: Vec<[u32; 4]> = vec![[0; 4]; ngroups];
         let mut out: Vec<BorgInstr> = vec![BorgInstr { mnem: Op::Isub.into(), dst: zero, srcs: vec![f, f], swz: vec![0, 0], imm: 0 }];
         let mut e = 0;
-        for (at, mut i) in std::mem::take(&mut self.sel.prog).into_iter().enumerate() {
+        for (at, mut i) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
             while e < events.len() && events[e].0 == at {
                 let g = events[e].1;
                 let mut idx = zero;
                 for _ in 0..g {
-                    let n = fresh(&mut self.sel.loc, None);
+                    let n = fresh(&mut self.prog.loc, None);
                     out.push(BorgInstr { mnem: Op::Iadd.into(), dst: n, srcs: vec![idx, one], swz: vec![0, 0], imm: 0 });
                     idx = n;
                 }
-                let t = fresh(&mut self.sel.loc, None);
+                let t = fresh(&mut self.prog.loc, None);
                 out.push(BorgInstr { mnem: Op::Tex.into(), dst: t, srcs: vec![idx, zero, ctl], swz: vec![0, 0, 0], imm: 0 });
-                self.tex_dsts.insert(t);
+                self.prog.tex_dsts.insert(t);
                 for c in 0..4u8 {
-                    let r = fresh(&mut self.sel.loc, None);
+                    let r = fresh(&mut self.prog.loc, None);
                     out.push(BorgInstr { mnem: Op::Ior.into(), dst: r, srcs: vec![t, t], swz: vec![c, c], imm: 0 });
                     cur[g][c as usize] = r;
                 }
                 e += 1;
             }
             for s in i.srcs.iter_mut() {
-                if let Some(k) = is_pool(s, &self.sel.loc) {
+                if let Some(k) = is_pool(s, &self.prog.loc) {
                     let slot = slot_of[k as usize];
                     *s = cur[slot / 4][slot % 4];
                 }
             }
             out.push(i);
         }
-        self.sel.prog = out;
+        self.prog.instrs = out;
         pool
     }
 
     /// Drops the window words no instruction reads and renumbers the rest.
     pub fn prune_window(&mut self) {
-        let used: HashSet<u32> = self.sel.prog.iter().flat_map(|i| i.srcs.iter().copied()).collect();
+        let used: HashSet<u32> = self.prog.instrs.iter().flat_map(|i| i.srcs.iter().copied()).collect();
         let base = self.win.base;
         let mut renum: HashMap<u8, u8> = HashMap::default();
         for (u, b) in std::mem::take(&mut self.win.words) {
@@ -448,7 +449,7 @@ impl ShaderState {
                 self.win.vregs.remove(&b);
             }
         }
-        for m in self.sel.loc.values_mut() {
+        for m in self.prog.loc.values_mut() {
             if let Loc::Uniform(u) = m {
                 *u = renum.get(u).copied().unwrap_or(*u);
             }
@@ -480,14 +481,14 @@ mod tests {
         assert_eq!(c.konst(0x3f80_0000), a);
         c.konst(0x4000_0000);
         assert_eq!(c.window(), [(25, 0x3f80_0000), (26, 0x4000_0000)]);
-        assert!(matches!(c.sel.loc[&a], crate::Loc::Uniform(25)));
+        assert!(matches!(c.prog.loc[&a], crate::Loc::Uniform(25)));
     }
 
     #[test]
     fn vertex_zero_is_r30_minus_r30_and_words_go_past_the_window() {
         let mut c = cx(true);
         let z = c.konst(0);
-        assert_eq!((c.sel.prog[0].mnem, c.konst(0)), (Mnem::Op(Op::Isub), z));
+        assert_eq!((c.prog.instrs[0].mnem, c.konst(0)), (Mnem::Op(Op::Isub), z));
         for b in 1..=7 {
             c.konst(b);
         }
@@ -499,7 +500,7 @@ mod tests {
         let mut c = cx(false);
         let (a, b) = (c.konst(5), c.konst(6));
         assert_eq!((c.konst(5), c.window()), (a, vec![(20, 5), (21, 6)]));
-        assert!(matches!((c.sel.loc[&a], c.sel.loc[&b]), (crate::Loc::Uniform(20), crate::Loc::Uniform(21))));
+        assert!(matches!((c.prog.loc[&a], c.prog.loc[&b]), (crate::Loc::Uniform(20), crate::Loc::Uniform(21))));
     }
 
     #[test]

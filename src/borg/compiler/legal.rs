@@ -28,11 +28,11 @@ pub(crate) fn operands(cx: &ShaderState, alloc: &HashMap<u32, u8>, i: &BorgInstr
     let mut o = Operands { r: [0; 3], f3: 0, windows: 0, missing: false };
     for (k, (s, &c)) in i.srcs.iter().zip(i.swz.iter()).take(3).enumerate() {
         // TEX and FATTR results: component c is rd + c.
-        if cx.tex_dsts.contains(s) || cx.fattr_dsts.contains(s) {
+        if cx.prog.tex_dsts.contains(s) || cx.prog.fattr_dsts.contains(s) {
             o.r[k] = alloc.get(s).map_or(0, |&r| r + c);
             continue;
         }
-        match cx.sel.loc.get(s) {
+        match cx.prog.loc.get(s) {
             Some(&Loc::Uniform(u)) => {
                 o.windows += 1;
                 if o.f3 == 0 {
@@ -90,7 +90,7 @@ fn illegal(cx: &ShaderState, alloc: &HashMap<u32, u8>, i: &BorgInstr) -> Option<
 
 /// Every instruction is one the encoder takes with its registers; else the first that is not.
 pub(crate) fn check(cx: &ShaderState, alloc: &HashMap<u32, u8>) -> Result<(), String> {
-    match cx.sel.prog.iter().find_map(|i| illegal(cx, alloc, i).map(|why| (i.mnem, why))) {
+    match cx.prog.instrs.iter().find_map(|i| illegal(cx, alloc, i).map(|why| (i.mnem, why))) {
         Some((m, why)) => Err(format!("{m} {why}")),
         None => Ok(()),
     }
@@ -109,12 +109,12 @@ mod tests {
     #[test]
     fn each_rule_names_the_instruction() {
         let mut c = ShaderState::new(&[17, 18, 19], Stage::Fragment, Flags(0));
-        let (a, b, d, u, w) = (c.sel.fresh(), c.sel.fresh(), c.sel.fresh(), c.sel.fresh(), c.sel.fresh());
-        c.sel.loc.insert(u, Loc::Uniform(21));
-        c.sel.loc.insert(w, Loc::Uniform(22));
+        let (a, b, d, u, w) = (c.prog.fresh(), c.prog.fresh(), c.prog.fresh(), c.prog.fresh(), c.prog.fresh());
+        c.prog.loc.insert(u, Loc::Uniform(21));
+        c.prog.loc.insert(w, Loc::Uniform(22));
         let alloc: HashMap<u32, u8> = HashMap::from_iter([(a, 1), (b, 2), (d, 3)]);
         let case = |c: &mut ShaderState, i: BorgInstr| {
-            c.sel.prog = vec![i];
+            c.prog.instrs = vec![i];
             check(c, &alloc)
         };
         assert_eq!(case(&mut c, op(Op::Fadd, d, vec![a, u])), Ok(()));

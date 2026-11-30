@@ -30,7 +30,7 @@ mod fixed;
 mod encode;
 mod epilogue;
 mod ir;
-pub(crate) use ir::{has_effect, BorgInstr, Comp, CompMap, Loc, Producers, Mnem, NO_DST};
+pub(crate) use ir::{has_effect, BorgInstr, Comp, CompMap, Loc, Producers, Program, Mnem, NO_DST};
 mod isel;
 mod legal;
 mod legalize;
@@ -139,8 +139,8 @@ unsafe fn compile_nir_inner(
     (info.push_window, info.spill_slots) = (cx.frag.push_window as u32, 0);
     cx.select_entry(entry);
     let mut prog = std::mem::take(&mut cx.cs.prologue);
-    prog.append(&mut cx.sel.prog);
-    cx.sel.prog = prog;
+    prog.append(&mut cx.prog.instrs);
+    cx.prog.instrs = prog;
     if cx.spill.base.is_some() {
         cx.late_head();
     }

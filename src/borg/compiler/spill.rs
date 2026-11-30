@@ -16,7 +16,7 @@ const KEY_BYTES: u32 = 16 * MAX_LATE_SLOTS;
 
 impl ShaderState {
     fn op(&mut self, at: &mut Vec<BorgInstr>, op: Op, srcs: &[u32]) -> u32 {
-        let dst = self.sel.fresh();
+        let dst = self.prog.fresh();
         at.push(BorgInstr { mnem: op.into(), dst, srcs: srcs.to_vec(), swz: vec![0; srcs.len()], imm: 0 });
         self.spill.exempt.insert(dst);
         dst
@@ -37,14 +37,14 @@ impl ShaderState {
         };
         let mut freed = 0;
         loop {
-            let ranges = crate::block::live_ranges(&self.sel.prog);
+            let ranges = crate::block::live_ranges(&self.prog.instrs);
             let weight = |v: &u32| match forced.get(v) {
                 Some(r) if soft.contains(r) => 4,
                 Some(_) => 0,
-                None => !self.sel.loc.contains_key(v) as usize,
+                None => !self.prog.loc.contains_key(v) as usize,
             };
             let vals: Vec<(u32, usize, usize)> = ranges.iter().filter(|(v, _)| weight(v) > 0).map(|(&v, &(d, l))| (v, d, l)).collect();
-            let mut live = vec![0isize; self.sel.prog.len() + 2];
+            let mut live = vec![0isize; self.prog.instrs.len() + 2];
             for &(v, d, l) in &vals {
                 live[d] += weight(&v) as isize;
                 live[l + 1] -= weight(&v) as isize;
@@ -52,21 +52,21 @@ impl ShaderState {
             let live: Vec<usize> = live.iter().scan(0, |n, &x| { *n += x; Some(*n as usize) }).collect();
             let pressure = live.iter().position(|&n| n > free + freed);
             // Every quad of a workgroup runs up to a BARRIER on the same registers before any goes on.
-            let barrier = self.sel.prog.iter().enumerate().filter(|(_, i)| i.mnem == Op::Barrier).map(|(b, _)| b)
+            let barrier = self.prog.instrs.iter().enumerate().filter(|(_, i)| i.mnem == Op::Barrier).map(|(b, _)| b)
                 .find(|&b| vals.iter().any(|&(v, d, l)| d < b && l > b && !self.spill.exempt.contains(&v)));
             let Some(at) = pressure.into_iter().chain(barrier).min() else { return Ok(()) };
             let bar = barrier == Some(at);
-            let vector: HashSet<u32> = self.sel.prog.iter().flat_map(|i| i.srcs.iter().zip(&i.swz).filter(|(_, &c)| c != 0).map(|(&s, _)| s)).collect();
+            let vector: HashSet<u32> = self.prog.instrs.iter().flat_map(|i| i.srcs.iter().zip(&i.swz).filter(|(_, &c)| c != 0).map(|(&s, _)| s)).collect();
             let scalar = |v: u32| !vector.contains(&v);
-            let nu = crate::block::NextUse::new(&self.sel.prog);
+            let nu = crate::block::NextUse::new(&self.prog.instrs);
             let pick = vals
                 .iter()
                 // At a loop's head, its values live from the head on: they spill too.
                 .filter(|&&(v, d, l)| {
-                    (d < at || d == at && crate::block::starts_block(self.sel.prog[at].mnem)) && l > at && weight(&v) == 1 && (!self.spill.exempt.contains(&v) || self.spill.held.contains_key(&v))
-                        && !self.out_roots.contains(&v) && scalar(v) && !self.sel.prog[at].srcs.contains(&v)
+                    (d < at || d == at && crate::block::starts_block(self.prog.instrs[at].mnem)) && l > at && weight(&v) == 1 && (!self.spill.exempt.contains(&v) || self.spill.held.contains_key(&v))
+                        && !self.prog.out_roots.contains(&v) && scalar(v) && !self.prog.instrs[at].srcs.contains(&v)
                 })
-                .map(|&(v, ..)| (v, nu.after(&self.sel.prog, at, v)))
+                .map(|&(v, ..)| (v, nu.after(&self.prog.instrs, at, v)))
                 // One read at `at` or right after it would be back in a register at once; past a
                 // barrier it has to go anyway.
                 .filter(|&(_, n)| n > 1 || bar)
@@ -76,7 +76,7 @@ impl ShaderState {
                 Some(v) if self.spill.remat.contains_key(&v) => self.remat_later(v, nu.split(at, v)),
                 _ if !bar && !self.spill.pinned.is_empty() => {
                     let (v, r, bits) = self.spill.pinned.pop().unwrap();
-                    self.sel.loc.remove(&v);
+                    self.prog.loc.remove(&v);
                     self.cp.unpreset(r);
                     reserved.retain(|&x| x != r);
                     self.spill.remat.insert(v, bits);
@@ -95,20 +95,20 @@ impl ShaderState {
     /// LocalInvocationIndex, a fragment's from its place in the quad, a vertex's from the lane key.
     fn late_base(&mut self, base: u32) -> Vec<BorgInstr> {
         let fixed = |cx: &mut Self, r: u8| {
-            let f = cx.sel.fresh();
-            cx.sel.loc.insert(f, Loc::Fixed(r));
+            let f = cx.prog.fresh();
+            cx.prog.loc.insert(f, Loc::Fixed(r));
             f
         };
         let i = |m: Op, dst: u32, srcs: Vec<u32>, imm: u32| BorgInstr { mnem: m.into(), dst, swz: vec![0; srcs.len()], srcs, imm };
         let mut head = Vec::new();
         let (lane, bytes) = if self.stage == Stage::Compute {
-            let (r30, t) = (fixed(self, 30), self.sel.fresh());
+            let (r30, t) = (fixed(self, 30), self.prog.fresh());
             head.push(i(Op::Slli, t, vec![r30], 2));
             (t, 4 * crate::compute::SPILL_BASE_WORDS)
         } else if self.stage == Stage::Vertex {
             // vertex_lane_key in RISC-V forms.
             let vi = fixed(self, 30);
-            let [id, root, a0, t0, d0, e0, s0, a1, t1, d1, e1, n0, n1, k1, key, kb, t] = [(); 17].map(|_| self.sel.fresh());
+            let [id, root, a0, t0, d0, e0, s0, a1, t1, d1, e1, n0, n1, k1, key, kb, t] = [(); 17].map(|_| self.prog.fresh());
             head.extend([i(Op::Csrrs, id, vec![], CSR_SLOT), i(Op::Slli, root, vec![id], CELL_SHIFT)]);
             let kw = self.materialize(&mut head, BORG_SCRATCH_SPI + KEY_BYTES);
             head.extend([i(Op::Add, a0, vec![root, kw], 0), i(Op::Sw, NO_DST, vec![a0, vi], 0),
@@ -121,7 +121,7 @@ impl ShaderState {
         } else {
             let (r30, r31) = (fixed(self, 30), fixed(self, 31));
             self.frag.per_pixel_fixed.extend([r30, r31]);
-            let [xi, yi, xb, yb, y2, key, kb, id, root, t] = [(); 10].map(|_| self.sel.fresh());
+            let [xi, yi, xb, yb, y2, key, kb, id, root, t] = [(); 10].map(|_| self.prog.fresh());
             head.extend([i(Op::F2i, xi, vec![r30], 0), i(Op::F2i, yi, vec![r31], 0), i(Op::Andi, xb, vec![xi], 1),
                 i(Op::Andi, yb, vec![yi], 1), i(Op::Slli, y2, vec![yb], 1), i(Op::Ior, key, vec![xb, y2], 0),
                 i(Op::Slli, kb, vec![key], 2), i(Op::Csrrs, id, vec![], CSR_SLOT), i(Op::Slli, root, vec![id], CELL_SHIFT),
@@ -137,19 +137,19 @@ impl ShaderState {
     /// The slots' base at the start, and in compute again after each BARRIER, which leaves no
     /// register to the next quad.
     pub(crate) fn late_head(&mut self) {
-        let base = self.spill.base.unwrap_or_else(|| self.sel.fresh());
+        let base = self.spill.base.unwrap_or_else(|| self.prog.fresh());
         self.spill.base = Some(base);
         let head = self.late_base(base);
-        let mut prog = Vec::with_capacity(self.sel.prog.len() + 8);
+        let mut prog = Vec::with_capacity(self.prog.instrs.len() + 8);
         prog.extend(head.iter().cloned());
-        for i in std::mem::take(&mut self.sel.prog) {
+        for i in std::mem::take(&mut self.prog.instrs) {
             let bar = i.mnem == Op::Barrier;
             prog.push(i);
             if bar {
                 prog.extend(head.iter().cloned());
             }
         }
-        self.sel.prog = prog;
+        self.prog.instrs = prog;
     }
 
     /// A slot's address: the base and an immediate, or past the immediate's reach a register.
@@ -166,7 +166,7 @@ impl ShaderState {
 
     fn reload(&mut self, out: &mut Vec<BorgInstr>, slot: u32) -> u32 {
         let (a, o) = self.slot_addr(out, slot);
-        let t = self.sel.fresh();
+        let t = self.prog.fresh();
         self.spill.exempt.insert(t);
         self.spill.held.insert(t, slot);
         out.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![a], swz: vec![0], imm: o });
@@ -176,9 +176,9 @@ impl ShaderState {
     /// `v`, a constant, leaves its register from `from` on: a block that reads it builds it again.
     fn remat_later(&mut self, v: u32, from: usize) {
         let bits = self.spill.remat[&v];
-        let mut out = Vec::with_capacity(self.sel.prog.len() + 8);
+        let mut out = Vec::with_capacity(self.prog.instrs.len() + 8);
         let mut built = None;
-        for (k, mut i) in std::mem::take(&mut self.sel.prog).into_iter().enumerate() {
+        for (k, mut i) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
             if crate::block::starts_block(i.mnem) {
                 built = None;
             }
@@ -200,15 +200,15 @@ impl ShaderState {
                 built = None;
             }
         }
-        self.sel.prog = out;
+        self.prog.instrs = out;
     }
 
     /// `t`, which its slot holds too, leaves its register after `at`: its next read loads it again.
     fn reload_later(&mut self, t: u32, at: usize) {
         let slot = self.spill.held[&t];
-        let mut out = Vec::with_capacity(self.sel.prog.len() + 2);
+        let mut out = Vec::with_capacity(self.prog.instrs.len() + 2);
         let mut again = None;
-        for (k, mut i) in std::mem::take(&mut self.sel.prog).into_iter().enumerate() {
+        for (k, mut i) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
             if k > at && i.srcs.contains(&t) {
                 let r = match again {
                     Some(r) => r,
@@ -219,7 +219,7 @@ impl ShaderState {
             }
             out.push(i);
         }
-        self.sel.prog = out;
+        self.prog.instrs = out;
     }
 
     /// `v` in a slot as `spill` lays it out, stored after each definition. From `from` on, a block
@@ -228,10 +228,10 @@ impl ShaderState {
         let slot = 4 * self.spill.slots * if self.stage == Stage::Compute { self.invocations() } else { 4 };
         let store = if self.stage == Stage::Compute { Op::Sw } else { Op::Sws };
         self.spill.slots += 1;
-        let mut out = Vec::with_capacity(self.sel.prog.len() + 8);
+        let mut out = Vec::with_capacity(self.prog.instrs.len() + 8);
         let addr = |cx: &mut Self, out: &mut Vec<BorgInstr>| cx.slot_addr(out, slot);
         let mut held = None;
-        for (k, mut i) in std::mem::take(&mut self.sel.prog).into_iter().enumerate() {
+        for (k, mut i) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
             if crate::block::starts_block(i.mnem) {
                 held = None;
             }
@@ -246,7 +246,7 @@ impl ShaderState {
             }
             let defined = (i.dst == v).then(|| {
                 if after {
-                    i.dst = self.sel.fresh();
+                    i.dst = self.prog.fresh();
                     self.spill.exempt.insert(i.dst);
                     self.spill.held.insert(i.dst, slot);
                 }
@@ -263,7 +263,7 @@ impl ShaderState {
                 held = None;
             }
         }
-        self.sel.prog = out;
+        self.prog.instrs = out;
     }
 }
 
@@ -275,22 +275,22 @@ mod tests {
     #[test]
     fn spill_to_fit_leaves_no_more_live_values_than_registers() {
         let mut c = ShaderState::new(&[17, 18, 19], Stage::Compute, Flags(0));
-        let (f, vals): (u32, Vec<u32>) = (c.sel.fresh(), (0..6).map(|_| c.sel.fresh()).collect());
-        c.sel.loc.insert(f, Loc::Fixed(30));
+        let (f, vals): (u32, Vec<u32>) = (c.prog.fresh(), (0..6).map(|_| c.prog.fresh()).collect());
+        c.prog.loc.insert(f, Loc::Fixed(30));
         let mut prog: Vec<BorgInstr> = vals.iter().map(|&v| BorgInstr { mnem: Op::Addi.into(), dst: v, srcs: vec![f], swz: vec![0], imm: v }).collect();
-        let sum = c.sel.fresh();
+        let sum = c.prog.fresh();
         prog.extend(vals.iter().map(|&v| BorgInstr { mnem: Op::Add.into(), dst: sum, srcs: vec![sum, v], swz: vec![0, 0], imm: 0 }));
-        c.sel.prog = prog;
+        c.prog.instrs = prog;
         // 4 free registers: r1..r4.
         let reserved: Vec<u8> = (5..30).collect();
         let mut reserved = reserved;
         c.spill_to_fit(&HashMap::default(), &mut reserved, &[], 0).unwrap();
-        let ranges = crate::block::live_ranges(&c.sel.prog);
-        let peak = (0..c.sel.prog.len())
-            .map(|p| ranges.iter().filter(|(v, &(d, l))| !c.sel.loc.contains_key(v) && d <= p && p <= l).count())
+        let ranges = crate::block::live_ranges(&c.prog.instrs);
+        let peak = (0..c.prog.instrs.len())
+            .map(|p| ranges.iter().filter(|(v, &(d, l))| !c.prog.loc.contains_key(v) && d <= p && p <= l).count())
             .max();
         assert!(peak <= Some(4), "{peak:?}");
-        let (lw, sw) = (c.sel.prog.iter().filter(|i| i.mnem == Op::Lw).count(), c.sel.prog.iter().filter(|i| i.mnem == Op::Sw).count());
+        let (lw, sw) = (c.prog.instrs.iter().filter(|i| i.mnem == Op::Lw).count(), c.prog.instrs.iter().filter(|i| i.mnem == Op::Sw).count());
         assert_eq!((lw, sw), (c.spill.slots as usize, c.spill.slots as usize));
         assert!(c.spill.slots > 0);
     }

@@ -83,7 +83,7 @@ impl ShaderState {
     /// ISA v2 (B8 step 10): a LOAD or STORE of a word index becomes LW or SW of its byte address
     /// (LS_BASE is 0 for compute).
     fn byte_accesses(&mut self) {
-        let prog = std::mem::take(&mut self.sel.prog);
+        let prog = std::mem::take(&mut self.prog.instrs);
         let mut out = Vec::with_capacity(prog.len());
         for mut i in prog {
             if let Mnem::Op(op @ (Op::Load | Op::Store)) = i.mnem {
@@ -91,7 +91,7 @@ impl ShaderState {
                 i.srcs[0] = match self.cs.kval.get(&a) {
                     Some(&w) => self.konst(w.wrapping_mul(4)),
                     None => {
-                        let (t, two) = (self.sel.fresh(), self.konst(2));
+                        let (t, two) = (self.prog.fresh(), self.konst(2));
                         out.push(BorgInstr { mnem: Op::Ishl.into(), dst: t, srcs: vec![a, two], swz: vec![c, 0], imm: 0 });
                         t
                     }
@@ -101,13 +101,13 @@ impl ShaderState {
             }
             out.push(i);
         }
-        self.sel.prog = out;
+        self.prog.instrs = out;
     }
 
     /// Moves each load of a constant address down to its first use, past stores to other constant
     /// addresses: a whole-struct copy loads every word before it stores any.
     fn sink_loads(&mut self) {
-        let (prog, kval) = (&mut self.sel.prog, &self.cs.kval);
+        let (prog, kval) = (&mut self.prog.instrs, &self.cs.kval);
         for i in (0..prog.len()).rev() {
             if !matches!(prog[i].mnem, Mnem::Op(Op::Load | Op::Lw)) {
                 continue;
@@ -140,7 +140,7 @@ impl ShaderState {
             }
         }
         let (v, c) = resolve_vm(&self.sel.vec_map, d, c);
-        if !self.sel.vec_map.contains_key(&v) && !self.sel.loc.contains_key(&v) {
+        if !self.sel.vec_map.contains_key(&v) && !self.prog.loc.contains_key(&v) {
             if let Some(&bits) = self.nir.consts.get(&v) {
                 return (self.konst(bits), 0);
             }
@@ -158,7 +158,7 @@ impl ShaderState {
                 return Some(b);
             }
         }
-        match self.sel.loc.get(&v) {
+        match self.prog.loc.get(&v) {
             Some(Loc::Fixed(_)) => self.bits_of(v),
             _ => None,
         }
@@ -183,14 +183,14 @@ impl ShaderState {
     }
 
     pub(crate) fn fixed(&mut self, r: u8) -> u32 {
-        let v = self.sel.fresh();
-        self.sel.loc.insert(v, Loc::Fixed(r));
+        let v = self.prog.fresh();
+        self.prog.loc.insert(v, Loc::Fixed(r));
         v
     }
 
     pub(crate) fn bin(&mut self, mnem: Op, a: Val, b: Val) -> Val {
         let (a, b) = (self.vreg(a), self.vreg(b));
-        Val::R(self.sel.opc(mnem, &[a, b]), 0)
+        Val::R(self.prog.opc(mnem, &[a, b]), 0)
     }
 
     pub(crate) fn add(&mut self, a: Val, b: Val) -> Val {
@@ -267,22 +267,22 @@ impl ShaderState {
             (Some(&b), _) if c.1 == 0 => b,
             (_, Some(&i)) => i,
             _ => {
-                let i = (self.sel.opc(Op::F2i, &[c]), 0);
+                let i = (self.prog.opc(Op::F2i, &[c]), 0);
                 self.sel.cond_int.insert(c, i);
                 i
             }
         };
-        let tk = self.sel.opc(Op::CzeroEqz, &[t, ci]);
-        let ek = self.sel.opc(Op::CzeroNez, &[e, ci]);
-        self.sel.opc(Op::Or, &[(tk, 0), (ek, 0)])
+        let tk = self.prog.opc(Op::CzeroEqz, &[t, ci]);
+        let ek = self.prog.opc(Op::CzeroNez, &[e, ci]);
+        self.prog.opc(Op::Or, &[(tk, 0), (ek, 0)])
     }
 
     pub(crate) unsafe fn exact_minmax(&mut self, alu: &nir_alu_instr) {
         let s = alu.srcs_as_slice();
         let a = resolve_vm(&self.sel.vec_map, s[0].src.as_def().index, s[0].swizzle[0]);
         let b = resolve_vm(&self.sel.vec_map, s[1].src.as_def().index, s[1].swizzle[0]);
-        let d = self.sel.fsub(b, a);
-        let lt = self.sel.opc(Op::Fstep, &[(d, 0)]);
+        let d = self.prog.fsub(b, a);
+        let lt = self.prog.opc(Op::Fstep, &[(d, 0)]);
         let v = if alu.op == nir_op_fmin { self.select((lt, 0), a, b) } else { self.select((lt, 0), b, a) };
         self.sel.vec_map.insert(alu.def.index, vec![(v, 0)]);
     }
@@ -373,7 +373,7 @@ impl ShaderState {
         match r {
             Val::K(b) => self.set(alu.def.index, &[Val::K(if b != 0 { 1.0f32.to_bits() } else { 0 })]),
             Val::R(v, c) => {
-                let f = self.sel.opc(Op::I2f, &[(v, c)]);
+                let f = self.prog.opc(Op::I2f, &[(v, c)]);
                 self.sel.vec_map.insert(alu.def.index, vec![(f, 0)]);
             }
         }
@@ -399,10 +399,10 @@ impl ShaderState {
         if let Some(&r) = self.cs.slots.get(&slot) {
             return r;
         }
-        let start = self.sel.prog.len();
+        let start = self.prog.instrs.len();
         let base = self.load(Val::K(TABLE_BASE + 8 * slot));
         let lim = self.load(Val::K(TABLE_BASE + 8 * slot + 4));
-        let moved: Vec<BorgInstr> = self.sel.prog.drain(start..).collect();
+        let moved: Vec<BorgInstr> = self.prog.instrs.drain(start..).collect();
         self.cs.prologue.extend(moved);
         let (Val::R(b, _), Val::R(l, _)) = (base, lim) else { unreachable!() };
         self.cs.slots.insert(slot, (b, l));
@@ -426,33 +426,33 @@ impl ShaderState {
     /// Word `c` of an access at `a`: LW and SW take it as their immediate.
     pub(crate) fn load_at(&mut self, a: Val, c: u32) -> Val {
         let a = self.vreg(a);
-        let d = self.sel.fresh();
-        self.sel.prog.push(BorgInstr { mnem: Op::Lw.into(), dst: d, srcs: vec![a.0], swz: vec![a.1], imm: 4 * c });
+        let d = self.prog.fresh();
+        self.prog.instrs.push(BorgInstr { mnem: Op::Lw.into(), dst: d, srcs: vec![a.0], swz: vec![a.1], imm: 4 * c });
         Val::R(d, 0)
     }
 
     pub(crate) fn store_at(&mut self, a: Val, c: u32, v: Val) {
         let (a, v) = (self.vreg(a), self.vreg(v));
-        self.sel.prog.push(BorgInstr { mnem: Op::Sw.into(), dst: NO_DST, srcs: vec![a.0, v.0], swz: vec![a.1, v.1], imm: 4 * c });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Sw.into(), dst: NO_DST, srcs: vec![a.0, v.0], swz: vec![a.1, v.1], imm: 4 * c });
     }
 
     fn load(&mut self, a: Val) -> Val {
         let a = self.vreg(a);
-        Val::R(self.sel.opc(Op::Lw, &[a]), 0)
+        Val::R(self.prog.opc(Op::Lw, &[a]), 0)
     }
 
     fn store(&mut self, a: Val, v: Val) {
         let (a, v) = (self.vreg(a), self.vreg(v));
-        self.sel.prog.push(BorgInstr { mnem: Op::Sw.into(), dst: NO_DST, srcs: vec![a.0, v.0], swz: vec![a.1, v.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Sw.into(), dst: NO_DST, srcs: vec![a.0, v.0], swz: vec![a.1, v.1], imm: 0 });
     }
 
     /// The group the hardware runs: a packed quad holds four workgroups.
     fn group_id(&mut self, c: u8) -> Val {
         self.cs.base_used = true;
-        let u = self.sel.fresh();
-        self.sel.loc.insert(u, Loc::Uniform(29 + c));
+        let u = self.prog.fresh();
+        self.prog.loc.insert(u, Loc::Uniform(29 + c));
         let b = self.fixed(WG_BASE_REG as u8 + c);
-        Val::R(self.sel.opc(Op::Iadd, &[(u, 0), (b, 0)]), 0)
+        Val::R(self.prog.opc(Op::Iadd, &[(u, 0), (b, 0)]), 0)
     }
 
     fn workgroup_id(&mut self, c: u8) -> Val {
@@ -496,7 +496,7 @@ impl ShaderState {
             }
             nir_intrinsic_load_num_workgroups => self.num_workgroups(i),
             nir_intrinsic_vulkan_resource_index => {
-                let m = self.sel.fresh();
+                let m = self.prog.fresh();
                 self.cs.desc.insert(m, (i.get_const_index(NIR_INTRINSIC_DESC_SET), i.get_const_index(NIR_INTRINSIC_BINDING)));
                 let zero = self.vreg(Val::K(0));
                 self.sel.vec_map.insert(d, vec![(m, 0), (m, 1), zero]);
@@ -531,7 +531,7 @@ impl ShaderState {
                 let control = i.get_const_index(NIR_INTRINSIC_EXECUTION_SCOPE) != 0;
                 // One quad runs every instruction in all its lanes in order: it needs no barrier.
                 if control && ws[0] * ws[1] * ws[2] > LANES {
-                    self.sel.prog.push(BorgInstr { mnem: Op::Barrier.into(), dst: NO_DST, srcs: vec![], swz: vec![], imm: 0 });
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Barrier.into(), dst: NO_DST, srcs: vec![], swz: vec![], imm: 0 });
                 }
             }
             nir_intrinsic_load_shared | nir_intrinsic_store_shared => self.shared_access(i),
@@ -699,17 +699,17 @@ impl ShaderState {
                 return;
             }
         };
-        let old = self.sel.fresh();
+        let old = self.prog.fresh();
         let srcs = match cmp {
             // AMOCAS compares with rd and returns the old word in it.
             Some(c) => {
-                self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: old, srcs: vec![c.0, c.0], swz: vec![c.1, c.1], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: old, srcs: vec![c.0, c.0], swz: vec![c.1, c.1], imm: 0 });
                 vec![(a.0, a.1), x, (old, 0)]
             }
             None => vec![(a.0, a.1), x],
         };
         let (srcs, swz): (Vec<u32>, Vec<u8>) = srcs.into_iter().unzip();
-        self.sel.prog.push(BorgInstr { mnem: amo.into(), dst: old, srcs, swz, imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: amo.into(), dst: old, srcs, swz, imm: 0 });
         self.set(d, &[Val::R(old, 0)]);
     }
 }
@@ -744,8 +744,8 @@ unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) 
     }
     cx.select_entry(entry);
     let mut prog = std::mem::take(&mut cx.cs.prologue);
-    prog.append(&mut cx.sel.prog);
-    cx.sel.prog = prog;
+    prog.append(&mut cx.prog.instrs);
+    cx.prog.instrs = prog;
     cx.check_selected()?;
     cx.sys_reads();
     if compact {
@@ -764,12 +764,12 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
     reserved.extend([30u8, 31, 12, 13, 14]);
     // TEX writes rd..rd+3: one block for every TEX.
     let mut forced = HashMap::default();
-    if !cx.tex_dsts.is_empty() {
+    if !cx.prog.tex_dsts.is_empty() {
         let rd = (0..=20u8).rev().find(|&r| (r..r + 4).all(|x| !reserved.contains(&x))).ok_or(OUT_OF_REGISTERS)?;
-        forced.extend(cx.tex_dsts.iter().map(|&t| (t, rd)));
+        forced.extend(cx.prog.tex_dsts.iter().map(|&t| (t, rd)));
         reserved.extend(rd + 1..rd + 4);
     }
-    let n = cx.sel.prog.iter().filter(|i| crate::emit::emits(i.mnem)).count();
+    let n = cx.prog.instrs.iter().filter(|i| crate::emit::emits(i.mnem)).count();
     if n > MAX_WORDS {
         return Err(format!("{n} instructions exceed the {MAX_WORDS}-word program limit"));
     }

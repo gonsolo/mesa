@@ -1,10 +1,8 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
-//! ShaderState, the compile state of one shader, and the Selector that creates its instructions.
-use crate::{Comp, CompMap, Producers};
+//! ShaderState, the compile state of one shader, and the state selection keeps to itself.
+use crate::{Comp, CompMap, Producers, Program};
 use crate::config::Flags;
-use crate::opcodes::Op;
-use crate::Mnem;
 use crate::consts::{ConstPool, Window};
 use compiler::bindings::*;
 use crate::{HashMap, HashSet};
@@ -28,20 +26,11 @@ pub struct DrawOutputs {
     /// Further values the outputs keep live.
     pub roots: Vec<u32>,
 }
-/// Creates virtual registers and instructions, and holds the program.
+/// Selection's own state: each NIR def's values and the caches that build a value once.
+#[derive(Default)]
 pub struct Selector {
     /// Each NIR def's components as values.
     pub vec_map: CompMap,
-    /// The selected program.
-    pub prog: Vec<crate::BorgInstr>,
-    /// The next virtual register; they start at 1,000,000, above the NIR def indices.
-    pub next_vreg: u32,
-    /// FADD and FMUL results the shader forbids fusing (NoContraction).
-    pub no_contract: crate::HashSet<u32>,
-    /// Values that live outside the allocated registers.
-    pub loc: HashMap<u32, crate::Loc>,
-    /// x0 of the RISC-V forms (Fixed(0), not the raster ROM's r0).
-    pub x0: Option<u32>,
     /// A compare's 0/1 integer, by the float boolean I2F made of it.
     pub int_bool: HashMap<u32, Comp>,
     /// F2I of a select's condition in the current block.
@@ -52,55 +41,6 @@ pub struct Selector {
     pub push_const_reg: HashMap<u32, u32>,
     /// After a constant-data load in this block: the word that follows and its address.
     pub const_addr_chain: Option<(i32, u32)>,
-}
-
-impl Selector {
-    pub fn new() -> Self {
-        Selector { vec_map: HashMap::default(), prog: Vec::new(), next_vreg: 1_000_000, no_contract: Default::default(), loc: HashMap::default(), x0: None, int_bool: HashMap::default(), cond_int: HashMap::default(),
-            one_vreg: None, push_const_reg: HashMap::default(), const_addr_chain: None }
-    }
-}
-
-impl Selector {
-    pub fn fresh(&mut self) -> u32 {
-        let v = self.next_vreg;
-        self.next_vreg += 1;
-        v
-    }
-    pub fn op(&mut self, mnem: impl Into<Mnem>, srcs: Vec<u32>, swz: Vec<u8>) -> u32 {
-        let dst = self.fresh();
-        self.prog.push(crate::BorgInstr { mnem: mnem.into(), dst, srcs, swz, imm: 0 });
-        dst
-    }
-    pub fn op0(&mut self, mnem: impl Into<Mnem>, srcs: Vec<u32>) -> u32 {
-        let swz = vec![0; srcs.len()];
-        self.op(mnem, srcs, swz)
-    }
-}
-
-impl Selector {
-    pub fn opc(&mut self, mnem: impl Into<Mnem>, s: &[Comp]) -> u32 {
-        let srcs = s.iter().map(|x| x.0).collect();
-        let swz = s.iter().map(|x| x.1).collect();
-        self.op(mnem, srcs, swz)
-    }
-
-    pub fn pair(&mut self, mnem: impl Into<Mnem>, x: Comp, y: Comp) -> Comp {
-        (self.opc(mnem, &[x, y]), 0)
-    }
-
-    pub fn fsub(&mut self, hi: Comp, lo: Comp) -> u32 {
-        let neg = self.opc(Op::Fneg, &[lo]);
-        self.opc(Op::Fadd, &[hi, (neg, 0)])
-    }
-
-    pub fn reg(&mut self, v: Comp) -> Comp {
-        if matches!(self.loc.get(&v.0), Some(crate::Loc::Uniform(_))) {
-            (self.opc(Op::Fmov, &[(v.0, 0)]), 0)
-        } else {
-            v
-        }
-    }
 }
 
 /// The shader stage; Other is compiled for its diagnostics only.
@@ -136,7 +76,9 @@ pub struct NirFacts {
 
 /// Compile state of one shader: selector, constant pool, window and output bookkeeping.
 pub struct ShaderState {
-    /// Creates the instructions and holds the program.
+    /// The instructions and where their values live.
+    pub prog: Program,
+    /// Selection's own state.
     pub sel: Selector,
     /// The stage's preset registers and the constants they hold.
     pub cp: ConstPool,
@@ -146,8 +88,6 @@ pub struct ShaderState {
     pub outs: DrawOutputs,
     /// What selection learns about NIR defs.
     pub nir: NirFacts,
-    /// Values the outputs read: the roots of dead-code removal and scheduling.
-    pub out_roots: Vec<u32>,
     /// Which kind of shader.
     pub stage: Stage,
     /// The driver's option word.
@@ -158,10 +98,6 @@ pub struct ShaderState {
     pub pool: Vec<u32>,
     /// nir_opt_large_constants' data, fetched a row of four words per TEX.
     pub cdata: Vec<u32>,
-    /// TEX results: each takes a block of four registers.
-    pub tex_dsts: HashSet<u32>,
-    /// FATTR results: like TEX's, component c is register rd + c.
-    pub fattr_dsts: HashSet<u32>,
     /// Why the shader is refused: the first reason, reported when the phase ends.
     pub refused: Option<String>,
     pub frag: Frag,
@@ -236,19 +172,17 @@ impl ShaderState {
 impl ShaderState {
     pub fn new(regs: &'static [u8], stage: Stage, flags: Flags) -> Self {
         ShaderState {
-            sel: Selector::new(),
+            prog: Program::new(),
+            sel: Selector::default(),
             cp: ConstPool::new(regs),
             win: if stage == Stage::Vertex { Window::vertex() } else { Window::fragment() },
             outs: DrawOutputs::default(),
             nir: NirFacts::default(),
-            out_roots: Vec::new(),
             stage,
             flags,
             skipped: Default::default(),
             pool: Vec::new(),
             cdata: Vec::new(),
-            tex_dsts: Default::default(),
-            fattr_dsts: Default::default(),
             refused: None,
             frag: Frag {
                 alpha: crate::config::env().frag_alpha || (stage == Stage::Fragment && flags.alpha_output()),
@@ -267,41 +201,5 @@ impl ShaderState {
             spill: Default::default(),
             cs: Default::default(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selector_hands_out_vregs_from_a_million() {
-        let mut s = Selector::new();
-        assert_eq!((s.fresh(), s.fresh()), (1_000_000, 1_000_001));
-    }
-
-    #[test]
-    fn op0_reads_component_zero_of_every_source() {
-        let mut s = Selector::new();
-        let d = s.op0(Op::Fadd, vec![3, 4]);
-        assert_eq!((s.prog[0].dst, s.prog[0].swz.clone()), (d, vec![0, 0]));
-    }
-
-    #[test]
-    fn fsub_negates_then_adds() {
-        let mut s = Selector::new();
-        let d = s.fsub((7, 2), (8, 1));
-        let mnems: Vec<_> = s.prog.iter().map(|i| i.mnem).collect();
-        assert_eq!(mnems, [Op::Fneg, Op::Fadd]);
-        assert_eq!((s.prog[1].dst, s.prog[1].srcs[0], s.prog[1].swz[0]), (d, 7, 2));
-    }
-
-    #[test]
-    fn reg_copies_only_uniform_operands() {
-        let mut s = Selector::new();
-        s.loc.insert(5, crate::Loc::Uniform(20));
-        assert_eq!(s.reg((6, 1)), (6, 1));
-        let (v, c) = s.reg((5, 0));
-        assert!(v != 5 && c == 0 && s.prog[0].mnem == Op::Fmov);
     }
 }

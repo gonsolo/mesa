@@ -133,12 +133,12 @@ impl ShaderState {
             let Some(s) = tex.srcs_as_slice().iter().find(|s| s.src_type == ty) else { continue };
             let (mut v, mut c) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, 0);
             if scale != 1 {
-                let (k, m) = (self.konst(scale), self.sel.fresh());
-                self.sel.prog.push(BorgInstr { mnem: Op::Imul.into(), dst: m, srcs: vec![v, k], swz: vec![c, 0], imm: 0 });
+                let (k, m) = (self.konst(scale), self.prog.fresh());
+                self.prog.instrs.push(BorgInstr { mnem: Op::Imul.into(), dst: m, srcs: vec![v, k], swz: vec![c, 0], imm: 0 });
                 (v, c) = (m, 0);
             }
-            let sum = self.sel.fresh();
-            self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: sum, srcs: vec![ctl, v], swz: vec![0, c], imm: 0 });
+            let sum = self.prog.fresh();
+            self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: sum, srcs: vec![ctl, v], swz: vec![0, c], imm: 0 });
             ctl = sum;
         }
         ctl
@@ -164,9 +164,9 @@ impl ShaderState {
     unsafe fn tex_size(&mut self, tex: &nir_tex_instr) {
         let srcs = tex.srcs_as_slice();
         let ld = srcs.iter().find(|s| s.src_type == nir_tex_src_lod).map(|s| s.src.as_def().index);
-        let wz = self.sel.next_vreg;
-        self.sel.next_vreg += 1;
-        self.sel.loc.insert(wz, Loc::Fixed(30));
+        let wz = self.prog.next_vreg;
+        self.prog.next_vreg += 1;
+        self.prog.loc.insert(wz, Loc::Fixed(30));
         self.frag.per_pixel_fixed.insert(wz);
         let (lv, lc) = match ld {
             Some(ld) => {
@@ -180,13 +180,13 @@ impl ShaderState {
             }
             None => (self.konst(0), 0u8),
         };
-        self.sel.prog.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wz, lv, wz], swz: vec![0, lc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wz, lv, wz], swz: vec![0, lc, 0], imm: 0 });
         let ctl = self.konst(3u32 << 16 | self.tex_slot(tex));
         let ctl = self.tex_dyn_slot(tex, ctl);
-        let tex_v = self.sel.next_vreg;
-        self.sel.next_vreg += 1;
-        self.sel.prog.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![wz, wz, ctl], swz: vec![0, 0, 0], imm: 0 });
-        self.tex_dsts.insert(tex_v);
+        let tex_v = self.prog.next_vreg;
+        self.prog.next_vreg += 1;
+        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![wz, wz, ctl], swz: vec![0, 0, 0], imm: 0 });
+        self.prog.tex_dsts.insert(tex_v);
         if tex.op == nir_texop_query_levels {
             self.sel.vec_map.insert(tex.def.index, vec![(tex_v, 3)]);
             return;
@@ -198,7 +198,7 @@ impl ShaderState {
         // An MS array stores a layer per sample.
         if tex.sampler_dim == GLSL_SAMPLER_DIM_MS && tex.is_array {
             let two = self.konst(2);
-            c[2] = (self.sel.opc(Op::Isrl, &[(tex_v, 2), (two, 0)]), 0);
+            c[2] = (self.prog.opc(Op::Isrl, &[(tex_v, 2), (two, 0)]), 0);
         }
         self.sel.vec_map.insert(tex.def.index, c);
     }
@@ -231,13 +231,13 @@ impl ShaderState {
         }
         let Some(off) = self.tex_offset(tex) else { return };
         let ctl = self.tex_ctl(tex, &f, off);
-        let tex_v = self.sel.next_vreg;
-        self.sel.next_vreg += 1;
-        self.sel.prog.push(BorgInstr {
+        let tex_v = self.prog.next_vreg;
+        self.prog.next_vreg += 1;
+        self.prog.instrs.push(BorgInstr {
             mnem: Op::Tex.into(), dst: tex_v, srcs: vec![ud, vd, ctl], swz: vec![uc, vc, 0],
             imm: 0,
         });
-        self.tex_dsts.insert(tex_v);
+        self.prog.tex_dsts.insert(tex_v);
         self.sel.vec_map.insert(
             tex.def.index,
             vec![(tex_v, 0), (tex_v, 1), (tex_v, 2), (tex_v, 3)],
@@ -276,9 +276,9 @@ impl ShaderState {
                 self.sel.vec_map.insert(ld, vec![(v, 0u8)]);
             }
         }
-        let wz = self.sel.next_vreg;
-        self.sel.next_vreg += 1;
-        self.sel.loc.insert(wz, Loc::Fixed(30));
+        let wz = self.prog.next_vreg;
+        self.prog.next_vreg += 1;
+        self.prog.loc.insert(wz, Loc::Fixed(30));
         self.frag.per_pixel_fixed.insert(wz);
         let (lv, lc) = if f.txl || f.bias {
             resolve_vm(&self.sel.vec_map, ld, 0)
@@ -302,7 +302,7 @@ impl ShaderState {
             Some(d) => self.scalar_of(d, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
             None => (wz, 0u8),
         };
-        self.sel.prog.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wv, lv, dv], swz: vec![wc, lc, dc], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wv, lv, dv], swz: vec![wc, lc, dc], imm: 0 });
     }
 
     /// A multisampled image is an array of its sample planes: layer = array layer * 4 + sample.
@@ -313,9 +313,9 @@ impl ShaderState {
             (Some(l), _) => {
                 let l = l.unwrap_or_else(|bits| (self.konst(bits), 0));
                 let s = self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0));
-                let (four, t, ls) = (self.konst(4), self.sel.fresh(), self.sel.fresh());
-                self.sel.prog.push(BorgInstr { mnem: Op::Imul.into(), dst: t, srcs: vec![l.0, four], swz: vec![l.1, 0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: ls, srcs: vec![t, s.0], swz: vec![0, s.1], imm: 0 });
+                let (four, t, ls) = (self.konst(4), self.prog.fresh(), self.prog.fresh());
+                self.prog.instrs.push(BorgInstr { mnem: Op::Imul.into(), dst: t, srcs: vec![l.0, four], swz: vec![l.1, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: ls, srcs: vec![t, s.0], swz: vec![0, s.1], imm: 0 });
                 (ls, 0)
             }
             (None, _) => self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
@@ -377,7 +377,7 @@ impl ShaderState {
 
     pub unsafe fn alu(&mut self, alu: &nir_alu_instr) {
         if matches!(alu.op, nir_op_fadd | nir_op_fmul) && alu.fp_math_ctrl() as u32 & nir_fp_no_contract as u32 != 0 {
-            self.sel.no_contract.insert(alu.def.index);
+            self.prog.no_contract.insert(alu.def.index);
         }
         let half = alu.def.bit_size == 16 || alu.srcs_as_slice().iter().any(|s| s.src.as_def().bit_size == 16);
         if half && !matches!(alu.op, nir_op_mov | nir_op_vec2 | nir_op_vec3 | nir_op_vec4 | nir_op_bcsel
@@ -474,9 +474,9 @@ impl ShaderState {
         let (op, srcs, swz) = if alu.op == nir_op_u2u32 {
             (Op::Iand, vec![x.0, self.konst(0xffff)], vec![x.1, 0])
         } else {
-            (Op::Ishr, vec![self.sel.opc(Op::Ishl, &[x, (c16, 0)]), c16], vec![0, 0])
+            (Op::Ishr, vec![self.prog.opc(Op::Ishl, &[x, (c16, 0)]), c16], vec![0, 0])
         };
-        self.sel.prog.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
     }
 
     /// f2f32, f2f16 and the high half of a 32-bit word.
@@ -488,7 +488,7 @@ impl ShaderState {
             nir_op_f2f16 => (Op::F2h, vec![x.0], vec![x.1]),
             _ => (Op::Isrl, vec![x.0, self.konst(16)], vec![x.1, 0]),
         };
-        self.sel.prog.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs, swz, imm: 0 });
     }
 
     /// Two 16-bit values in one word, the first in the low half.
@@ -498,9 +498,9 @@ impl ShaderState {
         let hi = resolve_vm(&self.sel.vec_map, sl[1].src.as_def().index, sl[1].swizzle[0]);
         let m = self.konst(0xffff);
         let c16 = self.konst(16);
-        let lo = self.sel.opc(Op::Iand, &[lo, (m, 0)]);
-        let hi = self.sel.opc(Op::Ishl, &[hi, (c16, 0)]);
-        self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
+        let lo = self.prog.opc(Op::Iand, &[lo, (m, 0)]);
+        let hi = self.prog.opc(Op::Ishl, &[hi, (c16, 0)]);
+        self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
     }
 
     /// A graphics condition already is 1.0 or 0.0 (comparisons below), so b2f is a copy.
@@ -516,15 +516,15 @@ impl ShaderState {
     unsafe fn negate(&mut self, alu: &nir_alu_instr) {
         let s = &alu.srcs_as_slice()[0];
         let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-        let zero = self.sel.pair(Op::Isub, x, x);
-        self.sel.prog.push(BorgInstr { mnem: Op::Isub.into(), dst: alu.def.index, srcs: vec![zero.0, x.0], swz: vec![0, x.1], imm: 0 });
+        let zero = self.prog.pair(Op::Isub, x, x);
+        self.prog.instrs.push(BorgInstr { mnem: Op::Isub.into(), dst: alu.def.index, srcs: vec![zero.0, x.0], swz: vec![0, x.1], imm: 0 });
     }
 
     /// A condition is 1.0 or 0.0, so the integer 0 or 1 is its truncation.
     unsafe fn bool_to_int(&mut self, alu: &nir_alu_instr) {
         let s = &alu.srcs_as_slice()[0];
         let (v, c) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-        self.sel.prog.push(BorgInstr { mnem: Op::F2i.into(), dst: alu.def.index, srcs: vec![v], swz: vec![c], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::F2i.into(), dst: alu.def.index, srcs: vec![v], swz: vec![c], imm: 0 });
     }
 
     /// F2H leaves the half in the low 16 bits, H2F reads only those.
@@ -532,11 +532,11 @@ impl ShaderState {
         let s = &alu.srcs_as_slice()[0];
         let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
         let y = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[1]);
-        let lo = self.sel.opc(Op::F2h, &[x]);
-        let hi = self.sel.opc(Op::F2h, &[y]);
+        let lo = self.prog.opc(Op::F2h, &[x]);
+        let hi = self.prog.opc(Op::F2h, &[y]);
         let c16 = self.konst(16);
-        let hi = self.sel.op0(Op::Ishl, vec![hi, c16]);
-        self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
+        let hi = self.prog.op0(Op::Ishl, vec![hi, c16]);
+        self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
     }
 
     /// Two halves of a word as floats.
@@ -544,9 +544,9 @@ impl ShaderState {
         let s = &alu.srcs_as_slice()[0];
         let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
         let c16 = self.konst(16);
-        let lo = self.sel.opc(Op::H2f, &[x]);
-        let y = self.sel.opc(Op::Isrl, &[x, (c16, 0)]);
-        let hi = self.sel.op0(Op::H2f, vec![y]);
+        let lo = self.prog.opc(Op::H2f, &[x]);
+        let y = self.prog.opc(Op::Isrl, &[x, (c16, 0)]);
+        let hi = self.prog.op0(Op::H2f, vec![y]);
         self.sel.vec_map.insert(alu.def.index, vec![(lo, 0), (hi, 0)]);
     }
 
@@ -555,7 +555,7 @@ impl ShaderState {
         let sl = &alu.srcs_as_slice()[0];
         let (x, xc) = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
         let m = self.konst(0x7fff_ffff);
-        self.sel.prog.push(BorgInstr { mnem: Op::Iand.into(), dst: alu.def.index, srcs: vec![x, m], swz: vec![xc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Iand.into(), dst: alu.def.index, srcs: vec![x, m], swz: vec![xc, 0], imm: 0 });
     }
 
     /// A condition is 1.0 or 0.0: its inverse is 1.0 - c.
@@ -563,10 +563,10 @@ impl ShaderState {
         let sl = &alu.srcs_as_slice()[0];
         let (x, xc) = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
         let one = self.konst(1.0f32.to_bits());
-        let n = self.sel.next_vreg;
-        self.sel.next_vreg += 1;
-        self.sel.prog.push(BorgInstr { mnem: Op::Fneg.into(), dst: n, srcs: vec![x], swz: vec![xc], imm: 0 });
-        self.sel.prog.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![n, one], swz: vec![0, 0], imm: 0 });
+        let n = self.prog.next_vreg;
+        self.prog.next_vreg += 1;
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: n, srcs: vec![x], swz: vec![xc], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![n, one], swz: vec![0, 0], imm: 0 });
     }
 
     /// ~x as x ^ 0xffffffff.
@@ -574,7 +574,7 @@ impl ShaderState {
         let sl = &alu.srcs_as_slice()[0];
         let x = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
         let m = self.konst(u32::MAX);
-        self.sel.prog.push(BorgInstr { mnem: Op::Ixor.into(), dst: alu.def.index, srcs: vec![x.0, m], swz: vec![x.1, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Ixor.into(), dst: alu.def.index, srcs: vec![x.0, m], swz: vec![x.1, 0], imm: 0 });
     }
 
     /// u2f: (x >> 1) * 2.0 + (x & 1), each half through I2F.
@@ -583,13 +583,13 @@ impl ShaderState {
         let (x, xc) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
         let c1 = self.konst(1);
         let k = self.konst(2.0f32.to_bits());
-        let v = self.sel.next_vreg;
-        self.sel.next_vreg += 5;
-        self.sel.prog.push(BorgInstr { mnem: Op::Isrl.into(), dst: v, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
-        self.sel.prog.push(BorgInstr { mnem: Op::Iand.into(), dst: v + 2, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
-        self.sel.prog.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 3, srcs: vec![v], swz: vec![0], imm: 0 });
-        self.sel.prog.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 4, srcs: vec![v + 2], swz: vec![0], imm: 0 });
-        self.sel.prog.push(BorgInstr { mnem: Op::Fmadd.into(), dst: alu.def.index, srcs: vec![v + 3, k, v + 4], swz: vec![0, 0, 0], imm: 0 });
+        let v = self.prog.next_vreg;
+        self.prog.next_vreg += 5;
+        self.prog.instrs.push(BorgInstr { mnem: Op::Isrl.into(), dst: v, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Iand.into(), dst: v + 2, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 3, srcs: vec![v], swz: vec![0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::I2f.into(), dst: v + 4, srcs: vec![v + 2], swz: vec![0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fmadd.into(), dst: alu.def.index, srcs: vec![v + 3, k, v + 4], swz: vec![0, 0, 0], imm: 0 });
     }
 
     /// An op with one Borg opcode (borg_isel); one without is recorded as skipped.
@@ -620,7 +620,7 @@ impl ShaderState {
                 self.nir.prod.insert(alu.def.index, (alu.op, pairs));
                 match keep {
                     Some(v) => { self.sel.vec_map.insert(alu.def.index, vec![v]); }
-                    None => self.sel.prog.push(BorgInstr { mnem, dst: alu.def.index, srcs, swz, imm: 0 }),
+                    None => self.prog.instrs.push(BorgInstr { mnem, dst: alu.def.index, srcs, swz, imm: 0 }),
                 }
             }
         }
@@ -640,41 +640,41 @@ impl ShaderState {
         match alu.op {
             // a < b  ->  FSTEP(b - a)
             nir_op_flt | nir_op_slt => {
-                let d = self.sel.fsub(b, a);
-                self.sel.prog.push(BorgInstr { mnem: Op::Fstep.into(), dst: alu.def.index, srcs: vec![d], swz: vec![0], imm: 0 });
+                let d = self.prog.fsub(b, a);
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: alu.def.index, srcs: vec![d], swz: vec![0], imm: 0 });
             }
             nir_op_fge | nir_op_sge => {
-                let d = self.sel.fsub(b, a);
-                let st = self.sel.next_vreg; self.sel.next_vreg += 1;
-                let nst = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Fstep.into(), dst: st, srcs: vec![d], swz: vec![0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fneg.into(), dst: nst, srcs: vec![st], swz: vec![0], imm: 0 });
+                let d = self.prog.fsub(b, a);
+                let st = self.prog.next_vreg; self.prog.next_vreg += 1;
+                let nst = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: st, srcs: vec![d], swz: vec![0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: nst, srcs: vec![st], swz: vec![0], imm: 0 });
                 let one = self.one();
-                self.sel.prog.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![one, nst], swz: vec![0, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![one, nst], swz: vec![0, 0], imm: 0 });
             }
             nir_op_fneu | nir_op_sne => {
-                let dab = self.sel.fsub(a, b);
-                let dba = self.sel.fsub(b, a);
-                let s1 = self.sel.next_vreg; self.sel.next_vreg += 1;
-                let s2 = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Fstep.into(), dst: s1, srcs: vec![dab], swz: vec![0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fstep.into(), dst: s2, srcs: vec![dba], swz: vec![0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
+                let dab = self.prog.fsub(a, b);
+                let dba = self.prog.fsub(b, a);
+                let s1 = self.prog.next_vreg; self.prog.next_vreg += 1;
+                let s2 = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s1, srcs: vec![dab], swz: vec![0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s2, srcs: vec![dba], swz: vec![0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
             }
             // a == b  ->  1 - (a != b)
             _ => {
-                let dab = self.sel.fsub(a, b);
-                let dba = self.sel.fsub(b, a);
-                let s1 = self.sel.next_vreg; self.sel.next_vreg += 1;
-                let s2 = self.sel.next_vreg; self.sel.next_vreg += 1;
-                let ne = self.sel.next_vreg; self.sel.next_vreg += 1;
-                let nne = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Fstep.into(), dst: s1, srcs: vec![dab], swz: vec![0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fstep.into(), dst: s2, srcs: vec![dba], swz: vec![0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fadd.into(), dst: ne, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
-                self.sel.prog.push(BorgInstr { mnem: Op::Fneg.into(), dst: nne, srcs: vec![ne], swz: vec![0], imm: 0 });
+                let dab = self.prog.fsub(a, b);
+                let dba = self.prog.fsub(b, a);
+                let s1 = self.prog.next_vreg; self.prog.next_vreg += 1;
+                let s2 = self.prog.next_vreg; self.prog.next_vreg += 1;
+                let ne = self.prog.next_vreg; self.prog.next_vreg += 1;
+                let nne = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s1, srcs: vec![dab], swz: vec![0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fstep.into(), dst: s2, srcs: vec![dba], swz: vec![0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: ne, srcs: vec![s1, s2], swz: vec![0, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: nne, srcs: vec![ne], swz: vec![0], imm: 0 });
                 let one = self.one();
-                self.sel.prog.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![one, nne], swz: vec![0, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fadd.into(), dst: alu.def.index, srcs: vec![one, nne], swz: vec![0, 0], imm: 0 });
             }
         }
     }
@@ -686,40 +686,40 @@ impl ShaderState {
         let b = self.operand(sl[1].src.as_def().index, sl[1].swizzle[0]);
         let lt = if matches!(alu.op, nir_op_ult | nir_op_uge) { Op::Isltu } else { Op::Islt };
         let not = |s: &mut Self, v: Comp| {
-            let d = s.sel.fresh();
-            s.sel.prog.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![v.0], swz: vec![v.1], imm: 1 });
+            let d = s.prog.fresh();
+            s.prog.instrs.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![v.0], swz: vec![v.1], imm: 1 });
             (d, 0u8)
         };
         let bits = match alu.op {
-            nir_op_ieq => self.sel.pair(Op::Iseq, a, b),
-            nir_op_ilt | nir_op_ult => self.sel.pair(lt, a, b),
+            nir_op_ieq => self.prog.pair(Op::Iseq, a, b),
+            nir_op_ilt | nir_op_ult => self.prog.pair(lt, a, b),
             nir_op_ine => {
-                let e = self.sel.pair(Op::Iseq, a, b);
+                let e = self.prog.pair(Op::Iseq, a, b);
                 not(self, e)
             }
             _ => {
-                let l = self.sel.pair(lt, a, b);
+                let l = self.prog.pair(lt, a, b);
                 not(self, l)
             }
         };
-        self.sel.prog.push(BorgInstr { mnem: Op::I2f.into(), dst: alu.def.index, srcs: vec![bits.0], swz: vec![bits.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::I2f.into(), dst: alu.def.index, srcs: vec![bits.0], swz: vec![bits.1], imm: 0 });
         self.sel.int_bool.insert(alu.def.index, bits);
     }
 
     /// A value a RISC-V instruction can read: a window word is copied to a register.
     pub(crate) fn rv_reg(&mut self, v: Comp) -> Comp {
         let (code, r) = self.window_copy(v);
-        self.sel.prog.extend(code);
+        self.prog.instrs.extend(code);
         r
     }
 
     /// x0, the zero register of ISA v2 instructions (only they may read it).
     pub(crate) fn x0(&mut self) -> Comp {
-        let z = *self.sel.x0.get_or_insert_with(|| self.sel.next_vreg);
-        if z == self.sel.next_vreg {
-            self.sel.next_vreg += 1;
+        let z = *self.prog.x0.get_or_insert_with(|| self.prog.next_vreg);
+        if z == self.prog.next_vreg {
+            self.prog.next_vreg += 1;
         }
-        self.sel.loc.insert(z, Loc::Fixed(0));
+        self.prog.loc.insert(z, Loc::Fixed(0));
         (z, 0)
     }
 
@@ -729,9 +729,9 @@ impl ShaderState {
         let sl = alu.srcs_as_slice();
         let x = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
         let y = self.operand(sl[1].src.as_def().index, sl[1].swizzle[0]);
-        let l = self.sel.opc(Op::Flog2, &[x]);
-        let m = self.sel.pair(Op::Fmul, y, (l, 0));
-        self.sel.prog.push(BorgInstr { mnem: Op::Fexp2.into(), dst: alu.def.index, srcs: vec![m.0], swz: vec![m.1], imm: 0 });
+        let l = self.prog.opc(Op::Flog2, &[x]);
+        let m = self.prog.pair(Op::Fmul, y, (l, 0));
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fexp2.into(), dst: alu.def.index, srcs: vec![m.0], swz: vec![m.1], imm: 0 });
     }
 
     unsafe fn int_minmax(&mut self, alu: &nir_alu_instr) {
@@ -745,7 +745,7 @@ impl ShaderState {
             nir_op_imax => Op::Max,
             _ => Op::Min,
         };
-        self.sel.prog.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
     }
 
     /// bitCount, findMSB, findLSB and the high halves of products: Zbb and Zmmul.
@@ -754,8 +754,8 @@ impl ShaderState {
         let x = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
         let x = self.rv_reg(x);
         let op = |s: &mut Self, mnem: Op, srcs: &[Comp], imm: u32| {
-            let d = s.sel.fresh();
-            s.sel.prog.push(BorgInstr { mnem: mnem.into(), dst: d, srcs: srcs.iter().map(|v| v.0).collect(), swz: srcs.iter().map(|v| v.1).collect(), imm });
+            let d = s.prog.fresh();
+            s.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: d, srcs: srcs.iter().map(|v| v.0).collect(), swz: srcs.iter().map(|v| v.1).collect(), imm });
             (d, 0u8)
         };
         let zero = self.x0();
@@ -825,19 +825,19 @@ impl ShaderState {
             nir_intrinsic_load_frag_coord if self.stage == Stage::Fragment => self.frag_coord(intr),
             // A point is drawn as three vertices: its index is r30 / 3.
             nir_intrinsic_load_vertex_id if self.flags.point_quads() => {
-                let idx = self.sel.fresh();
-                self.sel.loc.insert(idx, Loc::Fixed(30));
+                let idx = self.prog.fresh();
+                self.prog.loc.insert(idx, Loc::Fixed(30));
                 let (m, one) = (self.konst(0xAAAA_AAAB), self.konst(1));
-                let h = self.sel.op0(Op::Mulhu, vec![idx, m]);
-                let q = self.sel.op0(Op::Isrl, vec![h, one]);
+                let h = self.prog.op0(Op::Mulhu, vec![idx, m]);
+                let q = self.prog.op0(Op::Isrl, vec![h, one]);
                 self.sel.vec_map.insert(intr.def.index, vec![(q, 0)]);
             }
             nir_intrinsic_load_vertex_id => {
-                self.sel.loc.insert(intr.def.index, Loc::Fixed(30));
+                self.prog.loc.insert(intr.def.index, Loc::Fixed(30));
                 self.vert.vertex_id_def = Some(intr.def.index);
             }
             nir_intrinsic_load_instance_id => {
-                self.sel.loc.insert(intr.def.index, Loc::Fixed(31));
+                self.prog.loc.insert(intr.def.index, Loc::Fixed(31));
             }
             nir_intrinsic_load_input if self.stage == Stage::Vertex && self.flags.fetching() => self.vertex_fetch(intr),
             nir_intrinsic_load_ubo => self.ssbo(intr),
@@ -845,9 +845,9 @@ impl ShaderState {
             nir_intrinsic_store_output => self.store_output(intr),
             nir_intrinsic_load_scratch | nir_intrinsic_store_scratch => self.scratch(intr),
             nir_intrinsic_load_front_face => {
-                let bit = self.sel.fresh();
-                self.sel.prog.push(BorgInstr { mnem: Op::Csrrs.into(), dst: bit, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_FRONT_FACING });
-                let b = self.sel.op0(Op::I2f, vec![bit]);
+                let bit = self.prog.fresh();
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: bit, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_FRONT_FACING });
+                let b = self.prog.op0(Op::I2f, vec![bit]);
                 self.sel.vec_map.insert(intr.def.index, vec![(b, 0)]);
             }
             nir_intrinsic_terminate | nir_intrinsic_demote | nir_intrinsic_terminate_if | nir_intrinsic_demote_if
@@ -878,15 +878,15 @@ impl ShaderState {
             None => {
                 let o = self.operand(off.as_def().index, 0);
                 let c2 = self.konst(2);
-                let s = self.sel.opc(Op::Ishl, &[o, (c2, 0)]);
-                (self.sel.op0(Op::Iadd, vec![base, s]), 0)
+                let s = self.prog.opc(Op::Ishl, &[o, (c2, 0)]);
+                (self.prog.op0(Op::Iadd, vec![base, s]), 0)
             }
         };
         let n = if store { intr.get_src(0).as_def().num_components } else { intr.def.num_components } as u32;
         // Past the immediate's reach the word's address is added in.
         let (addr, imm) = if imm + 16 * n > 2047 {
             let k = self.konst(imm);
-            (self.sel.op0(Op::Iadd, vec![addr, k]), 0)
+            (self.prog.op0(Op::Iadd, vec![addr, k]), 0)
         } else {
             (addr, imm)
         };
@@ -897,12 +897,12 @@ impl ShaderState {
             let sw = if self.stage == Stage::Compute { Op::Sw } else { Op::Sws };
             for c in (0..n).filter(|c| mask >> c & 1 != 0) {
                 let x = self.operand(v, c as u8);
-                self.sel.prog.push(BorgInstr { mnem: sw.into(), dst: NO_DST, srcs: vec![addr, x.0], swz: vec![0, x.1], imm: imm + 16 * c });
+                self.prog.instrs.push(BorgInstr { mnem: sw.into(), dst: NO_DST, srcs: vec![addr, x.0], swz: vec![0, x.1], imm: imm + 16 * c });
             }
         } else {
             let comps = (0..n).map(|c| {
-                let t = self.sel.fresh();
-                self.sel.prog.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![addr], swz: vec![0], imm: imm + 16 * c });
+                let t = self.prog.fresh();
+                self.prog.instrs.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![addr], swz: vec![0], imm: imm + 16 * c });
                 (t, 0u8)
             }).collect();
             self.sel.vec_map.insert(intr.def.index, comps);
@@ -920,7 +920,7 @@ impl ShaderState {
                 _ => d,
             }
         };
-        self.sel.prog.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![c], imm: CSR_DISCARD });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![c], imm: CSR_DISCARD });
     }
 
     /// A blend's read of the destination: the colour attachment's current value at this pixel.
@@ -934,34 +934,34 @@ impl ShaderState {
         };
         match desc {
             Some((kind, layout)) if layout.iter().all(|&(_, sh, b)| sh + b <= 32) => {
-                let w = self.sel.op0(Op::Tld, vec![]);
-                let zero = self.sel.op0(Op::Isub, vec![w, w]);
+                let w = self.prog.op0(Op::Tld, vec![]);
+                let zero = self.prog.op0(Op::Isub, vec![w, w]);
                 let mut rgba: [Option<u32>; 4] = [None; 4];
                 for &(comp, sh, bits) in layout.iter() {
                     let mut f = w;
                     if sh != 0 {
                         let s = self.konst(sh);
-                        f = self.sel.op0(Op::Isrl, vec![f, s]);
+                        f = self.prog.op0(Op::Isrl, vec![f, s]);
                     }
                     if bits < 32 && (kind != 1) && sh + bits < 32 {
                         let m = self.konst((1u32 << bits) - 1);
-                        f = self.sel.op0(Op::Iand, vec![f, m]);
+                        f = self.prog.op0(Op::Iand, vec![f, m]);
                     }
                     let v = match kind {
                         0 => {
-                            let i = self.sel.op0(Op::I2f, vec![f]);
+                            let i = self.prog.op0(Op::I2f, vec![f]);
                             let inv = self.konst((1.0f32 / ((1u64 << bits) - 1) as f32).to_bits());
-                            self.sel.op0(Op::Fmul, vec![i, inv])
+                            self.prog.op0(Op::Fmul, vec![i, inv])
                         }
                         1 => {
                             // Sign-extend the field from the word itself.
                             let up = self.konst(32 - bits - sh);
-                            let a = if 32 - bits - sh != 0 { self.sel.op0(Op::Ishl, vec![w, up]) } else { w };
+                            let a = if 32 - bits - sh != 0 { self.prog.op0(Op::Ishl, vec![w, up]) } else { w };
                             let dn = self.konst(32 - bits);
-                            let s = self.sel.op0(Op::Ishr, vec![a, dn]);
-                            let i = self.sel.op0(Op::I2f, vec![s]);
+                            let s = self.prog.op0(Op::Ishr, vec![a, dn]);
+                            let i = self.prog.op0(Op::I2f, vec![s]);
                             let inv = self.konst((1.0f32 / ((1u64 << (bits - 1)) - 1) as f32).to_bits());
-                            self.sel.op0(Op::Fmul, vec![i, inv])
+                            self.prog.op0(Op::Fmul, vec![i, inv])
                         }
                         _ => f,
                     };
@@ -979,17 +979,17 @@ impl ShaderState {
             _ if self.flags.half() || self.flags.dst_half() => {
                 let nch = self.flags.half_channels();
                 let (rgba, zero) = if let Some(c) = self.frag.dst_half { c } else {
-                    let w0 = self.sel.op0(Op::Tld, vec![]);
-                    let w1 = if nch > 2 { self.sel.op0(Mnem::Tld1, vec![]) } else { w0 };
-                    let zero = self.sel.op0(Op::Isub, vec![w0, w0]);
+                    let w0 = self.prog.op0(Op::Tld, vec![]);
+                    let w1 = if nch > 2 { self.prog.op0(Mnem::Tld1, vec![]) } else { w0 };
+                    let zero = self.prog.op0(Op::Isub, vec![w0, w0]);
                     let mut rgba: [Option<u32>; 4] = [None; 4];
                     for k in 0..nch {
                         let mut h = if k < 2 { w0 } else { w1 };
                         if k % 2 == 1 {
                             let c16 = self.konst(16);
-                            h = self.sel.op0(Op::Isrl, vec![h, c16]);
+                            h = self.prog.op0(Op::Isrl, vec![h, c16]);
                         }
-                        rgba[k] = Some(self.sel.op0(Op::H2f, vec![h]));
+                        rgba[k] = Some(self.prog.op0(Op::H2f, vec![h]));
                     }
                     self.frag.dst_half = Some((rgba, zero));
                     (rgba, zero)
@@ -1014,9 +1014,9 @@ impl ShaderState {
         let raw: Vec<u32> = (0..n)
             .map(|c| {
                 let (sd, sc) = resolve_vm(&self.sel.vec_map, src, c as u8);
-                let v = self.sel.next_vreg;
-                self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: mnem.into(), dst: v, srcs: vec![sd], swz: vec![sc], imm: 0 });
+                let v = self.prog.next_vreg;
+                self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: v, srcs: vec![sd], swz: vec![sc], imm: 0 });
                 v
             })
             .collect();
@@ -1037,8 +1037,8 @@ impl ShaderState {
             self.frag.noperspective_bary
         } else {
             [5u8, 6, 7].map(|r| {
-                let v = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.loc.insert(v, Loc::Fixed(r));
+                let v = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.loc.insert(v, Loc::Fixed(r));
                 self.frag.per_pixel_fixed.insert(v);
                 v
             })
@@ -1049,23 +1049,23 @@ impl ShaderState {
         let flat = dtype != 0 && dtype & 0x80 == 0;
         let comps: Vec<Comp> = (0..n)
             .map(|c| {
-                let fattr_rd = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.fattr_dsts.insert(fattr_rd);
-                self.sel.prog.push(BorgInstr {
+                let fattr_rd = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.fattr_dsts.insert(fattr_rd);
+                self.prog.instrs.push(BorgInstr {
                     mnem: Op::Fattr.into(), dst: fattr_rd, srcs: vec![],
                     swz: vec![],
                     imm: base_index + c as u32,
                 });
                 if flat {
-                    let res = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: res, srcs: vec![fattr_rd, fattr_rd], swz: vec![0, 0], imm: 0 });
+                    let res = self.prog.next_vreg; self.prog.next_vreg += 1;
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: res, srcs: vec![fattr_rd, fattr_rd], swz: vec![0, 0], imm: 0 });
                     return (res, 0u8);
                 }
                 // The record holds a0, a1 - a0 and a2 - a0 (sout_varying): v = a0 + l1*d1 + l2*d2.
-                let t1 = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Fmadd.into(), dst: t1, srcs: vec![bary[1], fattr_rd, fattr_rd], swz: vec![0, 1, 0], imm: 0 });
-                let res = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Fmadd.into(), dst: res, srcs: vec![bary[2], fattr_rd, t1], swz: vec![0, 2, 0], imm: 0 });
+                let t1 = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fmadd.into(), dst: t1, srcs: vec![bary[1], fattr_rd, fattr_rd], swz: vec![0, 1, 0], imm: 0 });
+                let res = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fmadd.into(), dst: res, srcs: vec![bary[2], fattr_rd, t1], swz: vec![0, 2, 0], imm: 0 });
                 (res, 0u8)
             })
             .collect();
@@ -1075,22 +1075,22 @@ impl ShaderState {
     /// Varying `index` at the pixel, perspective-correct with r5-r7.
     pub(crate) fn interpolated(&mut self, index: u32) -> u32 {
         let bary = [5u8, 6, 7].map(|r| {
-            let v = self.sel.fresh();
-            self.sel.loc.insert(v, Loc::Fixed(r));
+            let v = self.prog.fresh();
+            self.prog.loc.insert(v, Loc::Fixed(r));
             self.frag.per_pixel_fixed.insert(v);
             v
         });
-        let a = self.sel.fresh();
-        self.fattr_dsts.insert(a);
-        self.sel.prog.push(BorgInstr { mnem: Op::Fattr.into(), dst: a, srcs: vec![], swz: vec![], imm: index });
-        let t1 = self.sel.op(Op::Fmadd, vec![bary[1], a, a], vec![0, 1, 0]);
-        self.sel.op(Op::Fmadd, vec![bary[2], a, t1], vec![0, 2, 0])
+        let a = self.prog.fresh();
+        self.prog.fattr_dsts.insert(a);
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fattr.into(), dst: a, srcs: vec![], swz: vec![], imm: index });
+        let t1 = self.prog.op(Op::Fmadd, vec![bary[1], a, a], vec![0, 1, 0]);
+        self.prog.op(Op::Fmadd, vec![bary[2], a, t1], vec![0, 2, 0])
     }
 
     /// A word of the triangle's record (u0-u19), through its CSR as the raster ROM reads it.
     fn record_word(&mut self, u: u8) -> u32 {
-        let t = self.sel.fresh();
-        self.sel.prog.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_UNIFORM0 + u as u32 });
+        let t = self.prog.fresh();
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_UNIFORM0 + u as u32 });
         t
     }
 
@@ -1099,93 +1099,93 @@ impl ShaderState {
     /// `wk ~ a(k+1) b(k+2) - b(k+1) a(k+2)`.
     pub(crate) fn noperspective_barycentrics(&mut self) -> [u32; 3] {
         let lam = [5u8, 6, 7].map(|r| {
-            let v = self.sel.fresh();
-            self.sel.loc.insert(v, Loc::Fixed(r));
+            let v = self.prog.fresh();
+            self.prog.loc.insert(v, Loc::Fixed(r));
             self.frag.per_pixel_fixed.insert(v);
             v
         });
         let ab = [0u8, 1, 2].map(|k| [0u8, 1].map(|c| self.record_word(3 * k + c)));
         let p = [0usize, 1, 2].map(|k| {
             let ([a1, b1], [a2, b2]) = (ab[(k + 1) % 3], ab[(k + 2) % 3]);
-            let t = self.sel.op0(Op::Fmul, vec![b1, a2]);
-            let nt = self.sel.op0(Op::Fneg, vec![t]);
-            let w = self.sel.op0(Op::Fmadd, vec![a1, b2, nt]);
-            self.sel.op0(Op::Fmul, vec![lam[k], w])
+            let t = self.prog.op0(Op::Fmul, vec![b1, a2]);
+            let nt = self.prog.op0(Op::Fneg, vec![t]);
+            let w = self.prog.op0(Op::Fmadd, vec![a1, b2, nt]);
+            self.prog.op0(Op::Fmul, vec![lam[k], w])
         });
-        let s01 = self.sel.op0(Op::Fadd, vec![p[0], p[1]]);
-        let sum = self.sel.op0(Op::Fadd, vec![s01, p[2]]);
+        let s01 = self.prog.op0(Op::Fadd, vec![p[0], p[1]]);
+        let sum = self.prog.op0(Op::Fadd, vec![s01, p[2]]);
         let one = self.konst(1.0f32.to_bits());
-        let r = self.sel.op0(Op::Frcp, vec![sum]);
-        let ns = self.sel.op0(Op::Fneg, vec![sum]);
-        let err = self.sel.op0(Op::Fmadd, vec![ns, r, one]);
-        let r = self.sel.op0(Op::Fmadd, vec![r, err, r]);
-        p.map(|x| self.sel.op0(Op::Fmul, vec![x, r]))
+        let r = self.prog.op0(Op::Frcp, vec![sum]);
+        let ns = self.prog.op0(Op::Fneg, vec![sum]);
+        let err = self.prog.op0(Op::Fmadd, vec![ns, r, one]);
+        let r = self.prog.op0(Op::Fmadd, vec![r, err, r]);
+        p.map(|x| self.prog.op0(Op::Fmul, vec![x, r]))
     }
 
     /// Barycentrics inside both the pixel and the triangle: the centre's when the centre is inside
     /// all three edges, else the first covered sample's (`Ek` there, normalized).
     pub(crate) fn centroid_barycentrics(&mut self) -> [u32; 3] {
         let fixed = |st: &mut Self, r: u8| {
-            let v = st.sel.fresh();
-            st.sel.loc.insert(v, Loc::Fixed(r));
+            let v = st.prog.fresh();
+            st.prog.loc.insert(v, Loc::Fixed(r));
             st.frag.per_pixel_fixed.insert(v);
             v
         };
         let one = self.konst(1.0f32.to_bits());
         let not = |st: &mut Self, x: u32| {
-            let n = st.sel.op0(Op::Fneg, vec![x]);
-            st.sel.op0(Op::Fadd, vec![one, n])
+            let n = st.prog.op0(Op::Fneg, vec![x]);
+            st.prog.op0(Op::Fadd, vec![one, n])
         };
         // Inside by the barycentrics (r5-r7): the planes' sign depends on the winding.
         let lam = [5u8, 6, 7].map(|r| fixed(self, r));
         let mut rest = one;
         for &lk in &lam {
-            let n = self.sel.op0(Op::Fneg, vec![lk]);
-            let out = self.sel.op0(Op::Fstep, vec![n]);
+            let n = self.prog.op0(Op::Fneg, vec![lk]);
+            let out = self.prog.op0(Op::Fstep, vec![n]);
             let inn = not(self, out);
-            rest = self.sel.op0(Op::Fmul, vec![rest, inn]);
+            rest = self.prog.op0(Op::Fmul, vec![rest, inn]);
         }
         rest = not(self, rest);
         let outside = rest;
-        let mask = self.sel.fresh();
-        self.sel.prog.push(BorgInstr { mnem: Op::Csrrs.into(), dst: mask, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_SAMPLE_MASK });
+        let mask = self.prog.fresh();
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: mask, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_SAMPLE_MASK });
         let bit1 = self.konst(1);
         let (mut ox, mut oy) = (None, None);
         for (i, (x, y)) in [(-0.125f32, -0.375f32), (0.375, -0.125), (-0.375, 0.125), (0.125, 0.375)].into_iter().enumerate() {
-            let shifted = if i == 0 { mask } else { let k = self.konst(i as u32); self.sel.op0(Op::Isrl, vec![mask, k]) };
-            let b = self.sel.op0(Op::Iand, vec![shifted, bit1]);
-            let b = self.sel.op0(Op::I2f, vec![b]);
-            let w = self.sel.op0(Op::Fmul, vec![b, rest]);
+            let shifted = if i == 0 { mask } else { let k = self.konst(i as u32); self.prog.op0(Op::Isrl, vec![mask, k]) };
+            let b = self.prog.op0(Op::Iand, vec![shifted, bit1]);
+            let b = self.prog.op0(Op::I2f, vec![b]);
+            let w = self.prog.op0(Op::Fmul, vec![b, rest]);
             if i < 3 {
                 let nb = not(self, b);
-                rest = self.sel.op0(Op::Fmul, vec![rest, nb]);
+                rest = self.prog.op0(Op::Fmul, vec![rest, nb]);
             }
             let (kx, ky) = (self.konst(x.to_bits()), self.konst(y.to_bits()));
-            ox = Some(match ox { None => self.sel.op0(Op::Fmul, vec![w, kx]), Some(o) => self.sel.op0(Op::Fmadd, vec![w, kx, o]) });
-            oy = Some(match oy { None => self.sel.op0(Op::Fmul, vec![w, ky]), Some(o) => self.sel.op0(Op::Fmadd, vec![w, ky, o]) });
+            ox = Some(match ox { None => self.prog.op0(Op::Fmul, vec![w, kx]), Some(o) => self.prog.op0(Op::Fmadd, vec![w, kx, o]) });
+            oy = Some(match oy { None => self.prog.op0(Op::Fmul, vec![w, ky]), Some(o) => self.prog.op0(Op::Fmadd, vec![w, ky, o]) });
         }
         // The planes at the sample, from the record as the raster ROM evaluates them.
         let (px, py) = (fixed(self, 30), fixed(self, 31));
-        let x = self.sel.op0(Op::Fadd, vec![px, ox.unwrap()]);
-        let y = self.sel.op0(Op::Fadd, vec![py, oy.unwrap()]);
+        let x = self.prog.op0(Op::Fadd, vec![px, ox.unwrap()]);
+        let y = self.prog.op0(Op::Fadd, vec![py, oy.unwrap()]);
         let es = [0u8, 1, 2].map(|k| {
             let (a, b, c) = (self.record_word(3 * k), self.record_word(3 * k + 1), self.record_word(3 * k + 2));
-            let t = self.sel.op0(Op::Fmadd, vec![b, y, c]);
-            self.sel.op0(Op::Fmadd, vec![a, x, t])
+            let t = self.prog.op0(Op::Fmadd, vec![b, y, c]);
+            self.prog.op0(Op::Fmadd, vec![a, x, t])
         });
-        let s01 = self.sel.op0(Op::Fadd, vec![es[0], es[1]]);
-        let sum = self.sel.op0(Op::Fadd, vec![s01, es[2]]);
+        let s01 = self.prog.op0(Op::Fadd, vec![es[0], es[1]]);
+        let sum = self.prog.op0(Op::Fadd, vec![s01, es[2]]);
         // One Newton step, as the raster ROM's: 1 - l1 - l2 must not dip below 0 inside the triangle.
-        let r = self.sel.op0(Op::Frcp, vec![sum]);
-        let ns = self.sel.op0(Op::Fneg, vec![sum]);
-        let err = self.sel.op0(Op::Fmadd, vec![ns, r, one]);
-        let r = self.sel.op0(Op::Fmadd, vec![r, err, r]);
+        let r = self.prog.op0(Op::Frcp, vec![sum]);
+        let ns = self.prog.op0(Op::Fneg, vec![sum]);
+        let err = self.prog.op0(Op::Fmadd, vec![ns, r, one]);
+        let r = self.prog.op0(Op::Fmadd, vec![r, err, r]);
         // A centre inside keeps the raster ROM's barycentrics bit for bit.
         [0usize, 1, 2].map(|k| {
-            let c = self.sel.op0(Op::Fmul, vec![es[k], r]);
-            let nl = self.sel.op0(Op::Fneg, vec![lam[k]]);
-            let d = self.sel.op0(Op::Fadd, vec![c, nl]);
-            self.sel.op0(Op::Fmadd, vec![outside, d, lam[k]])
+            let c = self.prog.op0(Op::Fmul, vec![es[k], r]);
+            let nl = self.prog.op0(Op::Fneg, vec![lam[k]]);
+            let d = self.prog.op0(Op::Fadd, vec![c, nl]);
+            self.prog.op0(Op::Fmadd, vec![outside, d, lam[k]])
         })
     }
 
@@ -1211,9 +1211,9 @@ impl ShaderState {
                             r
                         }
                     };
-                    let dst = self.sel.next_vreg;
-                    self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr {
+                    let dst = self.prog.next_vreg;
+                    self.prog.next_vreg += 1;
+                    self.prog.instrs.push(BorgInstr {
                         mnem: Op::Load.into(), dst, srcs: vec![idx_reg], swz: vec![0],
                         imm: 0,
                     });
@@ -1224,16 +1224,16 @@ impl ShaderState {
         } else if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
                             let o = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0);
             let two = self.konst(2);
-            let w = self.sel.next_vreg; self.sel.next_vreg += 1;
-            self.sel.prog.push(BorgInstr { mnem: Op::Isrl.into(), dst: w, srcs: vec![o.0, two], swz: vec![o.1, 0], imm: 0 });
+            let w = self.prog.next_vreg; self.prog.next_vreg += 1;
+            self.prog.instrs.push(BorgInstr { mnem: Op::Isrl.into(), dst: w, srcs: vec![o.0, two], swz: vec![o.1, 0], imm: 0 });
             let base_word = (intr.base() / 4) as u32 + if self.frag.push_window { PUSH_WINDOW_WORDS } else { 0 };
             let comps: Vec<Comp> = (0..intr.def.num_components as u32)
                 .map(|c| {
                     let k = self.konst(base_word + c);
-                    let addr = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: addr, srcs: vec![w, k], swz: vec![0, 0], imm: 0 });
-                    let dst = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![addr], swz: vec![0], imm: 0 });
+                    let addr = self.prog.next_vreg; self.prog.next_vreg += 1;
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: addr, srcs: vec![w, k], swz: vec![0, 0], imm: 0 });
+                    let dst = self.prog.next_vreg; self.prog.next_vreg += 1;
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![addr], swz: vec![0], imm: 0 });
                     (dst, 0u8)
                 })
                 .collect();
@@ -1283,7 +1283,7 @@ impl ShaderState {
             .map(|c| {
                 let v = match self.load_at(a0, c) { Val::R(r, k) => (r, k), Val::K(_) => unreachable!() };
                 match oob {
-                    Some(z) => { let z = self.vreg(z); (self.sel.opc(Op::CzeroNez, &[v, z]), 0) }
+                    Some(z) => { let z = self.vreg(z); (self.prog.opc(Op::CzeroNez, &[v, z]), 0) }
                     None => v,
                 }
             })
@@ -1299,14 +1299,14 @@ impl ShaderState {
         let table = match self.cs.slots.get(&u32::MAX) {
             Some(&(t, _)) => t,
             None => {
-                let (root, t) = (self.sel.fresh(), self.sel.fresh());
+                let (root, t) = (self.prog.fresh(), self.prog.fresh());
                 self.cs.prologue.push(BorgInstr { mnem: Op::Csrrs.into(), dst: root, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_ROOT });
                 self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![root], swz: vec![0], imm: 12 });
                 self.cs.slots.insert(u32::MAX, (t, 0));
                 t
             }
         };
-        let (base, lim) = (self.sel.fresh(), self.sel.fresh());
+        let (base, lim) = (self.prog.fresh(), self.prog.fresh());
         self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: base, srcs: vec![table], swz: vec![0], imm: 8 * slot });
         self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: lim, srcs: vec![table], swz: vec![0], imm: 8 * slot + 4 });
         self.cs.slots.insert(slot, (base, lim));
@@ -1318,9 +1318,9 @@ impl ShaderState {
         let comps: Vec<Comp> = [30u8, 31, 29, 8]
             .iter()
             .map(|&r| {
-                let v = self.sel.next_vreg;
-                self.sel.next_vreg += 1;
-                self.sel.loc.insert(v, Loc::Fixed(r));
+                let v = self.prog.next_vreg;
+                self.prog.next_vreg += 1;
+                self.prog.loc.insert(v, Loc::Fixed(r));
                 self.frag.per_pixel_fixed.insert(v);
                 (v, 0u8)
             })
@@ -1352,30 +1352,30 @@ impl ShaderState {
                 }
                 let o = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0);
                 let four = self.konst(4);
-                let mut row = self.sel.fresh();
-                self.sel.prog.push(BorgInstr { mnem: Op::Isrl.into(), dst: row, srcs: vec![o.0, four], swz: vec![o.1, 0], imm: 0 });
+                let mut row = self.prog.fresh();
+                self.prog.instrs.push(BorgInstr { mnem: Op::Isrl.into(), dst: row, srcs: vec![o.0, four], swz: vec![o.1, 0], imm: 0 });
                 if base / 16 != 0 {
                     let k = self.konst(base / 16);
-                    let r = self.sel.fresh();
-                    self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: r, srcs: vec![row, k], swz: vec![0, 0], imm: 0 });
+                    let r = self.prog.fresh();
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: r, srcs: vec![row, k], swz: vec![0, 0], imm: 0 });
                     row = r;
                 }
                 let slot = if self.stage == Stage::Vertex { 23 } else { 41 };
                 let ctl = self.konst((1 << 16) | (128 + slot));
-                let f = self.sel.fresh();
-                self.sel.loc.insert(f, Loc::Fixed(30));
+                let f = self.prog.fresh();
+                self.prog.loc.insert(f, Loc::Fixed(30));
                 if self.stage == Stage::Fragment {
                     self.frag.per_pixel_fixed.insert(f);
                 }
-                let zero = self.sel.fresh();
-                self.sel.prog.push(BorgInstr { mnem: Op::Isub.into(), dst: zero, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
-                let t = self.sel.fresh();
-                self.sel.prog.push(BorgInstr { mnem: Op::Tex.into(), dst: t, srcs: vec![row, zero, ctl], swz: vec![0, 0, 0], imm: 0 });
-                self.tex_dsts.insert(t);
+                let zero = self.prog.fresh();
+                self.prog.instrs.push(BorgInstr { mnem: Op::Isub.into(), dst: zero, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
+                let t = self.prog.fresh();
+                self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: t, srcs: vec![row, zero, ctl], swz: vec![0, 0, 0], imm: 0 });
+                self.prog.tex_dsts.insert(t);
                 (0..n as u8).map(|c| {
-                    let m = self.sel.fresh();
+                    let m = self.prog.fresh();
                     let k = c0 as u8 + c;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: m, srcs: vec![t, t], swz: vec![k, k], imm: 0 });
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: m, srcs: vec![t, t], swz: vec![k, k], imm: 0 });
                     (m, 0)
                 }).collect()
             }
@@ -1394,23 +1394,23 @@ impl ShaderState {
         let ctl = self.konst(ctl_bits);
         // The index register: r30 (VertexIndex) or r31 (InstanceIndex).
         let idx_reg = if loc < 16 && self.flags.instanced(loc) { 31 } else { 30 };
-        let idx = self.sel.next_vreg; self.sel.next_vreg += 1;
-        self.sel.loc.insert(idx, Loc::Fixed(idx_reg));
+        let idx = self.prog.next_vreg; self.prog.next_vreg += 1;
+        self.prog.loc.insert(idx, Loc::Fixed(idx_reg));
         // The element index i is texel (i & 4095, i >> 12) of a 4096-wide image.
-        let ty = self.sel.next_vreg; self.sel.next_vreg += 1;
-        self.sel.prog.push(BorgInstr { mnem: Op::Isrl.into(), dst: ty, srcs: vec![idx, twelve], swz: vec![0, 0], imm: 0 });
-        let hi = self.sel.next_vreg; self.sel.next_vreg += 1;
-        self.sel.prog.push(BorgInstr { mnem: Op::Ishl.into(), dst: hi, srcs: vec![ty, twelve], swz: vec![0, 0], imm: 0 });
-        let tx = self.sel.next_vreg; self.sel.next_vreg += 1;
-        self.sel.prog.push(BorgInstr { mnem: Op::Isub.into(), dst: tx, srcs: vec![idx, hi], swz: vec![0, 0], imm: 0 });
-        let tex_v = self.sel.next_vreg; self.sel.next_vreg += 1;
-        self.sel.prog.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![tx, ty, ctl], swz: vec![0, 0, 0], imm: 0 });
-        self.tex_dsts.insert(tex_v);
+        let ty = self.prog.next_vreg; self.prog.next_vreg += 1;
+        self.prog.instrs.push(BorgInstr { mnem: Op::Isrl.into(), dst: ty, srcs: vec![idx, twelve], swz: vec![0, 0], imm: 0 });
+        let hi = self.prog.next_vreg; self.prog.next_vreg += 1;
+        self.prog.instrs.push(BorgInstr { mnem: Op::Ishl.into(), dst: hi, srcs: vec![ty, twelve], swz: vec![0, 0], imm: 0 });
+        let tx = self.prog.next_vreg; self.prog.next_vreg += 1;
+        self.prog.instrs.push(BorgInstr { mnem: Op::Isub.into(), dst: tx, srcs: vec![idx, hi], swz: vec![0, 0], imm: 0 });
+        let tex_v = self.prog.next_vreg; self.prog.next_vreg += 1;
+        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![tx, ty, ctl], swz: vec![0, 0, 0], imm: 0 });
+        self.prog.tex_dsts.insert(tex_v);
         let comp0 = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u8;
         let mut comps = Vec::with_capacity(n);
         for c in 0..n {
-            let m = self.sel.next_vreg; self.sel.next_vreg += 1;
-            self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: m, srcs: vec![tex_v, tex_v],
+            let m = self.prog.next_vreg; self.prog.next_vreg += 1;
+            self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: m, srcs: vec![tex_v, tex_v],
                                   swz: vec![comp0 + c as u8, comp0 + c as u8],
                                   imm: 0, });
             comps.push((m, 0u8));
@@ -1479,17 +1479,17 @@ impl ShaderState {
                 let vid = match self.vert.vertex_id_def {
                     Some(v) => v,
                     None => {
-                        let v = self.sel.next_vreg; self.sel.next_vreg += 1;
-                        self.sel.loc.insert(v, Loc::Fixed(30));
+                        let v = self.prog.next_vreg; self.prog.next_vreg += 1;
+                        self.prog.loc.insert(v, Loc::Fixed(30));
                         v
                     }
                 };
                 let stride_v = self.konst(stride_words as u32);
-                let tmp = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Imul.into(), dst: tmp, srcs: vec![vid, stride_v], swz: vec![0, 0], imm: 0 });
+                let tmp = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Imul.into(), dst: tmp, srcs: vec![vid, stride_v], swz: vec![0, 0], imm: 0 });
                 let base_v = self.konst(base_words as u32);
-                let a = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: a, srcs: vec![tmp, base_v], swz: vec![0, 0], imm: 0 });
+                let a = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: a, srcs: vec![tmp, base_v], swz: vec![0, 0], imm: 0 });
                 a
             }
         }
@@ -1500,12 +1500,12 @@ impl ShaderState {
         let mut cur = addr;
         let comps: Vec<Comp> = (0..n)
             .map(|c| {
-                let dst = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![cur], swz: vec![0], imm: 0 });
+                let dst = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![cur], swz: vec![0], imm: 0 });
                 if c + 1 < n {
                     let one_v = self.konst(1);
-                    let next_a = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr {
+                    let next_a = self.prog.next_vreg; self.prog.next_vreg += 1;
+                    self.prog.instrs.push(BorgInstr {
                         mnem: Op::Iadd.into(), dst: next_a, srcs: vec![cur, one_v], swz: vec![0, 0],
                         imm: 0,
                     });
@@ -1516,8 +1516,8 @@ impl ShaderState {
             .collect();
         if stride_words == 0 && n > 1 {
             let one_v = self.konst(1);
-            let past = self.sel.next_vreg; self.sel.next_vreg += 1;
-            self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: past, srcs: vec![cur, one_v], swz: vec![0, 0], imm: 0 });
+            let past = self.prog.next_vreg; self.prog.next_vreg += 1;
+            self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: past, srcs: vec![cur, one_v], swz: vec![0, 0], imm: 0 });
             self.sel.const_addr_chain = Some((base_words + n as i32, past));
         }
         comps
@@ -1542,11 +1542,11 @@ impl ShaderState {
         } else if self.stage == Stage::Vertex && loc == VARYING_SLOT_POS {
             self.store_position(&comps);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_DEPTH {
-            let v = self.sel.reg(comps[0]);
+            let v = self.prog.reg(comps[0]);
             self.outs.depth = Some(v);
             self.outs.roots.push(v.0);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_SAMPLE_MASK {
-            let v = self.sel.reg(comps[0]);
+            let v = self.prog.reg(comps[0]);
             self.outs.mask = Some(v);
             self.outs.roots.push(v.0);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_STENCIL {
@@ -1582,9 +1582,9 @@ impl ShaderState {
     fn store_position(&mut self, comps: &[Comp]) {
         for (c, &v0) in comps.iter().enumerate().take(4) {
             let mut v = v0;
-            if matches!(self.sel.loc.get(&v.0), Some(Loc::Uniform(_))) {
-                let out = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v.0], swz: vec![0], imm: 0 });
+            if matches!(self.prog.loc.get(&v.0), Some(Loc::Uniform(_))) {
+                let out = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v.0], swz: vec![0], imm: 0 });
                 v = (out, 0);
             }
             self.outs.pos[c] = Some(v);
@@ -1609,11 +1609,11 @@ impl ShaderState {
             let mut vd = vd0;
             // SOUT stores a whole register: a constant in the uniform window or a block element
             // (a texture result) needs a copy.
-            if vc != 0 || matches!(self.sel.loc.get(&vd), Some(Loc::Uniform(_))) {
+            if vc != 0 || matches!(self.prog.loc.get(&vd), Some(Loc::Uniform(_))) {
                 // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
-                let zero = self.cp.zero(&mut self.sel);
-                let out = self.sel.next_vreg; self.sel.next_vreg += 1;
-                self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
+                let zero = self.cp.zero(&mut self.prog);
+                let out = self.prog.next_vreg; self.prog.next_vreg += 1;
+                self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
                 vd = out;
             }
             let index = base_index + c as u32;
@@ -1621,7 +1621,7 @@ impl ShaderState {
                 self.refuse(format!("SOUT index {index} does not fit a byte"));
             }
             if self.vert.flat_out >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0 {
-                self.sel.prog.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![vd], swz: vec![0], imm: index });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![vd], swz: vec![0], imm: index });
                 self.outs.roots.push(vd);
             } else {
                 self.sout_varying(vd, index);
@@ -1632,10 +1632,10 @@ impl ShaderState {
     /// Varying `index` of the three corners as a0, a1 - a0 and a2 - a0: the corners are lanes 0-2,
     /// so the coarse derivatives are the differences, and a constant interpolates exactly.
     pub(crate) fn sout_varying(&mut self, v: u32, index: u32) {
-        let dx = self.sel.op0(Op::Ddx, vec![v]);
-        let dy = self.sel.op0(Op::Ddy, vec![v]);
+        let dx = self.prog.op0(Op::Ddx, vec![v]);
+        let dy = self.prog.op0(Op::Ddy, vec![v]);
         for (src, corner) in [(v, 0), (dx, 2 << 8), (dy, 3 << 8)] {
-            self.sel.prog.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![src], swz: vec![0], imm: index | corner });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![src], swz: vec![0], imm: index | corner });
             self.outs.roots.push(src);
         }
     }
@@ -1662,7 +1662,7 @@ impl ShaderState {
             ],
             _ => vec![BorgInstr { imm: uniform as u32, ..i(Op::Expush.into(), NO_DST, vec![go], vec![0]) }],
         };
-        self.sel.prog.extend(seq);
+        self.prog.instrs.extend(seq);
     }
 
     /// Selects Borg instructions for the entry function in virtual registers, one NIR instruction
@@ -1685,7 +1685,7 @@ impl ShaderState {
             self.konst(0);
         }
         // Per loop: lanes still looping, lanes going round this time, and whether any lane is.
-        let lv: Vec<(u32, u32, u32)> = (0..loops.count).map(|_| (self.sel.fresh(), self.sel.fresh(), self.sel.fresh())).collect();
+        let lv: Vec<(u32, u32, u32)> = (0..loops.count).map(|_| (self.prog.fresh(), self.prog.fresh(), self.prog.fresh())).collect();
         let (redirect, phi_copies) = self.phi_webs(entry);
         for block in (*entry).iter_blocks() {
             let key = block as *const nir_block as usize;
@@ -1709,7 +1709,7 @@ impl ShaderState {
                 self.parallel_copy(c);
             }
             // After the copies, so the block's last run stays as it was.
-            self.sel.prog.extend(jump);
+            self.prog.instrs.extend(jump);
         }
     }
 
@@ -1724,7 +1724,7 @@ impl ShaderState {
             if !members.iter().any(|&d| (*d).parent_instr().as_phi().is_some()) {
                 continue;
             }
-            let regs: Vec<u32> = (0..(*members[0]).num_components).map(|_| self.sel.fresh()).collect();
+            let regs: Vec<u32> = (0..(*members[0]).num_components).map(|_| self.prog.fresh()).collect();
             for &d in members {
                 if (*d).parent_instr().as_phi().is_some() {
                     self.sel.vec_map.insert((*d).index, regs.iter().map(|&r| (r, 0)).collect());
@@ -1758,7 +1758,7 @@ impl ShaderState {
                 Some(&b) if !self.sel.vec_map.contains_key(&c) => (self.konst(b), 0),
                 _ => resolve_vm(&self.sel.vec_map, c, 0),
             });
-            self.sel.prog.push(BorgInstr {
+            self.prog.instrs.push(BorgInstr {
                 mnem: m.mnem,
                 dst: NO_DST,
                 srcs: cond.map(|c| vec![c.0]).unwrap_or_default(),
@@ -1774,14 +1774,14 @@ impl ShaderState {
         let zero = self.konst(0);
         let (clear, mnem) = if j.type_ == nir_jump_break { (vec![alive, go], Mnem::Break) } else { (vec![go], Mnem::Continue) };
         for d in clear {
-            self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: d, srcs: vec![zero, zero], swz: vec![0, 0], imm: 0 });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: d, srcs: vec![zero, zero], swz: vec![0, 0], imm: 0 });
         }
         BorgInstr { mnem, dst: NO_DST, srcs: vec![], swz: vec![], imm: id as u32 }
     }
 
     /// Selects one NIR instruction; a phi web member is then written to its web's register.
     unsafe fn select_instr(&mut self, instr: &nir_instr, redirect: &HashMap<u32, Vec<u32>>) {
-        let (start, base) = (self.sel.prog.len(), self.sel.next_vreg);
+        let (start, base) = (self.prog.instrs.len(), self.prog.next_vreg);
         if let Some(alu) = instr.as_alu() {
             self.alu(alu);
         } else if let Some(intr) = instr.as_intrinsic() {
@@ -1809,11 +1809,11 @@ impl ShaderState {
         let mut copies = vec![];
         for (c, &w) in regs.iter().enumerate() {
             let (v, vc) = self.operand(d, c as u8);
-            let fixed = self.tex_dsts.contains(&v) || self.fattr_dsts.contains(&v) || self.sel.loc.contains_key(&v);
+            let fixed = self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) || self.prog.loc.contains_key(&v);
             let cached = self.cp.zero == Some(v) || self.sel.one_vreg == Some(v) || self.sel.push_const_reg.values().any(|&r| r == v);
-            let own = (v == d || v >= base) && self.sel.prog[start..].iter().filter(|i| i.dst == v).count() == 1;
+            let own = (v == d || v >= base) && self.prog.instrs[start..].iter().filter(|i| i.dst == v).count() == 1;
             if vc == 0 && own && !fixed && !cached {
-                for i in &mut self.sel.prog[start..] {
+                for i in &mut self.prog.instrs[start..] {
                     if i.dst == v {
                         i.dst = w;
                     }
@@ -1823,8 +1823,8 @@ impl ShaderState {
                 copies.push((w, (v, vc)));
             }
         }
-        for (dst, (v, c)) in crate::block::sequence_copies(copies, &mut || self.sel.fresh()) {
-            self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
+        for (dst, (v, c)) in crate::block::sequence_copies(copies, &mut || self.prog.fresh()) {
+            self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
         }
         self.sel.vec_map.insert(d, regs.iter().map(|&w| (w, 0)).collect());
         self.sel.const_addr_chain = None;
@@ -1832,8 +1832,8 @@ impl ShaderState {
     /// Phi copies on one edge: the pairs (destination, source) as one sequence of copies.
     fn parallel_copy(&mut self, copies: &[(u32, u32, u8)]) {
         let pairs = copies.iter().map(|&(d, s, c)| (d, self.operand(s, c))).collect();
-        for (dst, (v, c)) in crate::block::sequence_copies(pairs, &mut || self.sel.fresh()) {
-            self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
+        for (dst, (v, c)) in crate::block::sequence_copies(pairs, &mut || self.prog.fresh()) {
+            self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
         }
     }
     /// Gives each fragment output a register of its own where the value lives elsewhere (a
@@ -1844,18 +1844,18 @@ impl ShaderState {
         let Some((v, comp)) = self.outs.frag[c] else { continue };
         // A TEX result block (r20-r23) or FATTR block is not the output register: copy that too;
         // so is a value that already is another channel's output.
-        if seen.insert(v) && self.sel.prog.iter().any(|i| i.dst == v) && !self.tex_dsts.contains(&v) && !self.fattr_dsts.contains(&v) {
+        if seen.insert(v) && self.prog.instrs.iter().any(|i| i.dst == v) && !self.prog.tex_dsts.contains(&v) && !self.prog.fattr_dsts.contains(&v) {
             continue;
         }
-        let out = self.sel.next_vreg;
-        self.sel.next_vreg += 1;
-        if self.tex_dsts.contains(&v) || self.fattr_dsts.contains(&v) {
-            self.sel.prog.push(BorgInstr { mnem: Op::Ior.into(), dst: out, srcs: vec![v, v], swz: vec![comp, comp], imm: 0 });
+        let out = self.prog.next_vreg;
+        self.prog.next_vreg += 1;
+        if self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) {
+            self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: out, srcs: vec![v, v], swz: vec![comp, comp], imm: 0 });
         } else {
-            self.sel.prog.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v], swz: vec![comp], imm: 0 });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v], swz: vec![comp], imm: 0 });
         }
         self.outs.frag[c] = Some((out, 0));
-        self.out_roots.push(out);
+        self.prog.out_roots.push(out);
     }
     
     }
@@ -1863,12 +1863,12 @@ impl ShaderState {
     pub fn csr_frag_outputs(&mut self) {
         for c in 0..4 {
             if let Some((v, comp)) = self.outs.frag[c] {
-                self.sel.prog.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_C0 + c as u32 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_C0 + c as u32 });
             }
         }
         for (o, csr) in [(self.outs.depth, CSR_OUT_DEPTH), (self.outs.mask, CSR_SAMPLE_MASK)] {
             if let Some((v, comp)) = o {
-                self.sel.prog.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: csr });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: csr });
             }
         }
     }
@@ -1876,12 +1876,12 @@ impl ShaderState {
     pub fn csr_vert_outputs(&mut self) {
         for c in 0..4 {
             if let Some((v, comp)) = self.outs.pos[c] {
-                self.sel.prog.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_POS0 + c as u32 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_POS0 + c as u32 });
             }
         }
     }
     pub fn log_uniformity(&self) {
-    let uniform_roots: crate::HashSet<u32> = self.sel.loc
+    let uniform_roots: crate::HashSet<u32> = self.prog.loc
         .iter()
         .filter_map(|(&v, u)| match u {
             Loc::Uniform(_) => Some(v),
@@ -1889,15 +1889,15 @@ impl ShaderState {
             _ => None,
         })
         .collect();
-    let uniform = classify_uniform(&self.sel.prog, &uniform_roots);
+    let uniform = classify_uniform(&self.prog.instrs, &uniform_roots);
     if crate::config::env().dump_isa {
-        let n_uniform = self.sel.prog.iter().filter(|i| uniform.contains(&i.dst)).count();
+        let n_uniform = self.prog.instrs.iter().filter(|i| uniform.contains(&i.dst)).count();
         eprintln!(
             "borgc: uniformity — {} of {} instr(s) are primitive-uniform (hoistable)",
             n_uniform,
-            self.sel.prog.len()
+            self.prog.instrs.len()
         );
-        for i in &self.sel.prog {
+        for i in &self.prog.instrs {
             if uniform.contains(&i.dst) {
                 let s: Vec<String> = i.srcs.iter().map(|v| format!("v{v}")).collect();
                 eprintln!("borgc:   [uniform] {} v{}, {}", i.mnem, i.dst, s.join(", "));

@@ -34,10 +34,10 @@ impl Emitter<'_> {
     fn operand(&self, s: u32, c: u8) -> (u8, bool) {
         let (cx, alloc) = (self.cx, self.alloc);
         // TEX and FATTR results: component c is rd + c.
-        if cx.tex_dsts.contains(&s) || cx.fattr_dsts.contains(&s) {
+        if cx.prog.tex_dsts.contains(&s) || cx.prog.fattr_dsts.contains(&s) {
             return (alloc.get(&s).map_or(0, |&r| r + c), false);
         }
-        match cx.sel.loc.get(&s) {
+        match cx.prog.loc.get(&s) {
             Some(&Loc::Uniform(idx)) => (idx, true),
             Some(&Loc::Fixed(reg)) => (reg, false),
             _ => (*alloc.get(&s).unwrap_or(&0), false),
@@ -69,9 +69,9 @@ impl Emitter<'_> {
 
 pub fn encode_program(cx: &ShaderState, alloc: &HashMap<u32, u8>) -> Encoded {
     let mut e = Emitter { cx, alloc, words: Vec::new(), bad: 0 };
-    let regions = uniform_regions(&cx.sel.prog);
-    let (labels, far, addr) = branch_layout(&cx.sel.prog, 0, &regions);
-    for (k, i) in cx.sel.prog.iter().enumerate() {
+    let regions = uniform_regions(&cx.prog.instrs);
+    let (labels, far, addr) = branch_layout(&cx.prog.instrs, 0, &regions);
+    for (k, i) in cx.prog.instrs.iter().enumerate() {
         debug_assert!(e.bad > 0 || e.words.len() == addr[k]);
         let rd = *alloc.get(&i.dst).unwrap_or(&0);
         match i.mnem {
@@ -240,7 +240,7 @@ pub fn build_blob(
     } else {
         vec![]
     };
-    let num_varyings: u8 = cx.sel.prog
+    let num_varyings: u8 = cx.prog.instrs
         .iter()
         .filter(|i| i.mnem == Op::Sout)
         .map(|i| (i.imm & 0xFF) as u8 + 1)
