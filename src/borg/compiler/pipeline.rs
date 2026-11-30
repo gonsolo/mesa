@@ -1,6 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! The compile steps in order (start, outputs, optimise, assemble) and the passes between them.
+use crate::Comp;
 use crate::block::block_starts;
 use crate::emit::{build_blob, encode_program, Encoded};
 use crate::fixed::{allocate, fixed_regs};
@@ -310,7 +311,7 @@ impl ShaderState {
     }
 
     /// The RISC-V immediate form of an integer op with one small constant operand.
-    fn imm_op(&self, i: &BorgInstr) -> Option<(Op, (u32, u8), u32)> {
+    fn imm_op(&self, i: &BorgInstr) -> Option<(Op, Comp, u32)> {
         let Mnem::Op(op) = i.mnem else { return None };
         if i.srcs.len() != 2 {
             return None;
@@ -427,7 +428,7 @@ impl ShaderState {
                             let (tb, sb) = (word(self, &mut out, 1), word(self, &mut out, 2));
                             let (code, c) = self.window_copy((i.srcs[2], i.swz[2]));
                             out.extend(code);
-                            let mut op = |s: &mut Self, m: Op, srcs: Vec<(u32, u8)>, imm: u32| {
+                            let mut op = |s: &mut Self, m: Op, srcs: Vec<Comp>, imm: u32| {
                                 let d = s.sel.fresh();
                                 let (srcs, swz) = srcs.into_iter().unzip();
                                 out.push(BorgInstr { mnem: m.into(), dst: d, srcs, swz, imm });

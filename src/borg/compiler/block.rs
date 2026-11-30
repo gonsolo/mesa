@@ -1,6 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Blocks, the CFG, live ranges and next-use distances of a selected program.
+use crate::Comp;
 use crate::opcodes::Op;
 use crate::{BorgInstr, Mnem, NO_DST};
 use compiler::cfg::{CFGBuilder, CFG};
@@ -378,7 +379,7 @@ pub(crate) fn live_ranges(prog: &[BorgInstr]) -> HashMap<u32, (usize, usize)> {
 
 /// Parallel copies, which all read before any writes, in an order that keeps that: a copy whose
 /// destination another still reads waits, and a cycle goes through a temporary.
-pub(crate) fn sequence_copies(mut todo: Vec<(u32, (u32, u8))>, fresh: &mut dyn FnMut() -> u32) -> Vec<(u32, (u32, u8))> {
+pub(crate) fn sequence_copies(mut todo: Vec<(u32, Comp)>, fresh: &mut dyn FnMut() -> u32) -> Vec<(u32, Comp)> {
     todo.retain(|&(d, s)| s != (d, 0));
     let mut out = vec![];
     while !todo.is_empty() {

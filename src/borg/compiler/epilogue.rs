@@ -1,6 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Fragment epilogues: colour packed for the attachment format, several targets, point quads.
+use crate::Comp;
 use crate::state::ShaderState;
 use crate::config::Flags;
 use crate::{BorgInstr, Loc, NO_DST};
@@ -284,7 +285,7 @@ impl ShaderState {
             });
         }
         let nwords = (total_bits + 31) / 32;
-        let mut out: [Option<(u32, u8)>; 4] = [None; 4];
+        let mut out: [Option<Comp>; 4] = [None; 4];
         if nwords <= 2 {
             for w in 0..nwords as usize {
                 out[w] = words[w].map(|v| (v, 0u8));

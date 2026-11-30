@@ -1,6 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Rewrites before allocation that leave only operand forms the hardware has.
+use crate::Comp;
 use crate::opcodes::{Op, CSR_UNIFORM0};
 use crate::state::{ShaderState, Stage};
 use crate::{BorgInstr, Loc, Mnem};
@@ -70,7 +71,7 @@ impl ShaderState {
 
     /// The bits of a window word in a register: + 0 by integer IADD (FMOV is an FMA and would
     /// change a NaN-looking integer); anything else is returned as it is.
-    pub(crate) fn window_copy(&mut self, v: (u32, u8)) -> (Vec<BorgInstr>, (u32, u8)) {
+    pub(crate) fn window_copy(&mut self, v: Comp) -> (Vec<BorgInstr>, Comp) {
         let Some(&Loc::Uniform(u)) = self.sel.loc.get(&v.0) else {
             return (Vec::new(), v);
         };

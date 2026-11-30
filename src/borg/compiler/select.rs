@@ -1,6 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Instruction selection: NIR ALU, texture and intrinsic instructions to BorgInstr.
+use crate::Comp;
 use crate::opcodes::{CSR_DISCARD, CSR_OUT_C0, CSR_OUT_DEPTH, CSR_OUT_POS0, CSR_SAMPLE_MASK};
 use crate::compute::Val;
 use crate::state::{ShaderState, Stage};
@@ -28,16 +29,16 @@ const fn window_slot(flat: u32) -> u32 {
 }
 
 fn decompose_vertex_offset(
-    vec_map: &crate::HashMap<u32, Vec<(u32, u8)>>,
-    prod: &crate::HashMap<u32, (nir_op, Vec<(u32, u8)>)>,
+    vec_map: &crate::HashMap<u32, Vec<Comp>>,
+    prod: &crate::HashMap<u32, (nir_op, Vec<Comp>)>,
     consts: &crate::HashMap<u32, u32>,
     descriptor_defs: &crate::HashSet<u32>,
     vertex_id_def: u32,
     offset_def: u32,
 ) -> Option<(i32, i32)> {
     fn walk(
-        vec_map: &crate::HashMap<u32, Vec<(u32, u8)>>,
-        prod: &crate::HashMap<u32, (nir_op, Vec<(u32, u8)>)>,
+        vec_map: &crate::HashMap<u32, Vec<Comp>>,
+        prod: &crate::HashMap<u32, (nir_op, Vec<Comp>)>,
         consts: &crate::HashMap<u32, u32>,
         descriptor_defs: &crate::HashSet<u32>,
         vertex_id_def: u32,
@@ -133,7 +134,7 @@ impl ShaderState {
         if n == 1 {
             self.consts.insert(lc.def.index, value(0));
         } else {
-            let comps: Vec<(u32, u8)> = (0..n).map(|c| (self.konst(value(c)), 0u8)).collect();
+            let comps: Vec<Comp> = (0..n).map(|c| (self.konst(value(c)), 0u8)).collect();
             self.sel.vec_map.insert(lc.def.index, comps);
         }
     }
@@ -173,7 +174,7 @@ impl ShaderState {
         let n = tex.def.num_components as usize;
         // A 1D array's second size component is its layer count, the third word.
         let one_d_array = tex.sampler_dim == GLSL_SAMPLER_DIM_1D && tex.is_array;
-        let mut c: Vec<(u32, u8)> = (0..n).map(|k| (tex_v, if one_d_array && k == 1 { 2 } else { k as u8 })).collect();
+        let mut c: Vec<Comp> = (0..n).map(|k| (tex_v, if one_d_array && k == 1 { 2 } else { k as u8 })).collect();
         // An MS array stores a layer per sample.
         if tex.sampler_dim == GLSL_SAMPLER_DIM_MS && tex.is_array {
             let two = self.konst(2);
@@ -323,7 +324,7 @@ impl ShaderState {
     }
 
     /// Component `c` of `d` as (register, component), or the constant's bits.
-    fn scalar_of(&self, d: u32, c: u8) -> Result<(u32, u8), u32> {
+    fn scalar_of(&self, d: u32, c: u8) -> Result<Comp, u32> {
         let (v, vc) = resolve_vm(&self.sel.vec_map, d, c);
         match self.scalar_const(v) {
             Some(bits) => Err(bits),
@@ -372,7 +373,7 @@ impl ShaderState {
         }
         match alu.op {
             nir_op_vec2 | nir_op_vec3 | nir_op_vec4 => {
-                let c: Vec<(u32, u8)> = alu
+                let c: Vec<Comp> = alu
                     .srcs_as_slice()
                     .iter()
                     .map(|s| (s.src.as_def().index, s.swizzle[0]))
@@ -416,7 +417,7 @@ impl ShaderState {
             | nir_op_u2u32 | nir_op_unpack_32_2x16_split_x => {
                 let s = &alu.srcs_as_slice()[0];
                 let n = alu.def.num_components as usize;
-                let c: Vec<(u32, u8)> =
+                let c: Vec<Comp> =
                     (0..n).map(|k| (s.src.as_def().index, s.swizzle[k])).collect();
                 self.sel.vec_map.insert(alu.def.index, c);
             }
@@ -595,7 +596,7 @@ impl ShaderState {
         let a = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
         let b = self.operand(sl[1].src.as_def().index, sl[1].swizzle[0]);
         let lt = if matches!(alu.op, nir_op_ult | nir_op_uge) { Op::Isltu } else { Op::Islt };
-        let not = |s: &mut Self, v: (u32, u8)| {
+        let not = |s: &mut Self, v: Comp| {
             let d = s.sel.fresh();
             s.sel.prog.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![v.0], swz: vec![v.1], imm: 1 });
             (d, 0u8)
@@ -617,14 +618,14 @@ impl ShaderState {
     }
 
     /// A value a RISC-V instruction can read: a window word is copied to a register.
-    pub(crate) fn rv_reg(&mut self, v: (u32, u8)) -> (u32, u8) {
+    pub(crate) fn rv_reg(&mut self, v: Comp) -> Comp {
         let (code, r) = self.window_copy(v);
         self.sel.prog.extend(code);
         r
     }
 
     /// x0, the zero register of ISA v2 instructions (only they may read it).
-    pub(crate) fn x0(&mut self) -> (u32, u8) {
+    pub(crate) fn x0(&mut self) -> Comp {
         let z = *self.sel.x0.get_or_insert_with(|| self.sel.next_vreg);
         if z == self.sel.next_vreg {
             self.sel.next_vreg += 1;
@@ -663,14 +664,14 @@ impl ShaderState {
         let sl = alu.srcs_as_slice();
         let x = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
         let x = self.rv_reg(x);
-        let op = |s: &mut Self, mnem: Op, srcs: &[(u32, u8)], imm: u32| {
+        let op = |s: &mut Self, mnem: Op, srcs: &[Comp], imm: u32| {
             let d = s.sel.fresh();
             s.sel.prog.push(BorgInstr { mnem: mnem.into(), dst: d, srcs: srcs.iter().map(|v| v.0).collect(), swz: srcs.iter().map(|v| v.1).collect(), imm });
             (d, 0u8)
         };
         let zero = self.x0();
         // findMSB: 31 - CLZ, which is -1 for 0 (CLZ 32); a negative signed value counts its first 0.
-        let msb = |s: &mut Self, v: (u32, u8)| {
+        let msb = |s: &mut Self, v: Comp| {
             let c = op(s, Op::Clz, &[v], 0);
             let k = op(s, Op::Addi, &[zero], 31);
             op(s, Op::Sub, &[k, c], 0)
@@ -880,7 +881,7 @@ impl ShaderState {
                 let one = self.konst(1.0f32.to_bits());
                 let comp0 = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as usize;
                 let nc = intr.def.num_components as usize;
-                let comps: Vec<(u32, u8)> = (0..nc).map(|c| {
+                let comps: Vec<Comp> = (0..nc).map(|c| {
                     let c = c + comp0;
                     (rgba[c].unwrap_or(if c == 3 { one } else { zero }), 0u8)
                 }).collect();
@@ -907,7 +908,7 @@ impl ShaderState {
                 let one = self.konst(1.0f32.to_bits());
                 let comp0 = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as usize;
                 let nc = intr.def.num_components as usize;
-                let comps: Vec<(u32, u8)> = (0..nc).map(|c| {
+                let comps: Vec<Comp> = (0..nc).map(|c| {
                     let c = c + comp0;
                     (rgba[c].unwrap_or(if c == 3 { one } else { zero }), 0u8)
                 }).collect();
@@ -930,7 +931,7 @@ impl ShaderState {
                 v
             })
             .collect();
-        let comps: Vec<(u32, u8)> = raw.into_iter().map(|v| (v, 0u8)).collect();
+        let comps: Vec<Comp> = raw.into_iter().map(|v| (v, 0u8)).collect();
         self.sel.vec_map.insert(intr.def.index, comps);
     }
 
@@ -957,7 +958,7 @@ impl ShaderState {
         // Integer varyings are flat (Vulkan): the provoking vertex's bits, not a blend.
         let dtype = if is_pc { 0x80 } else { intr.get_const_index(NIR_INTRINSIC_DEST_TYPE) };
         let flat = dtype != 0 && dtype & 0x80 == 0;
-        let comps: Vec<(u32, u8)> = (0..n)
+        let comps: Vec<Comp> = (0..n)
             .map(|c| {
                 let fattr_rd = self.sel.next_vreg; self.sel.next_vreg += 1;
                 self.fattr_dsts.insert(fattr_rd);
@@ -1105,7 +1106,7 @@ impl ShaderState {
         if let Some(dyn_off) = dyn_off {
             let base = intr.base() + dyn_off as i32 + if self.frag.push_window { PUSH_WINDOW_WORDS as i32 * 4 } else { 0 };
             let n = intr.def.num_components as usize;
-            let comps: Vec<(u32, u8)> = (0..n)
+            let comps: Vec<Comp> = (0..n)
                 .map(|c| {
                     let byte_off = base + 4 * (c as i32);
                     if byte_off % 4 != 0 {
@@ -1137,7 +1138,7 @@ impl ShaderState {
             let w = self.sel.next_vreg; self.sel.next_vreg += 1;
             self.sel.prog.push(BorgInstr { mnem: Op::Isrl.into(), dst: w, srcs: vec![o.0, two], swz: vec![o.1, 0], imm: 0 });
             let base_word = (intr.base() / 4) as u32 + if self.frag.push_window { PUSH_WINDOW_WORDS } else { 0 };
-            let comps: Vec<(u32, u8)> = (0..intr.def.num_components as u32)
+            let comps: Vec<Comp> = (0..intr.def.num_components as u32)
                 .map(|c| {
                     let k = self.konst(base_word + c);
                     let addr = self.sel.next_vreg; self.sel.next_vreg += 1;
@@ -1225,7 +1226,7 @@ impl ShaderState {
 
     /// gl_FragCoord.
     unsafe fn frag_coord(&mut self, intr: &nir_intrinsic_instr) {
-        let comps: Vec<(u32, u8)> = [30u8, 31, 29, 8]
+        let comps: Vec<Comp> = [30u8, 31, 29, 8]
             .iter()
             .map(|&r| {
                 let v = self.sel.next_vreg;
@@ -1248,7 +1249,7 @@ impl ShaderState {
             self.refuse("load_constant of a non-32-bit value");
             return;
         }
-        let comps: Vec<(u32, u8)> = match intr.get_src(0).comp_as_uint(0) {
+        let comps: Vec<Comp> = match intr.get_src(0).comp_as_uint(0) {
             Some(off) => (0..n).map(|c| {
                 let w = self.cdata.get(((base + off as u32) / 4) as usize + c).copied().unwrap_or(0);
                 (self.konst(w), 0)
@@ -1390,7 +1391,7 @@ impl ShaderState {
                 }
             };
             let mut cur = addr;
-            let comps: Vec<(u32, u8)> = (0..n)
+            let comps: Vec<Comp> = (0..n)
                 .map(|c| {
                     let dst = self.sel.next_vreg; self.sel.next_vreg += 1;
                     self.sel.prog.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![cur], swz: vec![0], imm: 0 });
@@ -1437,7 +1438,7 @@ impl ShaderState {
             let v = self.konst(bits);
             self.sel.vec_map.insert(d, vec![(v, 0u8)]);
         }
-        let comps: Vec<(u32, u8)> = (0..ncomp).map(|c| resolve_vm(&self.sel.vec_map, src, c as u8)).collect();
+        let comps: Vec<Comp> = (0..ncomp).map(|c| resolve_vm(&self.sel.vec_map, src, c as u8)).collect();
         if a2c_alpha {
             self.outs.frag[3] = Some(comps[3]);
             self.outs.roots.push(comps[3].0);

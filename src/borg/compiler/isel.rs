@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 //! The NIR ALU ops that map to one Borg opcode, and following vec_map's copies to a value.
 
+use crate::Comp;
 use crate::opcodes::Op;
 use crate::Mnem;
 use compiler::bindings::*;
@@ -9,10 +10,10 @@ use compiler::bindings::*;
 /// The value component c of d stands for, following vec_map's copies to their end. A chain is
 /// at most as long as the map; a cycle is a compiler bug.
 pub(crate) fn resolve_vm(
-    vec_map: &crate::HashMap<u32, Vec<(u32, u8)>>,
+    vec_map: &crate::HashMap<u32, Vec<Comp>>,
     d0: u32,
     c0: u8,
-) -> (u32, u8) {
+) -> Comp {
     let (mut d, mut c) = (d0, c0);
     for _ in 0..=vec_map.len() {
         match vec_map.get(&d) {
@@ -57,17 +58,17 @@ pub(crate) fn borg_isel(op: nir_op) -> Option<Mnem> {
 #[cfg(test)]
 mod tests {
     use super::resolve_vm;
-    use crate::HashMap;
+    use crate::{Comp, HashMap};
 
     #[test]
     fn follows_a_chain_longer_than_64_copies() {
-        let m: HashMap<u32, Vec<(u32, u8)>> = (0..100).map(|d| (d, vec![(d + 1, 0)])).collect();
+        let m: HashMap<u32, Vec<Comp>> = (0..100).map(|d| (d, vec![(d + 1, 0)])).collect();
         assert_eq!(resolve_vm(&m, 0, 0), (100, 0));
     }
 
     #[test]
     fn a_self_copy_ends_the_chain() {
-        let m: HashMap<u32, Vec<(u32, u8)>> = [(5, vec![(5, 0), (7, 2)])].into_iter().collect();
+        let m: HashMap<u32, Vec<Comp>> = [(5, vec![(5, 0), (7, 2)])].into_iter().collect();
         assert_eq!((resolve_vm(&m, 5, 0), resolve_vm(&m, 5, 1)), ((5, 0), (7, 2)));
     }
 }

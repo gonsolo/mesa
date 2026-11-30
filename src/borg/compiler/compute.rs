@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 //! Compute shaders: their entry point, memory windows and value tracking.
 
+use crate::Comp;
 use crate::{BorgInstr, NO_DST};
 use crate::isel::resolve_vm;
 use crate::state::ShaderState;
@@ -132,7 +133,7 @@ impl ShaderState {
     }
 
     /// A source component as a register operand; a scalar constant gets its register here.
-    pub(crate) fn operand(&mut self, d: u32, c: u8) -> (u32, u8) {
+    pub(crate) fn operand(&mut self, d: u32, c: u8) -> Comp {
         if !self.sel.vec_map.contains_key(&d) {
             if let Some(&bits) = self.consts.get(&d) {
                 return (self.konst(bits), 0);
@@ -174,7 +175,7 @@ impl ShaderState {
         }
     }
 
-    pub(crate) fn vreg(&mut self, v: Val) -> (u32, u8) {
+    pub(crate) fn vreg(&mut self, v: Val) -> Comp {
         match v {
             Val::K(b) => (self.konst(b), 0),
             Val::R(r, c) => (r, c),
@@ -226,7 +227,7 @@ impl ShaderState {
             self.consts.insert(d, *b);
             return;
         }
-        let comps: Vec<(u32, u8)> = vals.iter().map(|&v| self.vreg(v)).collect();
+        let comps: Vec<Comp> = vals.iter().map(|&v| self.vreg(v)).collect();
         self.sel.vec_map.insert(d, comps);
     }
 
@@ -261,7 +262,7 @@ impl ShaderState {
     /// `t` where the condition `c` (1.0 or 0.0) holds, else `e`, bit for bit: an arithmetic blend
     /// turns an infinity into NaN and changes integer bits.
     /// c ? t : e bit for bit: Zicond.
-    fn select(&mut self, c: (u32, u8), t: (u32, u8), e: (u32, u8)) -> u32 {
+    fn select(&mut self, c: Comp, t: Comp, e: Comp) -> u32 {
         let ci = match (self.sel.int_bool.get(&c.0), self.sel.cond_int.get(&c)) {
             (Some(&b), _) if c.1 == 0 => b,
             (_, Some(&i)) => i,

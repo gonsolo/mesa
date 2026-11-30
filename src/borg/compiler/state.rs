@@ -1,6 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! ShaderState, the compile state of one shader, and the Selector that creates its instructions.
+use crate::Comp;
 use crate::config::Flags;
 use crate::opcodes::Op;
 use crate::Mnem;
@@ -9,18 +10,18 @@ use compiler::bindings::*;
 use crate::{HashMap, HashSet};
 #[derive(Default)]
 pub struct DrawOutputs {
-    pub stores: HashMap<u32, Vec<(u32, u8)>>,
-    pub pos: [Option<(u32, u8)>; 4],
-    pub psize: Option<(u32, u8)>,
-    pub mrt: [Option<(u32, u8)>; 4],
-    pub frag: [Option<(u32, u8)>; 4],
+    pub stores: HashMap<u32, Vec<Comp>>,
+    pub pos: [Option<Comp>; 4],
+    pub psize: Option<Comp>,
+    pub mrt: [Option<Comp>; 4],
+    pub frag: [Option<Comp>; 4],
     /// gl_FragDepth and gl_SampleMask.
-    pub depth: Option<(u32, u8)>,
-    pub mask: Option<(u32, u8)>,
+    pub depth: Option<Comp>,
+    pub mask: Option<Comp>,
     pub roots: Vec<u32>,
 }
 pub struct Selector {
-    pub vec_map: HashMap<u32, Vec<(u32, u8)>>,
+    pub vec_map: HashMap<u32, Vec<Comp>>,
     pub prog: Vec<crate::BorgInstr>,
     pub next_vreg: u32,
     /// FADD and FMUL results the shader forbids fusing (NoContraction).
@@ -30,9 +31,9 @@ pub struct Selector {
     /// x0 of the RISC-V forms (Fixed(0), not the raster ROM's r0).
     pub x0: Option<u32>,
     /// A compare's 0/1 integer, by the float boolean I2F made of it.
-    pub int_bool: HashMap<u32, (u32, u8)>,
+    pub int_bool: HashMap<u32, Comp>,
     /// F2I of a select's condition in the current block.
-    pub cond_int: HashMap<(u32, u8), (u32, u8)>,
+    pub cond_int: HashMap<Comp, Comp>,
 }
 
 impl Selector {
@@ -59,22 +60,22 @@ impl Selector {
 }
 
 impl Selector {
-    pub fn opc(&mut self, mnem: impl Into<Mnem>, s: &[(u32, u8)]) -> u32 {
+    pub fn opc(&mut self, mnem: impl Into<Mnem>, s: &[Comp]) -> u32 {
         let srcs = s.iter().map(|x| x.0).collect();
         let swz = s.iter().map(|x| x.1).collect();
         self.op(mnem, srcs, swz)
     }
 
-    pub fn pair(&mut self, mnem: impl Into<Mnem>, x: (u32, u8), y: (u32, u8)) -> (u32, u8) {
+    pub fn pair(&mut self, mnem: impl Into<Mnem>, x: Comp, y: Comp) -> Comp {
         (self.opc(mnem, &[x, y]), 0)
     }
 
-    pub fn fsub(&mut self, hi: (u32, u8), lo: (u32, u8)) -> u32 {
+    pub fn fsub(&mut self, hi: Comp, lo: Comp) -> u32 {
         let neg = self.opc(Op::Fneg, &[lo]);
         self.opc(Op::Fadd, &[hi, (neg, 0)])
     }
 
-    pub fn reg(&mut self, v: (u32, u8)) -> (u32, u8) {
+    pub fn reg(&mut self, v: Comp) -> Comp {
         if matches!(self.loc.get(&v.0), Some(crate::Loc::Uniform(_))) {
             (self.opc(Op::Fmov, &[(v.0, 0)]), 0)
         } else {
@@ -118,7 +119,7 @@ pub struct ShaderState {
     /// nir_opt_large_constants' data, fetched a row of four words per TEX.
     pub cdata: Vec<u32>,
     pub res_binding: HashMap<u32, u32>,
-    pub prod: HashMap<u32, (nir_op, Vec<(u32, u8)>)>,
+    pub prod: HashMap<u32, (nir_op, Vec<Comp>)>,
     pub tex_dsts: HashSet<u32>,
     pub fattr_dsts: HashSet<u32>,
     pub one_vreg: Option<u32>,

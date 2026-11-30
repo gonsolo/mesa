@@ -30,7 +30,7 @@ mod fixed;
 mod encode;
 mod epilogue;
 mod ir;
-pub(crate) use ir::{has_effect, BorgInstr, Loc, Mnem, NO_DST};
+pub(crate) use ir::{has_effect, BorgInstr, Comp, Loc, Mnem, NO_DST};
 mod isel;
 mod legal;
 mod legalize;
