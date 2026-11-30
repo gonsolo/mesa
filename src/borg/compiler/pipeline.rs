@@ -656,7 +656,7 @@ impl ShaderState {
 mod tests {
     use crate::config::Flags;
     use crate::opcodes::Op;
-    use crate::state::{Selection, Selector, ShaderState, Stage};
+    use crate::state::{ShaderState, Stage};
     use crate::{BorgInstr, Mnem, NO_DST};
 
     fn op(op: Op, dst: u32, srcs: Vec<u32>) -> BorgInstr {
