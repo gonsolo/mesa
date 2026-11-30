@@ -1534,31 +1534,13 @@ impl ShaderState {
         if skip && !a2c_alpha {
             return;
         }
-        // A scalar constant stored directly has no register yet: give it a window word.
-        for c in 0..ncomp {
-            let d = resolve_vm(&self.sel.vec_map, src, c as u8).0;
-            let bits = match self.nir.consts.get(&d) {
-                Some(&b) if !self.sel.vec_map.contains_key(&d) => b,
-                _ => continue,
-            };
-            let v = self.konst(bits);
-            self.sel.vec_map.insert(d, vec![(v, 0u8)]);
-        }
+        self.output_consts(src, ncomp);
         let comps: Vec<Comp> = (0..ncomp).map(|c| resolve_vm(&self.sel.vec_map, src, c as u8)).collect();
         if a2c_alpha {
             self.outs.frag[3] = Some(comps[3]);
             self.outs.roots.push(comps[3].0);
         } else if self.stage == Stage::Vertex && loc == VARYING_SLOT_POS {
-            for (c, &v0) in comps.iter().enumerate().take(4) {
-                let mut v = v0;
-                if matches!(self.sel.loc.get(&v.0), Some(Loc::Uniform(_))) {
-                    let out = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v.0], swz: vec![0], imm: 0 });
-                    v = (out, 0);
-                }
-                self.outs.pos[c] = Some(v);
-                self.outs.roots.push(v.0);
-            }
+            self.store_position(&comps);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_DEPTH {
             let v = self.sel.reg(comps[0]);
             self.outs.depth = Some(v);
@@ -1572,43 +1554,81 @@ impl ShaderState {
         } else if self.stage == Stage::Fragment && self.flags.multi_target() && (4..8).contains(&loc) {
             self.outs.mrt[(loc - 4) as usize] = Some(comps[0]);
         } else if self.stage == Stage::Fragment {
-            let ncomp2 = if self.frag.alpha || self.flags.bytes_packed() { 4 } else { 3 };
-            let first = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as usize;
-            for (c, &v) in comps.iter().enumerate().filter(|&(c, _)| first + c < ncomp2) {
-                self.outs.frag[first + c] = Some(v);
-                self.outs.roots.push(v.0);
-            }
+            self.store_colour(intr, &comps);
         } else if self.stage == Stage::Vertex && loc == 12 {
             self.outs.psize = comps.first().copied();   // VARYING_SLOT_PSIZ
         } else if loc < VARYING_SLOT_VAR0 {
             // gl_PointSize and the other built-in outputs: triangles ignore them.
         } else {
-            let base_index = 4 * loc.wrapping_sub(VARYING_SLOT_VAR0) + intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u32;
-            for (c, &(vd0, vc)) in comps.iter().enumerate() {
-                let mut vd = vd0;
-                // SOUT stores a whole register: a constant in the uniform window or a block element
-                // (a texture result) needs a copy.
-                if vc != 0 || matches!(self.sel.loc.get(&vd), Some(Loc::Uniform(_))) {
-                    // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
-                    let zero = self.cp.zero(&mut self.sel);
-                    let out = self.sel.next_vreg; self.sel.next_vreg += 1;
-                    self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
-                    vd = out;
-                }
-                let index = base_index + c as u32;
-                if index >= 256 {
-                    self.refuse(format!("SOUT index {index} does not fit a byte"));
-                }
-                if self.vert.flat_out >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0 {
-                    self.sel.prog.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![vd], swz: vec![0], imm: index });
-                    self.outs.roots.push(vd);
-                } else {
-                    self.sout_varying(vd, index);
-                }
-            }
+            self.store_varying(intr, loc, &comps);
         }
         self.outs.stores.insert(loc, comps);
     }
+
+    /// A scalar constant stored directly has no register yet: give it a window word.
+    fn output_consts(&mut self, src: u32, ncomp: usize) {
+        for c in 0..ncomp {
+            let d = resolve_vm(&self.sel.vec_map, src, c as u8).0;
+            let bits = match self.nir.consts.get(&d) {
+                Some(&b) if !self.sel.vec_map.contains_key(&d) => b,
+                _ => continue,
+            };
+            let v = self.konst(bits);
+            self.sel.vec_map.insert(d, vec![(v, 0u8)]);
+        }
+    }
+
+    /// gl_Position; a component in the uniform window is copied, since the output needs a register.
+    fn store_position(&mut self, comps: &[Comp]) {
+        for (c, &v0) in comps.iter().enumerate().take(4) {
+            let mut v = v0;
+            if matches!(self.sel.loc.get(&v.0), Some(Loc::Uniform(_))) {
+                let out = self.sel.next_vreg; self.sel.next_vreg += 1;
+                self.sel.prog.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v.0], swz: vec![0], imm: 0 });
+                v = (out, 0);
+            }
+            self.outs.pos[c] = Some(v);
+            self.outs.roots.push(v.0);
+        }
+    }
+
+    /// The colour output's components, up to the ones the target stores.
+    unsafe fn store_colour(&mut self, intr: &nir_intrinsic_instr, comps: &[Comp]) {
+        let ncomp2 = if self.frag.alpha || self.flags.bytes_packed() { 4 } else { 3 };
+        let first = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as usize;
+        for (c, &v) in comps.iter().enumerate().filter(|&(c, _)| first + c < ncomp2) {
+            self.outs.frag[first + c] = Some(v);
+            self.outs.roots.push(v.0);
+        }
+    }
+
+    /// A varying, one SOUT per component; a smooth one through sout_varying.
+    unsafe fn store_varying(&mut self, intr: &nir_intrinsic_instr, loc: u32, comps: &[Comp]) {
+        let base_index = 4 * loc.wrapping_sub(VARYING_SLOT_VAR0) + intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u32;
+        for (c, &(vd0, vc)) in comps.iter().enumerate() {
+            let mut vd = vd0;
+            // SOUT stores a whole register: a constant in the uniform window or a block element
+            // (a texture result) needs a copy.
+            if vc != 0 || matches!(self.sel.loc.get(&vd), Some(Loc::Uniform(_))) {
+                // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
+                let zero = self.cp.zero(&mut self.sel);
+                let out = self.sel.next_vreg; self.sel.next_vreg += 1;
+                self.sel.prog.push(BorgInstr { mnem: Op::Iadd.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
+                vd = out;
+            }
+            let index = base_index + c as u32;
+            if index >= 256 {
+                self.refuse(format!("SOUT index {index} does not fit a byte"));
+            }
+            if self.vert.flat_out >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0 {
+                self.sel.prog.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![vd], swz: vec![0], imm: index });
+                self.outs.roots.push(vd);
+            } else {
+                self.sout_varying(vd, index);
+            }
+        }
+    }
+
     /// Varying `index` of the three corners as a0, a1 - a0 and a2 - a0: the corners are lanes 0-2,
     /// so the coarse derivatives are the differences, and a constant interpolates exactly.
     pub(crate) fn sout_varying(&mut self, v: u32, index: u32) {
