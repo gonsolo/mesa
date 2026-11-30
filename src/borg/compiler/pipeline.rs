@@ -20,6 +20,15 @@ const MAX_FRAG_WORDS: usize = 16380;
 const INTERP_MODE_NOPERSPECTIVE: u32 = 3; // glsl_interp_mode
 use crate::opcodes::Op;
 
+/// tex_addresses' state within a block: root table words loaded (word 0 is the table's address),
+/// the addresses of constant control words, and the last TEXS's operands.
+#[derive(Default)]
+struct TexAddrs {
+    cache: HashMap<u32, u32>,
+    known: HashMap<u32, (u32, u32, u32)>,
+    texs: Option<(u32, u32)>,
+}
+
 impl ShaderState {
     pub unsafe fn start(nir: *mut nir_shader, flags: Flags, out_select: i32) -> (ShaderState, *mut nir_function_impl, u32) {
         let mesa_stage = (*nir).info.stage();
@@ -365,104 +374,115 @@ impl ShaderState {
         if !self.sel.prog.iter().any(|i| matches!(i.mnem, Mnem::Op(Op::Tex | Op::Texa))) {
             return;
         }
-        let mut cache: HashMap<u32, u32> = HashMap::default();   // word of the root table -> its value
-        // A constant control word's (texture address, sampler address, rest); the last TEXS's operands.
-        let mut known: HashMap<u32, (u32, u32, u32)> = HashMap::default();
-        let mut texs: Option<(u32, u32)> = None;
+        let mut st = TexAddrs::default();
         let mut out = Vec::new();
         for (start, mut i) in block_starts(std::mem::take(&mut self.sel.prog)) {
             if start {
-                cache.clear();
-                known.clear();
-                texs = None;
+                st = TexAddrs::default();
             }
             match i.mnem {
                 // An earlier run's TEXS.
-                Mnem::Op(Op::Texs) => texs = None,
-                Mnem::Op(Op::Texa) => {
-                    for k in 0..3 {
-                        let (code, (v, c)) = self.window_copy((i.srcs[k], i.swz[k]));
-                        out.extend(code);
-                        (i.srcs[k], i.swz[k]) = (v, c);
-                    }
-                    i.mnem = Op::Texad.into();
-                }
-                Mnem::Op(Op::Tex) => {
-                    let mut word = |s: &mut Self, out: &mut Vec<BorgInstr>, w: u32| -> u32 {
-                        if let Some(&v) = cache.get(&w) {
-                            return v;
-                        }
-                        let t = match cache.get(&0) {
-                            Some(&t) => t,
-                            None => {
-                                let t = s.sel.fresh();
-                                out.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: CSR_ROOT });
-                                cache.insert(0, t);
-                                t
-                            }
-                        };
-                        let v = s.sel.fresh();
-                        out.push(BorgInstr { mnem: Op::Lw.into(), dst: v, srcs: vec![t], swz: vec![0], imm: 4 * w });
-                        cache.insert(w, v);
-                        v
-                    };
-                    let bits = self.bits_of(i.srcs[2]);
-                    let (ta, sa, rest) = match bits {
-                        Some(b) if known.contains_key(&b) => known[&b],
-                        Some(bits) => {
-                            let (tb, sb) = (word(self, &mut out, 1), word(self, &mut out, 2));
-                            let ta = self.add_const(&mut out, tb, 64 * (bits & 0xFF));
-                            let sa = self.add_const(&mut out, sb, 16 * ((bits >> 8) & 0xFF));
-                            // TEXS is no RISC-V form: r0 is a register there.
-                            let rest = if bits >> 16 == 0 {
-                                self.materialize(&mut out, 0)
-                            } else {
-                                let r = self.sel.fresh();
-                                out.push(BorgInstr { mnem: Op::Lui.into(), dst: r, srcs: vec![], swz: vec![], imm: bits >> 12 & 0xF_FFF0 });
-                                r
-                            };
-                            known.insert(bits, (ta, sa, rest));
-                            (ta, sa, rest)
-                        }
-                        None => {
-                            let (tb, sb) = (word(self, &mut out, 1), word(self, &mut out, 2));
-                            let (code, c) = self.window_copy((i.srcs[2], i.swz[2]));
-                            out.extend(code);
-                            let mut op = |s: &mut Self, m: Op, srcs: Vec<Comp>, imm: u32| {
-                                let d = s.sel.fresh();
-                                let (srcs, swz) = srcs.into_iter().unzip();
-                                out.push(BorgInstr { mnem: m.into(), dst: d, srcs, swz, imm });
-                                (d, 0u8)
-                            };
-                            let t1 = op(self, Op::Andi, vec![c], 0xFF);
-                            let t2 = op(self, Op::Slli, vec![t1], 6);
-                            let ta = op(self, Op::Add, vec![(tb, 0), t2], 0);
-                            let s1 = op(self, Op::Srli, vec![c], 8);
-                            let s2 = op(self, Op::Andi, vec![s1], 0xFF);
-                            let s3 = op(self, Op::Slli, vec![s2], 4);
-                            let sa = op(self, Op::Add, vec![(sb, 0), s3], 0);
-                            let r1 = op(self, Op::Srli, vec![c], 16);
-                            let rest = op(self, Op::Slli, vec![r1], 16);
-                            (ta.0, sa.0, rest.0)
-                        }
-                    };
-                    if texs != Some((sa, rest)) {
-                        out.push(BorgInstr { mnem: Op::Texs.into(), dst: NO_DST, srcs: vec![sa, rest], swz: vec![0, 0], imm: 0 });
-                        texs = Some((sa, rest));
-                    }
-                    for k in 0..2 {
-                        let (code, (v, c)) = self.window_copy((i.srcs[k], i.swz[k]));
-                        out.extend(code);
-                        (i.srcs[k], i.swz[k]) = (v, c);
-                    }
-                    (i.srcs[2], i.swz[2]) = (ta, 0);
-                    i.mnem = Op::Texd.into();
-                }
+                Mnem::Op(Op::Texs) => st.texs = None,
+                Mnem::Op(Op::Texa) => self.texa_direct(&mut i, &mut out),
+                Mnem::Op(Op::Tex) => self.tex_direct(&mut i, &mut out, &mut st),
                 _ => {}
             }
             out.push(i);
         }
         self.sel.prog = out;
+    }
+
+    /// TEXA as TEXAD: its three operands copied out of the window.
+    fn texa_direct(&mut self, i: &mut BorgInstr, out: &mut Vec<BorgInstr>) {
+        for k in 0..3 {
+            let (code, (v, c)) = self.window_copy((i.srcs[k], i.swz[k]));
+            out.extend(code);
+            (i.srcs[k], i.swz[k]) = (v, c);
+        }
+        i.mnem = Op::Texad.into();
+    }
+
+    /// TEX as TEXD with the texture's address, after a TEXS when the sampler or the rest changed.
+    fn tex_direct(&mut self, i: &mut BorgInstr, out: &mut Vec<BorgInstr>, st: &mut TexAddrs) {
+        let (ta, sa, rest) = match self.bits_of(i.srcs[2]) {
+            Some(b) if st.known.contains_key(&b) => st.known[&b],
+            Some(bits) => {
+                let a = self.const_tex_addrs(out, &mut st.cache, bits);
+                st.known.insert(bits, a);
+                a
+            }
+            None => self.dynamic_tex_addrs(out, &mut st.cache, (i.srcs[2], i.swz[2])),
+        };
+        if st.texs != Some((sa, rest)) {
+            out.push(BorgInstr { mnem: Op::Texs.into(), dst: NO_DST, srcs: vec![sa, rest], swz: vec![0, 0], imm: 0 });
+            st.texs = Some((sa, rest));
+        }
+        for k in 0..2 {
+            let (code, (v, c)) = self.window_copy((i.srcs[k], i.swz[k]));
+            out.extend(code);
+            (i.srcs[k], i.swz[k]) = (v, c);
+        }
+        (i.srcs[2], i.swz[2]) = (ta, 0);
+        i.mnem = Op::Texd.into();
+    }
+
+    /// Word `w` of the root table, loaded once per block.
+    fn root_word(&mut self, out: &mut Vec<BorgInstr>, cache: &mut HashMap<u32, u32>, w: u32) -> u32 {
+        if let Some(&v) = cache.get(&w) {
+            return v;
+        }
+        let t = match cache.get(&0) {
+            Some(&t) => t,
+            None => {
+                let t = self.sel.fresh();
+                out.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: CSR_ROOT });
+                cache.insert(0, t);
+                t
+            }
+        };
+        let v = self.sel.fresh();
+        out.push(BorgInstr { mnem: Op::Lw.into(), dst: v, srcs: vec![t], swz: vec![0], imm: 4 * w });
+        cache.insert(w, v);
+        v
+    }
+
+    /// The texture address, sampler address and rest of a constant control word.
+    fn const_tex_addrs(&mut self, out: &mut Vec<BorgInstr>, cache: &mut HashMap<u32, u32>, bits: u32) -> (u32, u32, u32) {
+        let (tb, sb) = (self.root_word(out, cache, 1), self.root_word(out, cache, 2));
+        let ta = self.add_const(out, tb, 64 * (bits & 0xFF));
+        let sa = self.add_const(out, sb, 16 * ((bits >> 8) & 0xFF));
+        // TEXS is no RISC-V form: r0 is a register there.
+        let rest = if bits >> 16 == 0 {
+            self.materialize(out, 0)
+        } else {
+            let r = self.sel.fresh();
+            out.push(BorgInstr { mnem: Op::Lui.into(), dst: r, srcs: vec![], swz: vec![], imm: bits >> 12 & 0xF_FFF0 });
+            r
+        };
+        (ta, sa, rest)
+    }
+
+    /// The same for a control word computed at run time.
+    fn dynamic_tex_addrs(&mut self, out: &mut Vec<BorgInstr>, cache: &mut HashMap<u32, u32>, ctl: Comp) -> (u32, u32, u32) {
+        let (tb, sb) = (self.root_word(out, cache, 1), self.root_word(out, cache, 2));
+        let (code, c) = self.window_copy(ctl);
+        out.extend(code);
+        let mut op = |s: &mut Self, m: Op, srcs: Vec<Comp>, imm: u32| {
+            let d = s.sel.fresh();
+            let (srcs, swz) = srcs.into_iter().unzip();
+            out.push(BorgInstr { mnem: m.into(), dst: d, srcs, swz, imm });
+            (d, 0u8)
+        };
+        let t1 = op(self, Op::Andi, vec![c], 0xFF);
+        let t2 = op(self, Op::Slli, vec![t1], 6);
+        let ta = op(self, Op::Add, vec![(tb, 0), t2], 0);
+        let s1 = op(self, Op::Srli, vec![c], 8);
+        let s2 = op(self, Op::Andi, vec![s1], 0xFF);
+        let s3 = op(self, Op::Slli, vec![s2], 4);
+        let sa = op(self, Op::Add, vec![(sb, 0), s3], 0);
+        let r1 = op(self, Op::Srli, vec![c], 16);
+        let rest = op(self, Op::Slli, vec![r1], 16);
+        (ta.0, sa.0, rest.0)
     }
 
     /// The CSR that holds what v1 keeps in a role register or window word, for this stage.
