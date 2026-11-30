@@ -138,7 +138,7 @@ impl Program {
     }
 
     pub(crate) fn fsub(&mut self, hi: Comp, lo: Comp) -> u32 {
-        self.opc(Op::Fsub, &[hi, lo])
+        self.opc(Op::FsubS, &[hi, lo])
     }
 }
 
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn op0_reads_component_zero_of_every_source() {
         let mut p = Program::new();
-        let d = p.op0(Op::Fadd, vec![3, 4]);
+        let d = p.op0(Op::FaddS, vec![3, 4]);
         assert_eq!((p.instrs[0].dst, p.instrs[0].swz.clone()), (d, vec![0, 0]));
     }
 
@@ -165,6 +165,6 @@ mod tests {
         let d = p.fsub((7, 2), (8, 1));
         assert_eq!(p.instrs.len(), 1);
         let i = &p.instrs[0];
-        assert_eq!((i.mnem, i.dst, i.srcs.clone(), i.swz.clone()), (Op::Fsub.into(), d, vec![7, 8], vec![2, 1]));
+        assert_eq!((i.mnem, i.dst, i.srcs.clone(), i.swz.clone()), (Op::FsubS.into(), d, vec![7, 8], vec![2, 1]));
     }
 }

@@ -38,39 +38,15 @@ pub(crate) fn encode(mnem: Mnem, rd: u8, rs1: u8, rs2: u8, rs3: u8) -> Option<u3
         _ => return None,
     };
     let (rd, rs1, rs2, rs3) = (rd as u32, rs1 as u32, rs2 as u32, rs3 as u32);
-    // ISA v2: register-only integer ops in RISC-V form, unless one names r0, which is x0 there.
-    let rv = match op {
-        Op::Iadd => Some(Op::Add), Op::Isub => Some(Op::Sub), Op::Ishl => Some(Op::Sll),
-        Op::Islt => Some(Op::Slt), Op::Isltu => Some(Op::Sltu), Op::Ixor => Some(Op::Xor),
-        Op::Isrl => Some(Op::Srl), Op::Ishr => Some(Op::Sra), Op::Ior => Some(Op::Or),
-        Op::Iand => Some(Op::And), Op::Imul => Some(Op::Mul), _ => None,
+    // Zfinx (B8 step 4): FNEG and FMOV are sign injections of rs1 with itself, and a float to
+    // integer conversion rounds toward zero.
+    let (op, rs2, rm) = match op {
+        Op::Fneg => (Op::FsgnjnS, rs1, 0),
+        Op::Fmov => (Op::FsgnjS, rs1, 0),
+        Op::FcvtWS | Op::FcvtWuS => (op, 0, 1),
+        Op::FcvtSW | Op::FcvtHS | Op::FcvtSH => (op, 0, 0),
+        _ => (op, rs2, 0),
     };
-    let op = match rv {
-        Some(r) if rd != 0 && rs1 != 0 && rs2 != 0 => r,
-        _ => op,
-    };
-    // Zfinx and Zhinxmin (B8 step 4): FNEG and FMOV become sign injections of rs1 with itself.
-    let fp = match op {
-        Op::Fadd => Some((Op::FaddS, rs2, 0, 0)),
-        Op::Fsub => Some((Op::FsubS, rs2, 0, 0)),
-        Op::Fmul => Some((Op::FmulS, rs2, 0, 0)),
-        Op::Fmadd => Some((Op::FmaddS, rs2, rs3, 0)),
-        Op::Fneg => Some((Op::FsgnjnS, rs1, 0, 0)),
-        Op::Fmov => Some((Op::FsgnjS, rs1, 0, 0)),
-        Op::F2i => Some((Op::FcvtWS, 0, 0, 1)),
-        Op::FcvtWuS => Some((Op::FcvtWuS, 0, 0, 1)),
-        Op::I2f => Some((Op::FcvtSW, 0, 0, 0)),
-        Op::F2h => Some((Op::FcvtHS, 0, 0, 0)),
-        Op::H2f => Some((Op::FcvtSH, 0, 0, 0)),
-        _ => None,
-    };
-    if let Some((r, rs2, rs3, rm)) = fp {
-        let three = r == Op::FmaddS;
-        let two = matches!(r, Op::FaddS | Op::FsubS | Op::FmulS | Op::FsgnjnS | Op::FsgnjS) || three;
-        if rd != 0 && rs1 != 0 && (!two || rs2 != 0) && (!three || rs3 != 0) {
-            return Some(r.encode(&Fields { rd, rs1, rs2, rs3, rm, ..Default::default() }));
-        }
-    }
     // Custom-0..3 (B8 step 15); TLD's word goes into its fine bit.
     let custom = match op {
         Op::Frcp => Some(Op::FrcpV2), Op::Frsq => Some(Op::FrsqV2), Op::Ddx => Some(Op::DdxV2),
@@ -84,7 +60,7 @@ pub(crate) fn encode(mnem: Mnem, rd: u8, rs1: u8, rs2: u8, rs3: u8) -> Option<u3
         _ => {}
     }
     // v1's major opcodes 0x00 and 0x04 are gone (B8 step 7c).
-    let w = op.encode(&Fields { rd, rs1, rs2, rs3, ..Default::default() });
+    let w = op.encode(&Fields { rd, rs1, rs2, rs3, rm, ..Default::default() });
     (!matches!(w & 0x7f, 0x00 | 0x04)).then_some(w)
 }
 
@@ -214,7 +190,7 @@ mod tests {
     #[test]
     fn half_conversions_are_zhinxmin() {
         // FCVT.H.S: funct7 0x22, rs2 0; FCVT.S.H: funct7 0x20, rs2 2; OP-FP.
-        for (m, f7, rs2) in [(Op::F2h, 0x22u32, 0u32), (Op::H2f, 0x20, 2)] {
+        for (m, f7, rs2) in [(Op::FcvtHS, 0x22u32, 0u32), (Op::FcvtSH, 0x20, 2)] {
             let w = encode(m.into(), 7, 5, 0, 0).unwrap();
             assert_eq!((w >> 25, (w >> 20) & 0x1F, (w >> 15) & 0x1F, (w >> 7) & 0x1F, w & 0x7F), (f7, rs2, 5, 7, 0x53), "{m:?}");
         }

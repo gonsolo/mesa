@@ -409,14 +409,14 @@ mod tests {
 
     fn a_loop() -> Vec<BorgInstr> {
         vec![
-            op(Op::Fadd, 1, 0),
+            op(Op::FaddS, 1, 0),
             op(Mnem::Label, NO_DST, 3),
             op(Op::Expush, NO_DST, 0),
-            op(Op::Fmul, 2, 0),
+            op(Op::FmulS, 2, 0),
             op(Op::Expop, NO_DST, 0),
             op(Op::Exany, 4, 0),
             op(Op::Brnz, NO_DST, 3),
-            op(Op::Fadd, 5, 0),
+            op(Op::FaddS, 5, 0),
         ]
     }
 
@@ -424,11 +424,11 @@ mod tests {
     fn blocks_start_at_labels_and_mask_changes_and_end_after_branches() {
         let b = blocks(a_loop());
         assert_eq!(b.iter().map(mnems).collect::<Vec<_>>(), vec![
-            vec![Mnem::Op(Op::Fadd)],
+            vec![Mnem::Op(Op::FaddS)],
             vec![Mnem::Label],
-            vec![Mnem::Op(Op::Expush), Mnem::Op(Op::Fmul)],
+            vec![Mnem::Op(Op::Expush), Mnem::Op(Op::FmulS)],
             vec![Mnem::Op(Op::Expop), Mnem::Op(Op::Exany), Mnem::Op(Op::Brnz)],
-            vec![Mnem::Op(Op::Fadd)],
+            vec![Mnem::Op(Op::FaddS)],
         ]);
         assert_eq!(b.concat().len(), a_loop().len());
     }
@@ -437,15 +437,15 @@ mod tests {
         let v = |mnem: Op, dst: u32, srcs: &[u32]| BorgInstr { mnem: mnem.into(), dst, srcs: srcs.to_vec(), swz: vec![0; srcs.len()], imm: 0 };
         // 1 = before; LABEL; 3 = 2 + 1 (2 carried: read, then written); 4 defined, used after.
         let prog = vec![
-            v(Op::Ior, 1, &[9, 9]),
-            v(Op::Ior, 2, &[9, 9]),
+            v(Op::Or, 1, &[9, 9]),
+            v(Op::Or, 2, &[9, 9]),
             op(Mnem::Label, NO_DST, 0),
-            v(Op::Iadd, 3, &[2, 1]),
-            v(Op::Ior, 2, &[3, 3]),
-            v(Op::Ior, 4, &[3, 3]),
-            v(Op::Iadd, 5, &[1, 1]),
+            v(Op::Add, 3, &[2, 1]),
+            v(Op::Or, 2, &[3, 3]),
+            v(Op::Or, 4, &[3, 3]),
+            v(Op::Add, 5, &[1, 1]),
             BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![5], swz: vec![0], imm: 0 },
-            v(Op::Iadd, 6, &[4, 4]),
+            v(Op::Add, 6, &[4, 4]),
         ];
         let r = live_ranges(&prog);
         assert_eq!(r[&1], (0, 7), "live into the loop");
@@ -465,7 +465,7 @@ mod tests {
 
     /// A loop as selection marks it: alive 1, go 2, any 3; `body` between its push and its end.
     fn in_loop(body: Vec<BorgInstr>) -> Vec<BorgInstr> {
-        let mut p = vec![m(Op::Ior, 1, &[9, 9]), m(Mnem::Label, NO_DST, &[]), m(Op::Ior, 2, &[1, 1]), m(Op::Expush, NO_DST, &[2])];
+        let mut p = vec![m(Op::Or, 1, &[9, 9]), m(Mnem::Label, NO_DST, &[]), m(Op::Or, 2, &[1, 1]), m(Op::Expush, NO_DST, &[2])];
         p.extend(body);
         p.extend([
             m(Op::Expop, NO_DST, &[]),
@@ -473,7 +473,7 @@ mod tests {
             m(Op::Exany, 3, &[]),
             m(Op::Expop, NO_DST, &[]),
             m(Op::Brnz, NO_DST, &[3]),
-            m(Op::Fadd, 8, &[]),
+            m(Op::FaddS, 8, &[]),
         ]);
         p
     }
@@ -481,14 +481,14 @@ mod tests {
     /// `if (c) { jump; }` and the REPUSH after it, with `b` under it.
     fn jump_then(jump: Mnem) -> Vec<BorgInstr> {
         vec![
-            m(Op::Fadd, 4, &[]),
+            m(Op::FaddS, 4, &[]),
             m(Op::Expush, NO_DST, &[4]),
-            m(Op::Ior, 2, &[9, 9]),
+            m(Op::Or, 2, &[9, 9]),
             m(jump, NO_DST, &[]),
             m(Op::Exelse, NO_DST, &[]),
             m(Op::Expop, NO_DST, &[]),
             m(Op::Expush, NO_DST, &[2]),
-            m(Op::Fadd, 5, &[]),
+            m(Op::FaddS, 5, &[]),
             m(Op::Expop, NO_DST, &[]),
         ]
     }
@@ -496,13 +496,13 @@ mod tests {
     #[test]
     fn an_if_goes_to_either_side_and_joins() {
         let p = vec![
-            m(Op::Fadd, 1, &[]),
+            m(Op::FaddS, 1, &[]),
             m(Op::Expush, NO_DST, &[1]),
-            m(Op::Fadd, 2, &[]),
+            m(Op::FaddS, 2, &[]),
             m(Op::Exelse, NO_DST, &[]),
-            m(Op::Fadd, 3, &[]),
+            m(Op::FaddS, 3, &[]),
             m(Op::Expop, NO_DST, &[]),
-            m(Op::Fadd, 4, &[]),
+            m(Op::FaddS, 4, &[]),
         ];
         assert_eq!(edges(&p), vec![(0, 1), (0, 2), (1, 3), (2, 3)]);
         let c = Cfg::new(&p);
@@ -511,14 +511,14 @@ mod tests {
     #[test]
     fn a_nested_if_joins_before_the_outer_else() {
         let p = vec![
-            m(Op::Fadd, 1, &[]),
+            m(Op::FaddS, 1, &[]),
             m(Op::Expush, NO_DST, &[1]),
             m(Op::Expush, NO_DST, &[1]),
-            m(Op::Fadd, 2, &[]),
+            m(Op::FaddS, 2, &[]),
             m(Op::Exelse, NO_DST, &[]),
             m(Op::Expop, NO_DST, &[]),
             m(Op::Exelse, NO_DST, &[]),
-            m(Op::Fadd, 3, &[]),
+            m(Op::FaddS, 3, &[]),
             m(Op::Expop, NO_DST, &[]),
         ];
         assert_eq!(edges(&p), vec![(0, 1), (0, 5), (1, 2), (1, 3), (2, 4), (3, 4), (4, 6), (5, 6)]);
@@ -544,14 +544,14 @@ mod tests {
     fn next_uses_take_the_nearer_side_and_end_at_a_write() {
         // 1 from before; 0: 5 = ..; 1: then reads 1 at 2; 2: else writes 1 first; 3: join reads 1.
         let p = vec![
-            m(Op::Fadd, 5, &[]),
+            m(Op::FaddS, 5, &[]),
             m(Op::Expush, NO_DST, &[9]),
-            m(Op::Fadd, 2, &[]),
-            m(Op::Fadd, 3, &[1]),
+            m(Op::FaddS, 2, &[]),
+            m(Op::FaddS, 3, &[1]),
             m(Op::Exelse, NO_DST, &[]),
-            m(Op::Fadd, 1, &[]),
+            m(Op::FaddS, 1, &[]),
             m(Op::Expop, NO_DST, &[]),
-            m(Op::Fadd, 4, &[1]),
+            m(Op::FaddS, 4, &[1]),
         ];
         let n = NextUse::new(&p).at;
         assert_eq!(n[1][&1], 2, "read in the then side");
@@ -563,8 +563,8 @@ mod tests {
     fn a_use_after_a_loop_is_far_from_inside_it() {
         // 1 read in the loop, 7 defined before it and read only after it.
         let mut p = in_loop(jump_then(Mnem::Break));
-        p.insert(0, m(Op::Fadd, 7, &[]));
-        p.push(m(Op::Fadd, 6, &[7]));
+        p.insert(0, m(Op::FaddS, 7, &[]));
+        p.push(m(Op::FaddS, 6, &[7]));
         let n = NextUse::new(&p).at;
         let after = n.len() - 1;
         assert!(n[after].contains_key(&7));
@@ -574,8 +574,8 @@ mod tests {
     #[test]
     fn a_value_carried_round_a_loop_is_near_at_its_end() {
         // 7 read, then written again, on every trip.
-        let mut p = in_loop(vec![m(Op::Fadd, 6, &[7]), m(Op::Fadd, 7, &[6])]);
-        p.insert(0, m(Op::Fadd, 7, &[]));
+        let mut p = in_loop(vec![m(Op::FaddS, 6, &[7]), m(Op::FaddS, 7, &[6])]);
+        p.insert(0, m(Op::FaddS, 7, &[]));
         let n = NextUse::new(&p).at;
         let spans = spans(&p);
         let end = (0..spans.len()).find(|&b| p[spans[b].end - 1].mnem == Op::Brnz).unwrap();
@@ -584,8 +584,8 @@ mod tests {
     #[test]
     fn a_split_in_a_loop_starts_at_the_head_for_a_value_it_enters_with() {
         // 7 from before the loop, read in its body; 6 defined and read within one trip.
-        let mut p = in_loop(vec![m(Op::Fadd, 6, &[7]), m(Op::Fadd, 5, &[6]), m(Op::Fadd, 4, &[6])]);
-        p.insert(0, m(Op::Fadd, 7, &[]));
+        let mut p = in_loop(vec![m(Op::FaddS, 6, &[7]), m(Op::FaddS, 5, &[6]), m(Op::FaddS, 4, &[6])]);
+        p.insert(0, m(Op::FaddS, 7, &[]));
         let n = NextUse::new(&p);
         let head = p.iter().position(|i| i.mnem == Mnem::Label).unwrap();
         let mid = p.iter().position(|i| i.dst == 5).unwrap();
@@ -599,7 +599,7 @@ mod tests {
         let mut p = in_loop(vec![]);
         let second: Vec<BorgInstr> = in_loop(vec![]).into_iter().skip(1).collect();
         p.extend(second);
-        p.push(m(Op::Fadd, 6, &[1]));
+        p.push(m(Op::FaddS, 6, &[1]));
         let n = NextUse::new(&p).at;
         let spans = spans(&p);
         let around = loops_around(&p, &spans);

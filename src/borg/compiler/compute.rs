@@ -89,7 +89,7 @@ impl ShaderState {
                     Some(&w) => self.konst(w.wrapping_mul(4)),
                     None => {
                         let (t, two) = (self.prog.fresh(), self.konst(2));
-                        out.push(BorgInstr { mnem: Op::Ishl.into(), dst: t, srcs: vec![a, two], swz: vec![c, 0], imm: 0 });
+                        out.push(BorgInstr { mnem: Op::Sll.into(), dst: t, srcs: vec![a, two], swz: vec![c, 0], imm: 0 });
                         t
                     }
                 };
@@ -197,28 +197,28 @@ impl Selection<'_> {
         match (a, b) {
             (Val::K(x), Val::K(y)) => Val::K(x.wrapping_add(y)),
             (Val::K(0), o) | (o, Val::K(0)) => o,
-            _ => self.bin(Op::Iadd, a, b),
+            _ => self.bin(Op::Add, a, b),
         }
     }
 
     fn mul(&mut self, a: Val, b: Val) -> Val {
         match (a, b) {
             (Val::K(x), Val::K(y)) => Val::K(x.wrapping_mul(y)),
-            _ => self.bin(Op::Imul, a, b),
+            _ => self.bin(Op::Mul, a, b),
         }
     }
 
     fn shr(&mut self, a: Val, n: u32) -> Val {
         match a {
             Val::K(x) => Val::K(x >> n),
-            _ => self.bin(Op::Isrl, a, Val::K(n)),
+            _ => self.bin(Op::Srl, a, Val::K(n)),
         }
     }
 
     fn mask(&mut self, a: Val) -> Val {
         match a {
             Val::K(x) => Val::K(x & (SLOT_BYTES - 1)),
-            _ => self.bin(Op::Iand, a, Val::K(SLOT_BYTES - 1)),
+            _ => self.bin(Op::And, a, Val::K(SLOT_BYTES - 1)),
         }
     }
 
@@ -267,7 +267,7 @@ impl Selection<'_> {
             (Some(&b), _) if c.1 == 0 => b,
             (_, Some(&i)) => i,
             _ => {
-                let i = (self.prog.opc(Op::F2i, &[c]), 0);
+                let i = (self.prog.opc(Op::FcvtWS, &[c]), 0);
                 self.sel.cond_int.insert(c, i);
                 i
             }
@@ -312,14 +312,14 @@ impl Selection<'_> {
     fn int(&mut self, mnem: Op, a: Val, b: Val) -> Val {
         match (mnem, a, b) {
             (_, Val::K(x), Val::K(y)) => Val::K(match mnem {
-                Op::Islt => ((x as i32) < (y as i32)) as u32,
-                Op::Iand => x & y,
-                Op::Ior => x | y,
+                Op::Slt => ((x as i32) < (y as i32)) as u32,
+                Op::And => x & y,
+                Op::Or => x | y,
                 _ => x ^ y,
             }),
-            (Op::Iand, Val::K(1), o) | (Op::Iand, o, Val::K(1)) | (Op::Ior, Val::K(0), o) | (Op::Ior, o, Val::K(0)) => o,
-            (Op::Iand, Val::K(0), _) | (Op::Iand, _, Val::K(0)) => Val::K(0),
-            (Op::Ior, Val::K(1), _) | (Op::Ior, _, Val::K(1)) => Val::K(1),
+            (Op::And, Val::K(1), o) | (Op::And, o, Val::K(1)) | (Op::Or, Val::K(0), o) | (Op::Or, o, Val::K(0)) => o,
+            (Op::And, Val::K(0), _) | (Op::And, _, Val::K(0)) => Val::K(0),
+            (Op::Or, Val::K(1), _) | (Op::Or, _, Val::K(1)) => Val::K(1),
             _ => self.bin(mnem, a, b),
         }
     }
@@ -336,12 +336,12 @@ impl Selection<'_> {
         let x = resolve_vm(&self.sel.vec_map, d.index, s.swizzle[0]);
         let (x, inf) = (Val::R(x.0, x.1), Val::K(0x7f80_0000));
         if d.parent_instr().as_alu().is_some_and(|p| p.op == nir_op_fabs) {
-            return (x, self.int(Op::Islt, inf, x), false, true);
+            return (x, self.int(Op::Slt, inf, x), false, true);
         }
-        let m = self.bin(Op::Iand, x, Val::K(0x7fff_ffff));
-        let sign = self.bin(Op::Ishr, x, Val::K(31));
-        let f = self.bin(Op::Ixor, m, sign);
-        (self.bin(Op::Isub, f, sign), self.int(Op::Islt, inf, m), true, true)
+        let m = self.bin(Op::And, x, Val::K(0x7fff_ffff));
+        let sign = self.bin(Op::Sra, x, Val::K(31));
+        let f = self.bin(Op::Xor, m, sign);
+        (self.bin(Op::Sub, f, sign), self.int(Op::Slt, inf, m), true, true)
     }
 
     /// Float compares on the bits: the FSTEP of a difference is wrong for NaN, equal infinities
@@ -351,8 +351,8 @@ impl Selection<'_> {
         let same = s[0].src.as_def().index == s[1].src.as_def().index && s[0].swizzle[0] == s[1].swizzle[0];
         let (ka, na, alo, ahi) = self.float_key(&s[0]);
         let (kb, nb, blo, bhi) = if same { (ka, na, alo, ahi) } else { self.float_key(&s[1]) };
-        let unord = self.int(Op::Ior, na, nb);
-        let ord = self.int(Op::Ixor, unord, Val::K(1));
+        let unord = self.int(Op::Or, na, nb);
+        let ord = self.int(Op::Xor, unord, Val::K(1));
         // NaN keys lie outside the numbers' keys: a NaN where it already makes the compare false
         // needs no mask.
         let eq_ord = if !(alo || ahi) || !(blo || bhi) { Val::K(1) } else { ord };
@@ -360,28 +360,28 @@ impl Selection<'_> {
         let ge_ord = if !ahi && !blo { Val::K(1) } else { ord };
         let r = match alu.op {
             nir_op_flt | nir_op_slt => {
-                let lt = self.int(Op::Islt, ka, kb);
-                self.int(Op::Iand, lt, lt_ord)
+                let lt = self.int(Op::Slt, ka, kb);
+                self.int(Op::And, lt, lt_ord)
             }
             nir_op_fge | nir_op_sge => {
-                let lt = self.int(Op::Islt, ka, kb);
-                let ge = self.int(Op::Ixor, lt, Val::K(1));
-                self.int(Op::Iand, ge, ge_ord)
+                let lt = self.int(Op::Slt, ka, kb);
+                let ge = self.int(Op::Xor, lt, Val::K(1));
+                self.int(Op::And, ge, ge_ord)
             }
             nir_op_feq | nir_op_seq => {
                 let eq = if same { Val::K(1) } else { self.int_eq(ka, kb) };
-                self.int(Op::Iand, eq, eq_ord)
+                self.int(Op::And, eq, eq_ord)
             }
             _ => {
                 let eq = if same { Val::K(1) } else { self.int_eq(ka, kb) };
-                let eq = self.int(Op::Iand, eq, eq_ord);
-                self.int(Op::Ixor, eq, Val::K(1))
+                let eq = self.int(Op::And, eq, eq_ord);
+                self.int(Op::Xor, eq, Val::K(1))
             }
         };
         match r {
             Val::K(b) => self.set(alu.def.index, &[Val::K(if b != 0 { 1.0f32.to_bits() } else { 0 })]),
             Val::R(v, c) => {
-                let f = self.prog.opc(Op::I2f, &[(v, c)]);
+                let f = self.prog.opc(Op::FcvtSW, &[(v, c)]);
                 self.sel.vec_map.insert(alu.def.index, vec![(f, 0)]);
             }
         }
@@ -460,7 +460,7 @@ impl Selection<'_> {
         let u = self.prog.fresh();
         self.prog.loc.insert(u, Loc::Csr(CSR_GROUP_ID_X + c as u32));
         let b = self.fixed(WG_BASE_REG as u8 + c);
-        Val::R(self.prog.opc(Op::Iadd, &[(u, 0), (b, 0)]), 0)
+        Val::R(self.prog.opc(Op::Add, &[(u, 0), (b, 0)]), 0)
     }
 
     fn workgroup_id(&mut self, c: u8) -> Val {
@@ -468,7 +468,7 @@ impl Selection<'_> {
         if !self.cs.packed || c != 0 {
             return g;
         }
-        let g = self.bin(Op::Ishl, g, Val::K(2));
+        let g = self.bin(Op::Sll, g, Val::K(2));
         let r30 = self.fixed(30);
         self.add(g, Val::R(r30, 0))
     }
@@ -494,7 +494,7 @@ impl Selection<'_> {
                 let mut v = vec![];
                 for c in 0..3u32 {
                     let sh = self.shr(Val::R(r31, 0), 10 * c);
-                    v.push(if c == 2 { sh } else { self.bin(Op::Iand, sh, Val::K(1023)) });
+                    v.push(if c == 2 { sh } else { self.bin(Op::And, sh, Val::K(1023)) });
                 }
                 self.set(d, &v);
             }
@@ -573,8 +573,8 @@ impl Selection<'_> {
             let mut x = if size == 1 { wg } else { self.mul(wg, Val::K(size)) };
             if size > 1 {
                 let r31 = self.fixed(31);
-                let sh = self.bin(Op::Isrl, Val::R(r31, 0), Val::K(10 * c as u32));
-                let lid = self.bin(Op::Iand, sh, Val::K(1023));
+                let sh = self.bin(Op::Srl, Val::R(r31, 0), Val::K(10 * c as u32));
+                let lid = self.bin(Op::And, sh, Val::K(1023));
                 x = self.add(x, lid);
             }
             v.push(x);
@@ -615,17 +615,17 @@ impl Selection<'_> {
                     let rb = self.konst(pbase);
                     let mut a = Val::R(rb, 0);
                     while r >= 16 {
-                        a = self.bin(Op::Iadd, a, Val::K(16));
+                        a = self.bin(Op::Add, a, Val::K(16));
                         r -= 16;
                     }
                     if r > 0 {
-                        a = self.bin(Op::Iadd, a, Val::K(r));
+                        a = self.bin(Op::Add, a, Val::K(r));
                     }
                     a
                 }
                 _ => {
                     let w2 = self.add(o, Val::K(base_b + 4 * c));
-                    let w2 = self.bin(Op::Iand, w2, Val::K(SLOT_BYTES - 1));
+                    let w2 = self.bin(Op::And, w2, Val::K(SLOT_BYTES - 1));
                     self.add(Val::K(pbase), w2)
                 }
             };
@@ -711,7 +711,7 @@ impl Selection<'_> {
         let srcs = match cmp {
             // AMOCAS compares with rd and returns the old word in it.
             Some(c) => {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Ior.into(), dst: old, srcs: vec![c.0, c.0], swz: vec![c.1, c.1], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: old, srcs: vec![c.0, c.0], swz: vec![c.1, c.1], imm: 0 });
                 vec![(a.0, a.1), x, (old, 0)]
             }
             None => vec![(a.0, a.1), x],

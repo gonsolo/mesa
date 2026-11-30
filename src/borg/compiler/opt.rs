@@ -337,7 +337,7 @@ pub(crate) fn fuse_fmadd(
         }
         let mut remove = vec![false; prog.len()];
         for i in 0..prog.len() {
-            if prog[i].mnem != Op::Fadd || prog[i].srcs.len() != 2 || no_contract.contains(&prog[i].dst) {
+            if prog[i].mnem != Op::FaddS || prog[i].srcs.len() != 2 || no_contract.contains(&prog[i].dst) {
                 continue;
             }
             for k in 0..2 {
@@ -345,7 +345,7 @@ pub(crate) fn fuse_fmadd(
                 let Some(&mi) = def_idx.get(&m) else { continue };
                 if mi < i
                     && !remove[mi]
-                    && prog[mi].mnem == Op::Fmul
+                    && prog[mi].mnem == Op::FmulS
                     && prog[mi].srcs.len() == 2
                     && !no_contract.contains(&m)
                     && uses.get(&m) == Some(&1)
@@ -358,7 +358,7 @@ pub(crate) fn fuse_fmadd(
                     let (sa, sb) = (prog[mi].swz[0], prog[mi].swz[1]);
                     let c = prog[i].srcs[1 - k];
                     let sc = prog[i].swz[1 - k];
-                    prog[i].mnem = Op::Fmadd.into();
+                    prog[i].mnem = Op::FmaddS.into();
                     prog[i].srcs = vec![a, b, c];
                     prog[i].swz = vec![sa, sb, sc];
                     remove[mi] = true;
@@ -408,16 +408,16 @@ mod tests {
     #[test]
     fn interleaves_two_dependent_chains() {
         // 10 -> 11 -> 12 and 20 -> 21 -> 22, from inputs 1 and 2.
-        let mut p = vec![op(Op::Fadd, 10, &[1, 1]), op(Op::Fadd, 11, &[10, 1]), op(Op::Fadd, 12, &[11, 1]),
-                         op(Op::Fadd, 20, &[2, 2]), op(Op::Fadd, 21, &[20, 2]), op(Op::Fadd, 22, &[21, 2])];
+        let mut p = vec![op(Op::FaddS, 10, &[1, 1]), op(Op::FaddS, 11, &[10, 1]), op(Op::FaddS, 12, &[11, 1]),
+                         op(Op::FaddS, 20, &[2, 2]), op(Op::FaddS, 21, &[20, 2]), op(Op::FaddS, 22, &[21, 2])];
         schedule_for_latency(&mut p, &[12, 22]);
         assert_eq!(dsts(&p), [10, 20, 11, 21, 12, 22]);
     }
 
     #[test]
     fn nothing_moves_across_a_barrier() {
-        let mut p = vec![op(Op::Fadd, 10, &[1, 1]), op(Op::Fadd, 11, &[10, 1]), op(Op::Tex, 30, &[11, 11, 11]),
-                         op(Op::Fadd, 20, &[2, 2]), op(Op::Fadd, 21, &[20, 2]), op(Op::Fadd, 22, &[1, 2])];
+        let mut p = vec![op(Op::FaddS, 10, &[1, 1]), op(Op::FaddS, 11, &[10, 1]), op(Op::Tex, 30, &[11, 11, 11]),
+                         op(Op::FaddS, 20, &[2, 2]), op(Op::FaddS, 21, &[20, 2]), op(Op::FaddS, 22, &[1, 2])];
         schedule_for_latency(&mut p, &[21, 22, 30]);
         assert_eq!(dsts(&p)[..3], [10, 11, 30]);
     }
@@ -425,8 +425,8 @@ mod tests {
     #[test]
     fn keeps_the_order_when_it_would_need_more_registers() {
         // One value live at a time as given; interleaving the chains would hold two.
-        let mut p = vec![op(Op::Fadd, 10, &[1, 1]), op(Op::Fadd, 11, &[10, 1]), op(Op::Fadd, 12, &[11, 1]),
-                         op(Op::Fadd, 20, &[2, 2]), op(Op::Fadd, 21, &[20, 2]), op(Op::Fadd, 22, &[21, 2])];
+        let mut p = vec![op(Op::FaddS, 10, &[1, 1]), op(Op::FaddS, 11, &[10, 1]), op(Op::FaddS, 12, &[11, 1]),
+                         op(Op::FaddS, 20, &[2, 2]), op(Op::FaddS, 21, &[20, 2]), op(Op::FaddS, 22, &[21, 2])];
         let before = dsts(&p);
         schedule_for_latency(&mut p, &[]);
         assert_eq!(dsts(&p), before);

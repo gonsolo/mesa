@@ -255,7 +255,7 @@ mod tests {
 
     fn prog(body: usize) -> Vec<BorgInstr> {
         let mut p = vec![BorgInstr { mnem: Mnem::Label, dst: NO_DST, srcs: vec![], swz: vec![], imm: 7 }];
-        p.extend((0..body).map(|k| BorgInstr { mnem: Op::Iadd.into(), dst: k as u32, srcs: vec![], swz: vec![], imm: 0 }));
+        p.extend((0..body).map(|k| BorgInstr { mnem: Op::Add.into(), dst: k as u32, srcs: vec![], swz: vec![], imm: 0 }));
         p.push(BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![0], swz: vec![0], imm: 7 });
         p
     }
@@ -279,13 +279,13 @@ mod tests {
     fn a_uniform_if_takes_no_mask_level() {
         let i = |m: Op, imm: u32| BorgInstr { mnem: m.into(), dst: NO_DST, srcs: vec![1], swz: vec![0], imm };
         // EXPUSH (uniform) 0, IADD 1, EXELSE as JAL 2, IADD 3, EXPOP nothing: 4.
-        let p = vec![i(Op::Expush, 1), i(Op::Iadd, 0), i(Op::Exelse, 0), i(Op::Iadd, 0), i(Op::Expop, 0)];
+        let p = vec![i(Op::Expush, 1), i(Op::Add, 0), i(Op::Exelse, 0), i(Op::Add, 0), i(Op::Expop, 0)];
         let r = uniform_regions(&p);
         let (_, far, addr) = branch_layout(&p, 0, &r);
         assert!(far.is_empty() && r[&0].jal(2));
         assert_eq!((addr[2] + 1, addr[4]), (3, 4));
         // An empty else side: no JAL, the BEQ goes to the end.
-        let p = vec![i(Op::Expush, 1), i(Op::Iadd, 0), i(Op::Exelse, 0), i(Op::Expop, 0), i(Op::Iadd, 0)];
+        let p = vec![i(Op::Expush, 1), i(Op::Add, 0), i(Op::Exelse, 0), i(Op::Expop, 0), i(Op::Add, 0)];
         let r = uniform_regions(&p);
         let (_, _, addr) = branch_layout(&p, 0, &r);
         assert!(!r[&0].jal(2));

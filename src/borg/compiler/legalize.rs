@@ -46,7 +46,7 @@ impl ShaderState {
                 }
             }
             for (k, &(c, v)) in copies.iter().enumerate() {
-                self.prog.instrs.insert(p + 1 + k, BorgInstr { mnem: Op::Ior.into(), dst: v, srcs: vec![t, t], swz: vec![c, c], imm: 0 });
+                self.prog.instrs.insert(p + 1 + k, BorgInstr { mnem: Op::Or.into(), dst: v, srcs: vec![t, t], swz: vec![c, c], imm: 0 });
             }
         }
     }
@@ -114,7 +114,7 @@ mod tests {
         ];
         c.copy_tex_results();
         let p = &c.prog.instrs;
-        assert!(matches!(p[1].mnem, Mnem::Op(Op::Ior)) && p[1].srcs == [size, size]);
+        assert!(matches!(p[1].mnem, Mnem::Op(Op::Or)) && p[1].srcs == [size, size]);
         assert_eq!(p[3].srcs, [u, p[1].dst]);
     }
 }

@@ -53,7 +53,7 @@ impl ConstPool {
         let f = prog.fresh();
         prog.loc.insert(f, crate::Loc::Fixed(30));
         let z = prog.fresh();
-        prog.instrs.push(crate::BorgInstr { mnem: Op::Isub.into(), dst: z, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
+        prog.instrs.push(crate::BorgInstr { mnem: Op::Sub.into(), dst: z, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
         self.zero = Some(z);
         z
     }
@@ -254,7 +254,7 @@ mod tests {
     fn vertex_zero_is_r30_minus_r30() {
         let mut c = cx(true);
         let z = c.konst(0);
-        assert_eq!((c.prog.instrs[0].mnem, c.konst(0)), (Mnem::Op(Op::Isub), z));
+        assert_eq!((c.prog.instrs[0].mnem, c.konst(0)), (Mnem::Op(Op::Sub), z));
     }
 
     #[test]

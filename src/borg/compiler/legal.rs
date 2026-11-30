@@ -101,8 +101,8 @@ mod tests {
             c.prog.instrs = vec![i];
             check(c, &alloc)
         };
-        assert_eq!(case(&mut c, op(Op::Fadd, d, vec![a, b])), Ok(()));
-        assert_eq!(case(&mut c, op(Op::Fadd, d, vec![a, 99])), Err("FADD has an operand without a register".into()));
+        assert_eq!(case(&mut c, op(Op::FaddS, d, vec![a, b])), Ok(()));
+        assert_eq!(case(&mut c, op(Op::FaddS, d, vec![a, 99])), Err("FADD.S has an operand without a register".into()));
         assert_eq!(case(&mut c, op(Op::Lw, d, vec![z])), Err("LW has x0 as base".into()));
         assert_eq!(case(&mut c, op(Op::Sw, NO_DST, vec![a, 99])), Err("SW has an operand without a register".into()));
         assert_eq!(case(&mut c, op(Op::Addi, 99, vec![a])), Err("ADDI writes x0".into()));

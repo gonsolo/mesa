@@ -1,27 +1,10 @@
 # borgc's own operations, named after the ISA v1 instructions: they join the generated Op enum
 # with no encoding (isa_gen.py --ir), and encode.rs lowers them to ISA v2 or the passes before it.
-fmadd
 tex
 texa
-fadd
-fsub
-fmul
 fneg
 fmov
 frcp
-iadd
-ishl
-ishr
-imul
-isub
-iand
-ior
-ixor
-islt
-i2f
-f2i
-f2h
-h2f
 frsq
 ddx
 ddy
@@ -39,7 +22,5 @@ sout
 fattr
 smask
 attidx
-isrl
-isltu
 tld
 jmp

@@ -102,7 +102,7 @@ mod tests {
 
     fn chain(n: u32) -> Vec<BorgInstr> {
         (1..=n)
-            .map(|d| BorgInstr { mnem: Op::Fadd.into(), dst: d, srcs: vec![d - 1, d.saturating_sub(2)], swz: vec![0, 0], imm: 0 })
+            .map(|d| BorgInstr { mnem: Op::FaddS.into(), dst: d, srcs: vec![d - 1, d.saturating_sub(2)], swz: vec![0, 0], imm: 0 })
             .collect()
     }
 

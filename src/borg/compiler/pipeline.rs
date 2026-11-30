@@ -223,7 +223,7 @@ impl ShaderState {
                 near.clear();
             }
             // A copy of a constant builds it in place.
-            if i.mnem == Op::Ior && i.srcs.len() == 2 && i.srcs[0] == i.srcs[1] && i.swz[0] == i.swz[1] {
+            if i.mnem == Op::Or && i.srcs.len() == 2 && i.srcs[0] == i.srcs[1] && i.swz[0] == i.swz[1] {
                 if let Some(bits) = self.bits_of(i.srcs[0]) {
                     let v = self.materialize(&mut out, bits);
                     let last = out.pop().filter(|l| l.dst == v).expect("materialize ends with its result");
@@ -277,16 +277,16 @@ impl ShaderState {
         };
         let right = |imm: Op, v: Option<u32>| Some((imm, reg(0)?, v?)).filter(|_| ka.is_none());
         match op {
-            Op::Iadd => either(Op::Addi),
-            Op::Iand => either(Op::Andi),
-            Op::Ior => either(Op::Ori),
-            Op::Ixor => either(Op::Xori),
-            Op::Isub => right(Op::Addi, kb.and_then(|b| small(b.wrapping_neg()))),
-            Op::Ishl => right(Op::Slli, kb.map(|b| b & 31)),
-            Op::Isrl => right(Op::Srli, kb.map(|b| b & 31)),
-            Op::Ishr => right(Op::Srai, kb.map(|b| b & 31)),
-            Op::Islt => right(Op::Slti, kb.and_then(small)),
-            Op::Isltu => right(Op::Sltiu, kb.and_then(small)),
+            Op::Add => either(Op::Addi),
+            Op::And => either(Op::Andi),
+            Op::Or => either(Op::Ori),
+            Op::Xor => either(Op::Xori),
+            Op::Sub => right(Op::Addi, kb.and_then(|b| small(b.wrapping_neg()))),
+            Op::Sll => right(Op::Slli, kb.map(|b| b & 31)),
+            Op::Srl => right(Op::Srli, kb.map(|b| b & 31)),
+            Op::Sra => right(Op::Srai, kb.map(|b| b & 31)),
+            Op::Slt => right(Op::Slti, kb.and_then(small)),
+            Op::Sltu => right(Op::Sltiu, kb.and_then(small)),
             _ => None,
         }
     }
@@ -489,7 +489,7 @@ impl ShaderState {
             byte.retain(|&a, &mut (b, _)| a != d && b != d);
             plus.retain(|&v, &mut (x, _)| v != d && x != d);
             match i.mnem {
-                Mnem::Op(Op::Iadd) if i.swz == [0, 0] && i.srcs[0] != d => {
+                Mnem::Op(Op::Add) if i.swz == [0, 0] && i.srcs[0] != d => {
                     if let Some(k) = self.bits_of(i.srcs[1]) {
                         plus.insert(i.dst, (i.srcs[0], k));
                     }
@@ -601,10 +601,10 @@ mod tests {
         let (x, v, y) = (c.prog.fresh(), c.prog.fresh(), c.prog.fresh());
         let (k, one) = (c.konst(3), c.konst(1));
         c.prog.instrs = vec![
-            op(Op::Iadd, v, vec![x, k]),
+            op(Op::Add, v, vec![x, k]),
             BorgInstr { mnem: Mnem::Label, dst: NO_DST, srcs: vec![], swz: vec![], imm: 1 },
             op(Op::Load, y, vec![v]),
-            op(Op::Iadd, x, vec![x, one]),
+            op(Op::Add, x, vec![x, one]),
             BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![x], swz: vec![0], imm: 1 },
         ];
         c.root_accesses();
@@ -616,7 +616,7 @@ mod tests {
         let mut c = ShaderState::new(&[17, 18, 19], Stage::Vertex, Flags(0));
         let (x, y) = (c.prog.fresh(), c.prog.fresh());
         let k = c.konst(3);
-        c.prog.instrs = vec![op(Op::Iadd, x, vec![x, k]), op(Op::Load, y, vec![x])];
+        c.prog.instrs = vec![op(Op::Add, x, vec![x, k]), op(Op::Load, y, vec![x])];
         c.root_accesses();
         assert_eq!(lw_base(&c), (x, 0));
     }

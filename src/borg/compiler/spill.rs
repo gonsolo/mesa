@@ -122,8 +122,8 @@ impl ShaderState {
             let (r30, r31) = (fixed(self, 30), fixed(self, 31));
             self.frag.per_pixel_fixed.extend([r30, r31]);
             let [xi, yi, xb, yb, y2, key, kb, id, root, t] = [(); 10].map(|_| self.prog.fresh());
-            head.extend([i(Op::F2i, xi, vec![r30], 0), i(Op::F2i, yi, vec![r31], 0), i(Op::Andi, xb, vec![xi], 1),
-                i(Op::Andi, yb, vec![yi], 1), i(Op::Slli, y2, vec![yb], 1), i(Op::Ior, key, vec![xb, y2], 0),
+            head.extend([i(Op::FcvtWS, xi, vec![r30], 0), i(Op::FcvtWS, yi, vec![r31], 0), i(Op::Andi, xb, vec![xi], 1),
+                i(Op::Andi, yb, vec![yi], 1), i(Op::Slli, y2, vec![yb], 1), i(Op::Or, key, vec![xb, y2], 0),
                 i(Op::Slli, kb, vec![key], 2), i(Op::Csrrs, id, vec![], CSR_SLOT), i(Op::Slli, root, vec![id], CELL_SHIFT),
                 i(Op::Add, t, vec![kb, root], 0)]);
             (t, BORG_SCRATCH_SPI)
