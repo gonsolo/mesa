@@ -58,13 +58,13 @@ impl ShaderState {
             }
         }
         let entry = nir_shader_get_entrypoint(nir);
-        let Survey { total, tex, push_window } = survey(entry, mesa_stage);
+        let Survey { total, push_window, .. } = survey(entry, mesa_stage);
+        // Preset registers. Draw shaders build their constants in code and take none.
         let regs: &'static [u8] = match stage {
-            Stage::Vertex => &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-            // Preset registers, from the top; r30/r31 are the invocation IDs, r12-r14 the grid base.
+            // From the top; r30/r31 are the invocation IDs, r12-r14 the grid base.
             Stage::Compute => &[29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15],
-            _ if tex > 0 => &[17, 18, 19],
-            _ => &[17, 18, 19, 23],
+            Stage::Other => &[17, 18, 19],
+            Stage::Vertex | Stage::Fragment => &[],
         };
         let mut st = ShaderState::new(regs, stage, flags);
         let mut sel = Selector::default();

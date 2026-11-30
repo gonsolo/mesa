@@ -1,14 +1,13 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
-//! A first pass over the NIR: instruction and texture counts that pick the register set.
+//! A first pass over the NIR: instruction counts, and whether push constants live in the window.
 use crate::isel::borg_isel;
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 
-/// Instruction counts of a shader; `tex` picks the fragment register set.
+/// What the survey hands on: the instruction count and the push window.
 pub struct Survey {
     pub total: u32,
-    pub tex: u32,
     pub push_window: bool,
 }
 
@@ -64,5 +63,5 @@ pub unsafe fn survey(entry: *mut nir_function_impl, stage: mesa_shader_stage) ->
     if !todo.is_empty() {
         debug!("borgc:   needs lowering/selection: {}", todo.join(", "));
     }
-    Survey { total, tex, push_window: push && mem }
+    Survey { total, push_window: push && mem }
 }
