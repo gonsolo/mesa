@@ -1905,9 +1905,7 @@ impl ShaderState {
         let r = self.prog.op0(Op::Fmadd, vec![r, err, r]);
         p.map(|x| self.prog.op0(Op::Fmul, vec![x, r]))
     }
-}
 
-impl ShaderState {
     /// A word of the triangle's record (u0-u19), through its CSR as the raster ROM reads it.
     fn record_word(&mut self, u: u8) -> u32 {
         let t = self.prog.fresh();
