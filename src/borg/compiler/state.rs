@@ -127,7 +127,7 @@ pub struct Frag {
     pub per_pixel_fixed: HashSet<u32>,
     /// The shader reads gl_FragCoord, whose w is in r8.
     pub coord_w: bool,
-    /// Push constants live in the uniform window.
+    /// Push constants live in the heap's push window, slot 33 of the buffer region.
     pub push_window: bool,
     /// The one colour output kept for a target drawn on its own, -1 for all.
     pub out_select: i32,

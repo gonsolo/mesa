@@ -318,7 +318,6 @@ fn latency_run(run: Vec<BorgInstr>, left: &mut HashMap<u32, usize>, uses: &HashM
 pub(crate) fn fuse_fmadd(
     prog: &mut Vec<BorgInstr>,
     out_roots: &[u32],
-    uniform_like: &dyn Fn(u32) -> bool,
     no_contract: &crate::HashSet<u32>,
 ) {
     let pre_fuse = prog.len();
@@ -359,10 +358,6 @@ pub(crate) fn fuse_fmadd(
                     let (sa, sb) = (prog[mi].swz[0], prog[mi].swz[1]);
                     let c = prog[i].srcs[1 - k];
                     let sc = prog[i].swz[1 - k];
-                    let n_uniform = [a, b, c].iter().filter(|&&s| uniform_like(s)).count();
-                    if n_uniform > 1 {
-                        continue;
-                    }
                     prog[i].mnem = Op::Fmadd.into();
                     prog[i].srcs = vec![a, b, c];
                     prog[i].swz = vec![sa, sb, sc];

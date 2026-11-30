@@ -187,8 +187,7 @@ impl ShaderState {
 
     /// FMA fusion, scheduling for pressure, the ISA v2 forms, legalization, then scheduling for latency.
     fn schedule_and_legalize(&mut self) {
-        let loc = &self.prog.loc;
-        fuse_fmadd(&mut self.prog.instrs, &self.prog.out_roots, &|v| matches!(loc.get(&v), Some(Loc::Uniform(_))), &self.prog.no_contract);
+        fuse_fmadd(&mut self.prog.instrs, &self.prog.out_roots, &self.prog.no_contract);
         schedule_for_pressure(&mut self.prog.instrs, &self.prog.out_roots);
         self.iseq_forms();
         self.fstep_forms();
@@ -219,8 +218,6 @@ impl ShaderState {
                     ((t, 0), 0)
                 }
             };
-            let (code, x) = self.window_copy(x);
-            out.extend(code);
             let x = if k == 0 { x } else {
                 let t = self.prog.fresh();
                 out.push(BorgInstr { mnem: Op::Xori.into(), dst: t, srcs: vec![x.0], swz: vec![x.1], imm: k & 0xFFF });
@@ -244,9 +241,7 @@ impl ShaderState {
                 out.push(i);
                 continue;
             }
-            let (code, x) = self.window_copy((i.srcs[0], i.swz[0]));
-            out.extend(code);
-            let t = self.prog.fresh();
+            let (t, x) = (self.prog.fresh(), (i.srcs[0], i.swz[0]));
             out.push(BorgInstr { mnem: Op::Slt.into(), dst: t, srcs: vec![x0, x.0], swz: vec![0, x.1], imm: 0 });
             (i.mnem, i.srcs, i.swz) = (Op::I2f.into(), vec![t], vec![0]);
             out.push(i);
@@ -328,7 +323,7 @@ impl ShaderState {
             return None;
         }
         let small = |b: u32| ((b as i32) >= -2048 && (b as i32) < 2048).then_some(b & 0xFFF);
-        let reg = |k: usize| (self.bits_of(i.srcs[k]).is_none() && !matches!(self.prog.loc.get(&i.srcs[k]), Some(Loc::Uniform(_))))
+        let reg = |k: usize| self.bits_of(i.srcs[k]).is_none()
             .then_some((i.srcs[k], i.swz[k]));
         let (kb, ka) = (self.bits_of(i.srcs[1]), self.bits_of(i.srcs[0]));
         let either = |imm: Op| match (ka, kb) {
@@ -385,7 +380,7 @@ impl ShaderState {
             match i.mnem {
                 // An earlier run's TEXS.
                 Mnem::Op(Op::Texs) => st.texs = None,
-                Mnem::Op(Op::Texa) => self.texa_direct(&mut i, &mut out),
+                Mnem::Op(Op::Texa) => self.texa_direct(&mut i),
                 Mnem::Op(Op::Tex) => self.tex_direct(&mut i, &mut out, &mut st),
                 _ => {}
             }
@@ -394,13 +389,8 @@ impl ShaderState {
         self.prog.instrs = out;
     }
 
-    /// TEXA as TEXAD: its three operands copied out of the window.
-    fn texa_direct(&mut self, i: &mut BorgInstr, out: &mut Vec<BorgInstr>) {
-        for k in 0..3 {
-            let (code, (v, c)) = self.window_copy((i.srcs[k], i.swz[k]));
-            out.extend(code);
-            (i.srcs[k], i.swz[k]) = (v, c);
-        }
+    /// TEXA as TEXAD.
+    fn texa_direct(&mut self, i: &mut BorgInstr) {
         i.mnem = Op::Texad.into();
     }
 
@@ -418,11 +408,6 @@ impl ShaderState {
         if st.texs != Some((sa, rest)) {
             out.push(BorgInstr { mnem: Op::Texs.into(), dst: NO_DST, srcs: vec![sa, rest], swz: vec![0, 0], imm: 0 });
             st.texs = Some((sa, rest));
-        }
-        for k in 0..2 {
-            let (code, (v, c)) = self.window_copy((i.srcs[k], i.swz[k]));
-            out.extend(code);
-            (i.srcs[k], i.swz[k]) = (v, c);
         }
         (i.srcs[2], i.swz[2]) = (ta, 0);
         i.mnem = Op::Texd.into();
@@ -467,27 +452,25 @@ impl ShaderState {
     /// The same for a control word computed at run time.
     fn dynamic_tex_addrs(&mut self, out: &mut Vec<BorgInstr>, cache: &mut HashMap<u32, u32>, ctl: Comp) -> (u32, u32, u32) {
         let (tb, sb) = (self.root_word(out, cache, 1), self.root_word(out, cache, 2));
-        let (code, c) = self.window_copy(ctl);
-        out.extend(code);
         let mut op = |s: &mut Self, m: Op, srcs: Vec<Comp>, imm: u32| {
             let d = s.prog.fresh();
             let (srcs, swz) = srcs.into_iter().unzip();
             out.push(BorgInstr { mnem: m.into(), dst: d, srcs, swz, imm });
             (d, 0u8)
         };
-        let t1 = op(self, Op::Andi, vec![c], 0xFF);
+        let t1 = op(self, Op::Andi, vec![ctl], 0xFF);
         let t2 = op(self, Op::Slli, vec![t1], 6);
         let ta = op(self, Op::Add, vec![(tb, 0), t2], 0);
-        let s1 = op(self, Op::Srli, vec![c], 8);
+        let s1 = op(self, Op::Srli, vec![ctl], 8);
         let s2 = op(self, Op::Andi, vec![s1], 0xFF);
         let s3 = op(self, Op::Slli, vec![s2], 4);
         let sa = op(self, Op::Add, vec![(sb, 0), s3], 0);
-        let r1 = op(self, Op::Srli, vec![c], 16);
+        let r1 = op(self, Op::Srli, vec![ctl], 16);
         let rest = op(self, Op::Slli, vec![r1], 16);
         (ta.0, sa.0, rest.0)
     }
 
-    /// The CSR that holds what v1 keeps in a role register or window word, for this stage.
+    /// The CSR that holds what selection keeps in a role register or a Loc::Csr, for this stage.
     fn sys_csr(&self, v: u32) -> Option<u32> {
         match (self.stage, self.prog.loc.get(&v)) {
             (Stage::Fragment, Some(&Loc::Fixed(r @ (30 | 31)))) => Some(CSR_FRAG_X + r as u32 - 30),
@@ -502,7 +485,7 @@ impl ShaderState {
     }
 
     /// ISA v2 (B8 step 7): system values are read with CSRRS, once per block; the role registers
-    /// and window words they live in today are no operands any more.
+    /// and Loc::Csr values selection uses are no operands any more.
     pub(crate) fn sys_reads(&mut self) {
         let mut cache: HashMap<u32, u32> = HashMap::default();
         let mut out = Vec::new();
@@ -593,9 +576,6 @@ impl ShaderState {
                     };
                     let (b, o) = at.unwrap_or_else(|| {
                         let (t, u) = (self.prog.fresh(), self.prog.fresh());
-                        // A window word reaches a RISC-V instruction through a register.
-                        let (code, (x, xc)) = self.window_copy((x, xc));
-                        out.extend(code);
                         out.push(BorgInstr { mnem: Op::Slli.into(), dst: t, srcs: vec![x], swz: vec![xc], imm: 2 });
                         out.push(BorgInstr { mnem: Op::Add.into(), dst: u, srcs: vec![t, root], swz: vec![0, 0], imm: 0 });
                         if xc == 0 {

@@ -100,7 +100,7 @@ impl ShaderState {
             }
         }
         if let (Some(px), Some(py), Some(pw)) = (self.outs.pos[0], self.outs.pos[1], self.outs.pos[3]) {
-            let w = self.prog.reg(pw);
+            let w = pw;
             let size = match self.outs.psize.map(|ps| (ps, self.bits_of(ps.0))) {
                 Some((_, Some(b))) => {
                     let c = f32::from_bits(b).clamp(1.0, 64.0);
@@ -108,7 +108,7 @@ impl ShaderState {
                 }
                 Some((ps, None)) => Some({
                     // Clamp to the advertised range [1, 64]: x - c*(x - 64), c = step(x - 64).
-                    let x = self.prog.reg(ps).0;
+                    let x = ps.0;
                     // upper: x -= step(x - 64) * (x - 64)
                     let neg_hi = self.konst((-64.0f32).to_bits());
                     let t = self.prog.op0(Op::Fadd, vec![x, neg_hi]);
@@ -129,7 +129,7 @@ impl ShaderState {
                 None => None,
             };
             for (k, pc) in [px, py].into_iter().enumerate() {
-                let base = self.prog.reg(pc);
+                let base = pc;
                 let mut off = d[k];
                 if let Some(sz) = size {
                     let o = self.prog.next_vreg; self.prog.next_vreg += 1;
@@ -160,9 +160,7 @@ impl ShaderState {
             let w = match self.outs.mrt[k] {
                 None => self.prog.op0(Op::Tld, vec![]),
                 Some((x, xc)) => {
-                    let x = if matches!(self.prog.loc.get(&x), Some(Loc::Uniform(_))) {
-                        self.prog.op0(Op::Iadd, vec![x, zero])
-                    } else if xc != 0 {
+                    let x = if xc != 0 {
                         let o = self.prog.next_vreg; self.prog.next_vreg += 1;
                         self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: o, srcs: vec![x], swz: vec![xc], imm: 0 });
                         o
@@ -217,12 +215,6 @@ impl ShaderState {
         let c05 = self.konst(0.5f32.to_bits());
         let cff = self.konst(0xFF);
         let (x, xc) = self.outs.frag[0].unwrap();
-        let x = if matches!(self.prog.loc.get(&x), Some(Loc::Uniform(_))) {
-            let o = self.prog.next_vreg; self.prog.next_vreg += 1;
-            self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: o, srcs: vec![x], swz: vec![xc], imm: 0 });
-            o
-        } else { x };
-        let xc = if x == self.outs.frag[0].unwrap().0 { xc } else { 0 };
         let m = self.prog.op(Op::Fmul, vec![x, c255], vec![xc, 0]);
         let h = self.prog.op(Op::Fadd, vec![m, c05], vec![0, 0]);
         let i = self.prog.op(Op::F2i, vec![h], vec![0]);
@@ -240,9 +232,6 @@ impl ShaderState {
         for &(comp, bitpos, bits) in layout.iter() {
             let Some((x, xc)) = self.outs.frag[comp] else { continue };
             let mask = if bits < 32 && (kind == 1 || kind == 3) { Some(self.konst((1u32 << bits) - 1)) } else { None };
-            let (x, xc) = if matches!(self.prog.loc.get(&x), Some(Loc::Uniform(_))) {
-                (self.prog.op(Op::Fmov, vec![x], vec![xc]), 0)
-            } else { (x, xc) };
             let q = match kind {
                 0 => {
                     let cmax = self.konst(((1u32 << bits) as f32 - 1.0).to_bits());

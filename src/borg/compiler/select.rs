@@ -661,13 +661,6 @@ impl Selection<'_> {
         self.sel.int_bool.insert(alu.def.index, bits);
     }
 
-    /// A value a RISC-V instruction can read: a window word is copied to a register.
-    pub(crate) fn rv_reg(&mut self, v: Comp) -> Comp {
-        let (code, r) = self.window_copy(v);
-        self.prog.instrs.extend(code);
-        r
-    }
-
     /// Integer min and max: Zbb MIN, MINU, MAX, MAXU.
     /// pow(x, y) = FEXP2(y * FLOG2(x)), Vulkan's definition of its precision.
     unsafe fn fpow(&mut self, alu: &nir_alu_instr) {
@@ -683,8 +676,7 @@ impl Selection<'_> {
         let sl = alu.srcs_as_slice();
         let a = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
         let b = self.operand(sl[1].src.as_def().index, sl[1].swizzle[0]);
-        let (a, b) = (self.rv_reg(a), self.rv_reg(b));
-        let op = match alu.op {
+                let op = match alu.op {
             nir_op_umax => Op::Maxu,
             nir_op_umin => Op::Minu,
             nir_op_imax => Op::Max,
@@ -697,7 +689,6 @@ impl Selection<'_> {
     unsafe fn bit_op(&mut self, alu: &nir_alu_instr) {
         let sl = alu.srcs_as_slice();
         let x = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
-        let x = self.rv_reg(x);
         let op = |s: &mut Self, mnem: Op, srcs: &[Comp], imm: u32| {
             let d = s.prog.fresh();
             s.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: d, srcs: srcs.iter().map(|v| v.0).collect(), swz: srcs.iter().map(|v| v.1).collect(), imm });
@@ -727,7 +718,6 @@ impl Selection<'_> {
             }
             _ => {
                 let y = self.operand(sl[1].src.as_def().index, sl[1].swizzle[0]);
-                let y = self.rv_reg(y);
                 op(self, if alu.op == nir_op_umul_high { Op::Mulhu } else { Op::Mulh }, &[x, y], 0)
             }
         };
@@ -1018,7 +1008,7 @@ impl Selection<'_> {
         self.sel.vec_map.insert(intr.def.index, comps);
     }
 
-    /// Push constants, from the uniform window or, with a buffer in the shader, the heap window.
+    /// Push constants, from the LS base or, with a buffer in the shader, the heap's push window.
     unsafe fn push_constant(&mut self, intr: &nir_intrinsic_instr) {
         let dyn_off = intr.get_src(0).comp_as_uint(0);
         if let Some(dyn_off) = dyn_off {
@@ -1031,7 +1021,7 @@ impl Selection<'_> {
                         self.refuse(format!("push constant field at byte {byte_off} is not word-aligned"));
                     }
                     let word_idx = (byte_off / 4) as u32;
-                    // A window word per run (a pinned GPR is clobbered by the fragment pass).
+                    // A constant per run (a pinned GPR is clobbered by the fragment pass).
                     let idx_reg = match self.sel.push_const_reg.get(&word_idx) {
                         Some(&r) => r,
                         None => {
@@ -1267,7 +1257,7 @@ impl Selection<'_> {
             (0, Some((next, a))) if next == base_words => a,
             (0, _) if self.stage != Stage::Vertex && base_words > 0 => self.konst(base_words as u32),
             (0, _) if self.stage != Stage::Vertex => self.konst(base_words as u32),
-            // A single constant word: the address is a window word, no chain.
+            // A single constant word: the address is a constant, no chain.
             (0, _) if n == 1 => self.konst(base_words as u32),
             _ => {
                 let vid = match self.vert.vertex_id_def {
@@ -1336,11 +1326,11 @@ impl Selection<'_> {
         } else if self.stage == Stage::Vertex && loc == VARYING_SLOT_POS {
             self.store_position(&comps);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_DEPTH {
-            let v = self.prog.reg(comps[0]);
+            let v = comps[0];
             self.outs.depth = Some(v);
             self.outs.roots.push(v.0);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_SAMPLE_MASK {
-            let v = self.prog.reg(comps[0]);
+            let v = comps[0];
             self.outs.mask = Some(v);
             self.outs.roots.push(v.0);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_STENCIL {
@@ -1359,7 +1349,7 @@ impl Selection<'_> {
         self.outs.stores.insert(loc, comps);
     }
 
-    /// A scalar constant stored directly has no register yet: give it a window word.
+    /// A scalar constant stored directly has no register yet: give it a constant.
     fn output_consts(&mut self, src: u32, ncomp: usize) {
         for c in 0..ncomp {
             let d = resolve_vm(&self.sel.vec_map, src, c as u8).0;
@@ -1372,15 +1362,9 @@ impl Selection<'_> {
         }
     }
 
-    /// gl_Position; a component in the uniform window is copied, since the output needs a register.
+    /// gl_Position.
     fn store_position(&mut self, comps: &[Comp]) {
-        for (c, &v0) in comps.iter().enumerate().take(4) {
-            let mut v = v0;
-            if matches!(self.prog.loc.get(&v.0), Some(Loc::Uniform(_))) {
-                let out = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v.0], swz: vec![0], imm: 0 });
-                v = (out, 0);
-            }
+        for (c, &v) in comps.iter().enumerate().take(4) {
             self.outs.pos[c] = Some(v);
             self.outs.roots.push(v.0);
         }
@@ -1401,9 +1385,8 @@ impl Selection<'_> {
         let base_index = 4 * loc.wrapping_sub(VARYING_SLOT_VAR0) + intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u32;
         for (c, &(vd0, vc)) in comps.iter().enumerate() {
             let mut vd = vd0;
-            // SOUT stores a whole register: a constant in the uniform window or a block element
-            // (a texture result) needs a copy.
-            if vc != 0 || matches!(self.prog.loc.get(&vd), Some(Loc::Uniform(_))) {
+            // SOUT stores a whole register: a block element (a texture result) needs a copy.
+            if vc != 0 {
                 // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
                 let cx = &mut *self.cx;
                 let zero = cx.consts.cp.zero(&mut cx.prog);
@@ -1648,7 +1631,6 @@ impl ShaderState {
         let uniform_roots: crate::HashSet<u32> = self.prog.loc
             .iter()
             .filter_map(|(&v, u)| match u {
-                Loc::Uniform(_) => Some(v),
                 Loc::Fixed(_) if !self.frag.per_pixel_fixed.contains(&v) => Some(v),
                 _ => None,
             })

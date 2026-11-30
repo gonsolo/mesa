@@ -30,24 +30,23 @@ impl Emitter<'_> {
         self.words.extend(w);
     }
 
-    /// One source operand as (physical register, read from the uniform window).
-    fn operand(&self, s: u32, c: u8) -> (u8, bool) {
+    /// One source operand's physical register.
+    fn operand(&self, s: u32, c: u8) -> u8 {
         let (cx, alloc) = (self.cx, self.alloc);
         // TEX and FATTR results: component c is rd + c.
         if cx.prog.tex_dsts.contains(&s) || cx.prog.fattr_dsts.contains(&s) {
-            return (alloc.get(&s).map_or(0, |&r| r + c), false);
+            return alloc.get(&s).map_or(0, |&r| r + c);
         }
         match cx.prog.loc.get(&s) {
-            Some(&Loc::Uniform(idx)) => (idx, true),
-            Some(&Loc::Fixed(reg)) => (reg, false),
-            _ => (*alloc.get(&s).unwrap_or(&0), false),
+            Some(&Loc::Fixed(reg)) => reg,
+            _ => *alloc.get(&s).unwrap_or(&0),
         }
     }
 
     /// BNE rs, x0 to the LABEL named in imm; a target out of its reach is a BEQ over a JAL.
     fn branch(&mut self, k: usize, i: &BorgInstr, labels: &HashMap<u32, usize>, far: &HashSet<usize>) {
         let t = labels[&i.imm] as i32;
-        let (rs1, at) = (self.operand(i.srcs[0], i.swz[0]).0, self.words.len() as i32);
+        let (rs1, at) = (self.operand(i.srcs[0], i.swz[0]), self.words.len() as i32);
         if far.contains(&k) {
             self.push(encode_rv_branch(Op::Beq, rs1, 2));
             self.push(encode_jal(t - (at + 1)));
@@ -56,12 +55,12 @@ impl Emitter<'_> {
         }
     }
 
-    /// Any other instruction: a register per operand, the first window word read through funct3.
+    /// Any other instruction: a register per operand.
     fn instr(&mut self, i: &BorgInstr, rd: u8) {
         let o = operands(self.cx, self.alloc, i);
         let w = match imm_form(i.mnem) {
             Some(op) => encode_imm(op, rd, o.r[0], o.r[1], i.imm),
-            None => encode(i.mnem, rd, o.r[0], o.r[1], o.r[2], o.f3),
+            None => encode(i.mnem, rd, o.r[0], o.r[1], o.r[2]),
         };
         self.push(w);
     }
@@ -81,7 +80,7 @@ pub fn encode_program(cx: &ShaderState, alloc: &HashMap<u32, u8>) -> Encoded {
             Mnem::Op(Op::Expush) if regions.contains_key(&k) => {
                 let r = &regions[&k];
                 let t = r.els.filter(|&x| r.jal(x)).map_or(addr[r.pop], |x| addr[x] + 1) as i32;
-                let (rs1, at) = (e.operand(i.srcs[0], i.swz[0]).0, e.words.len() as i32);
+                let (rs1, at) = (e.operand(i.srcs[0], i.swz[0]), e.words.len() as i32);
                 if far.contains(&k) {
                     e.push(encode_rv_branch(Op::Bne, rs1, 2));
                     e.push(encode_jal(t - (at + 1)));
@@ -95,16 +94,16 @@ pub fn encode_program(cx: &ShaderState, alloc: &HashMap<u32, u8>) -> Encoded {
                 }
             }
             Mnem::Op(Op::Expush | Op::Exelse | Op::Expop) => {
-                let rs1 = if i.srcs.is_empty() { 0 } else { e.operand(i.srcs[0], i.swz[0]).0 };
-                e.push(encode(i.mnem, 0, rs1, 0, 0, 0));
+                let rs1 = if i.srcs.is_empty() { 0 } else { e.operand(i.srcs[0], i.swz[0]) };
+                e.push(encode(i.mnem, 0, rs1, 0, 0));
             }
             Mnem::Op(Op::Sout) => {
-                let rs2 = e.operand(i.srcs[0], 0).0;
-                e.push(encode_sout(rs2, i.imm as u16, 0));
+                let rs2 = e.operand(i.srcs[0], 0);
+                e.push(encode_sout(rs2, i.imm as u16));
             }
             Mnem::Op(Op::Fattr) => e.push(encode_fattr(rd, i.imm as u16)),
             Mnem::Op(Op::Csrrw) => {
-                let rs1 = e.operand(i.srcs[0], i.swz[0]).0;
+                let rs1 = e.operand(i.srcs[0], i.swz[0]);
                 e.push(encode_csrw(rs1, i.imm));
             }
             _ => e.instr(i, rd),
@@ -232,7 +231,7 @@ pub fn build_blob(
         .max()
         .unwrap_or(0);
     let blob = emit_blob(words, &outputs, cx.consts.cp.presets(),
-                         Some((num_varyings, &[])));
+                         Some(num_varyings));
     debug!(
         "borgc: .borg blob = {} bytes ({} instr, {} output regs, {} varyings)",
         blob.len(), words.len(), outputs.len(), num_varyings

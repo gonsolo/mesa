@@ -79,8 +79,6 @@ pub(crate) struct BorgInstr {
 /// Where a value lives that the register allocator does not place.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Loc {
-    /// A word of the uniform window, read through funct3.
-    Uniform(u8),
     /// A fixed register: an invocation ID, a preset or the edge functions.
     Fixed(u8),
     /// A system value in a CSR, which sys_reads reads.
@@ -142,15 +140,6 @@ impl Program {
     pub(crate) fn fsub(&mut self, hi: Comp, lo: Comp) -> u32 {
         self.opc(Op::Fsub, &[hi, lo])
     }
-
-    /// A window operand copied into a register; anything else as it is.
-    pub(crate) fn reg(&mut self, v: Comp) -> Comp {
-        if matches!(self.loc.get(&v.0), Some(Loc::Uniform(_))) {
-            (self.opc(Op::Fmov, &[(v.0, 0)]), 0)
-        } else {
-            v
-        }
-    }
 }
 
 #[cfg(test)]
@@ -177,14 +166,5 @@ mod tests {
         assert_eq!(p.instrs.len(), 1);
         let i = &p.instrs[0];
         assert_eq!((i.mnem, i.dst, i.srcs.clone(), i.swz.clone()), (Op::Fsub.into(), d, vec![7, 8], vec![2, 1]));
-    }
-
-    #[test]
-    fn reg_copies_only_uniform_operands() {
-        let mut p = Program::new();
-        p.loc.insert(5, Loc::Uniform(20));
-        assert_eq!(p.reg((6, 1)), (6, 1));
-        let (v, c) = p.reg((5, 0));
-        assert!(v != 5 && c == 0 && p.instrs[0].mnem == Op::Fmov);
     }
 }

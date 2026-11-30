@@ -1,89 +1,16 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Rewrites before allocation that leave only operand forms the hardware has.
-use crate::Comp;
-use crate::opcodes::{Op, CSR_UNIFORM0};
+use crate::opcodes::Op;
 use crate::state::{Selection, ShaderState, Stage};
-use crate::{BorgInstr, Loc, Mnem};
-use crate::{HashMap, HashSet};
+use crate::{BorgInstr, Mnem};
+use crate::HashSet;
 
 /// What makes a program one `legal::check` takes.
 impl ShaderState {
-    /// Between the pressure and the latency schedule: TEX results, and window words where the encoder takes them.
+    /// Between the pressure and the latency schedule: TEX results a later TEX would overwrite.
     pub(crate) fn legalize(&mut self) {
         self.copy_tex_results();
-        self.v2_operands();
-        self.split_window_reads();
-    }
-
-    /// An instruction reads one window word; the others reach it through a register.
-    fn split_window_reads(&mut self) {
-        let is_win = |v: &u32, loc: &HashMap<u32, Loc>| matches!(loc.get(v), Some(Loc::Uniform(_)));
-        if self.prog.instrs.iter().any(|i| i.srcs.iter().filter(|v| is_win(v, &self.prog.loc)).count() > 1) {
-            let f = self.prog.next_vreg;
-            let z = self.prog.next_vreg + 1;
-            self.prog.next_vreg += 2;
-            self.prog.loc.insert(f, Loc::Fixed(30));
-            let mut out = vec![BorgInstr { mnem: Op::Isub.into(), dst: z, srcs: vec![f, f], swz: vec![0, 0], imm: 0 }];
-            for mut ins in std::mem::take(&mut self.prog.instrs) {
-                let mut seen = false;
-                for k in 0..ins.srcs.len() {
-                    if !is_win(&ins.srcs[k], &self.prog.loc) {
-                        continue;
-                    }
-                    if !seen {
-                        seen = true;
-                        continue;
-                    }
-                    let t = self.prog.next_vreg;
-                    self.prog.next_vreg += 1;
-                    out.push(BorgInstr { mnem: Op::Iadd.into(), dst: t, srcs: vec![ins.srcs[k], z], swz: vec![ins.swz[k], 0], imm: 0 });
-                    ins.srcs[k] = t;
-                    ins.swz[k] = 0;
-                }
-                out.push(ins);
-            }
-            self.prog.instrs = out;
-        }
-    }
-
-    /// Window operands through a register.
-    fn v2_operands(&mut self) {
-        let x0_forms = |m: Mnem| matches!(m, Mnem::Op(Op::Iadd | Op::Isub | Op::Ishr | Op::Isrl | Op::Imul | Op::Islt
-            | Op::Isltu | Op::Fmov | Op::I2f | Op::F2i | Op::FcvtWuS | Op::F2h | Op::H2f));
-        let custom = |m: Mnem| matches!(m, Mnem::Op(Op::Frcp | Op::Frsq | Op::Fexp2 | Op::Flog2 | Op::Ddx | Op::Ddy | Op::Expush | Op::Exany));
-        let mut out = Vec::with_capacity(self.prog.instrs.len());
-        for mut i in std::mem::take(&mut self.prog.instrs) {
-            let (x, c) = (x0_forms(i.mnem), custom(i.mnem));
-            if !x && !c {
-                out.push(i);
-                continue;
-            }
-            for k in 0..i.srcs.len() {
-                let (code, v) = self.window_copy((i.srcs[k], i.swz[k]));
-                out.extend(code);
-                (i.srcs[k], i.swz[k]) = v;
-            }
-            out.push(i);
-        }
-        self.prog.instrs = out;
-    }
-
-    /// The bits of a window word in a register: + 0 by integer IADD (FMOV is an FMA and would
-    /// change a NaN-looking integer); anything else is returned as it is.
-    pub(crate) fn window_copy(&mut self, v: Comp) -> (Vec<BorgInstr>, Comp) {
-        let Some(&Loc::Uniform(u)) = self.prog.loc.get(&v.0) else {
-            return (Vec::new(), v);
-        };
-        let t = self.prog.fresh();
-        if self.bits_of(v.0).is_none() {
-            // A word the hardware stages (the triangle's record): its CSR.
-            return (vec![BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: CSR_UNIFORM0 + u as u32 }], (t, 0));
-        }
-        // A constant: an OR with 0 whose window operand the immediates pass replaces.
-        let (x0, z) = (self.x0(), self.prog.fresh());
-        (vec![BorgInstr { mnem: Op::Addi.into(), dst: z, srcs: vec![x0.0], swz: vec![0], imm: 0 },
-              BorgInstr { mnem: Op::Ior.into(), dst: t, srcs: vec![v.0, z], swz: vec![v.1, 0], imm: 0 }], (t, 0))
     }
 
     /// Every TEX writes the same register block: a result still read after the next TEX is copied
