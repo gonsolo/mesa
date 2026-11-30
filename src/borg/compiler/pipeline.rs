@@ -49,7 +49,7 @@ impl ShaderState {
         };
         let mut st = ShaderState::new(regs, stage, flags);
         if stage != Stage::Compute && !(*nir).constant_data.is_null() {
-            st.cdata = crate::words(std::slice::from_raw_parts((*nir).constant_data as *const u8, (*nir).constant_data_size as usize));
+            st.sel.cdata = crate::words(std::slice::from_raw_parts((*nir).constant_data as *const u8, (*nir).constant_data_size as usize));
         }
         // Private arrays a run-time index reaches take the first spill slots, a word each.
         if stage != Stage::Compute && (*nir).scratch_size > 0 {
@@ -107,8 +107,8 @@ impl ShaderState {
                 eprintln!("borgc:   {} v{}, {}", i.mnem, i.dst, s.join(", "));
             }
         }
-        if !self.skipped.is_empty() {
-            return Err(format!("unsupported: {}", self.skipped.join(", ")));
+        if !self.sel.skipped.is_empty() {
+            return Err(format!("unsupported: {}", self.sel.skipped.join(", ")));
         }
         Ok(())
     }

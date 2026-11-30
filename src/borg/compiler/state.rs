@@ -26,7 +26,7 @@ pub struct DrawOutputs {
     /// Further values the outputs keep live.
     pub roots: Vec<u32>,
 }
-/// Selection's own state: each NIR def's values and the caches that build a value once.
+/// Selection's own state: what it learns about NIR defs and the caches that build a value once.
 #[derive(Default)]
 pub struct Selector {
     /// Each NIR def's components as values.
@@ -39,6 +39,12 @@ pub struct Selector {
     pub push_const_reg: HashMap<u32, u32>,
     /// After a constant-data load in this block: the word that follows and its address.
     pub const_addr_chain: Option<(i32, u32)>,
+    /// What selection learns about NIR defs.
+    pub nir: NirFacts,
+    /// NIR ops selection has no rule for; the shader is refused if there are any.
+    pub skipped: Vec<&'static str>,
+    /// nir_opt_large_constants' data, fetched a row of four words per TEX.
+    pub cdata: Vec<u32>,
 }
 
 /// The shader stage; Other is compiled for its diagnostics only.
@@ -82,16 +88,10 @@ pub struct ShaderState {
     pub consts: Consts,
     /// What the shader writes.
     pub outs: DrawOutputs,
-    /// What selection learns about NIR defs.
-    pub nir: NirFacts,
     /// Which kind of shader.
     pub stage: Stage,
     /// The driver's option word.
     pub flags: Flags,
-    /// NIR ops selection has no rule for; the shader is refused if there are any.
-    pub skipped: Vec<&'static str>,
-    /// nir_opt_large_constants' data, fetched a row of four words per TEX.
-    pub cdata: Vec<u32>,
     /// Why the shader is refused: the first reason, reported when the phase ends.
     pub refused: Option<String>,
     pub frag: Frag,
@@ -170,11 +170,8 @@ impl ShaderState {
             sel: Selector::default(),
             consts: Consts::new(regs, stage),
             outs: DrawOutputs::default(),
-            nir: NirFacts::default(),
             stage,
             flags,
-            skipped: Default::default(),
-            cdata: Vec::new(),
             refused: None,
             frag: Frag {
                 alpha: crate::config::env().frag_alpha || (stage == Stage::Fragment && flags.alpha_output()),
