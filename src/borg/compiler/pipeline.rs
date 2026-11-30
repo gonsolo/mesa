@@ -167,8 +167,8 @@ impl ShaderState {
         self.before_pool();
         self.pool_window();
         self.after_pool();
-        if self.stage != Stage::Compute && self.prog.instrs.iter().any(|i| i.srcs.iter().any(|s| self.cs.kval.contains_key(s))) {
-            self.refuse(format!("more than {} constants", self.win.max()));
+        if self.stage != Stage::Compute && self.prog.instrs.iter().any(|i| i.srcs.iter().any(|s| self.consts.kval.contains_key(s))) {
+            self.refuse(format!("more than {} constants", self.consts.win.max()));
         }
         self.schedule_and_legalize();
         if self.stage == Stage::Fragment {

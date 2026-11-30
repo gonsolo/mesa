@@ -1611,7 +1611,7 @@ impl ShaderState {
             // (a texture result) needs a copy.
             if vc != 0 || matches!(self.prog.loc.get(&vd), Some(Loc::Uniform(_))) {
                 // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
-                let zero = self.cp.zero(&mut self.prog);
+                let zero = self.consts.cp.zero(&mut self.prog);
                 let out = self.prog.next_vreg; self.prog.next_vreg += 1;
                 self.prog.instrs.push(BorgInstr { mnem: Op::Iadd.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
                 vd = out;
@@ -1810,7 +1810,7 @@ impl ShaderState {
         for (c, &w) in regs.iter().enumerate() {
             let (v, vc) = self.operand(d, c as u8);
             let fixed = self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) || self.prog.loc.contains_key(&v);
-            let cached = self.cp.zero == Some(v) || self.sel.one_vreg == Some(v) || self.sel.push_const_reg.values().any(|&r| r == v);
+            let cached = self.consts.cp.zero == Some(v) || self.consts.one == Some(v) || self.sel.push_const_reg.values().any(|&r| r == v);
             let own = (v == d || v >= base) && self.prog.instrs[start..].iter().filter(|i| i.dst == v).count() == 1;
             if vc == 0 && own && !fixed && !cached {
                 for i in &mut self.prog.instrs[start..] {

@@ -20,7 +20,7 @@ pub fn fixed_regs(cx: &ShaderState) -> (HashMap<u32, u8>, Vec<u8>) {
         if !cx.prog.tex_dsts.is_empty() {
             extra_reserved.extend_from_slice(&[21, 22, 23]);
         }
-        extra_reserved.extend_from_slice(cx.cp.preset_regs());
+        extra_reserved.extend_from_slice(cx.consts.cp.preset_regs());
     } else {
         for &t in &cx.prog.tex_dsts {
             forced.insert(t, 20);
@@ -45,7 +45,7 @@ pub fn fixed_regs(cx: &ShaderState) -> (HashMap<u32, u8>, Vec<u8>) {
             extra_reserved.push(8);
         }
 
-        extra_reserved.extend_from_slice(cx.cp.preset_regs());
+        extra_reserved.extend_from_slice(cx.consts.cp.preset_regs());
     }
     (forced, extra_reserved)
 }

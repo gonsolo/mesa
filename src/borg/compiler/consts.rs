@@ -14,6 +14,28 @@ const POOL_MAX: usize = 64;
 /// Pooled words are tagged u100.. until the fetch replaces them.
 const POOL_TAG: u8 = 100;
 
+/// Where the shader's constants live.
+pub struct Consts {
+    /// The stage's preset registers and the constants they hold.
+    pub cp: ConstPool,
+    /// The uniform window: constants and push words read through funct3.
+    pub win: Window,
+    /// Window words that did not fit, staged in memory by the driver (BorgcInfo.pool).
+    pub pool: Vec<u32>,
+    /// Compute: each constant's placeholder vreg by its bits, and back; pool_consts places them.
+    pub kreg: HashMap<u32, u32>,
+    pub kval: HashMap<u32, u32>,
+    /// 1.0, once built.
+    pub one: Option<u32>,
+}
+
+impl Consts {
+    pub fn new(regs: &'static [u8], stage: Stage) -> Self {
+        let win = if stage == Stage::Vertex { Window::vertex() } else { Window::fragment() };
+        Consts { cp: ConstPool::new(regs), win, pool: Vec::new(), kreg: HashMap::default(), kval: HashMap::default(), one: None }
+    }
+}
+
 /// A draw shader's uniform window: words u{base}.. in creation order, more than it holds until
 /// pool_window moves the rest to memory.
 pub struct Window {
@@ -123,7 +145,7 @@ impl ConstPool {
 impl ShaderState {
     fn window_word(&mut self, bits: u32) -> u32 {
         // Beyond the window: a placeholder const_immediates builds in code.
-        match self.win.word(&mut self.prog, bits) {
+        match self.consts.win.word(&mut self.prog, bits) {
             Some(v) => v,
             None => self.cs_const(bits),
         }
@@ -131,7 +153,7 @@ impl ShaderState {
 
     /// A preset register the driver fills with `bits`.
     pub(crate) fn preset(&mut self, bits: u32) -> u8 {
-        self.cp.preset(bits).unwrap_or_else(|| {
+        self.consts.cp.preset(bits).unwrap_or_else(|| {
             self.refuse("more constants than preset registers");
             0
         })
@@ -139,7 +161,7 @@ impl ShaderState {
 
     /// A preset register the driver or the grid split fills.
     pub(crate) fn spare_reg(&mut self) -> u8 {
-        self.cp.alloc_reg().unwrap_or_else(|| {
+        self.consts.cp.alloc_reg().unwrap_or_else(|| {
             self.refuse("more constants than preset registers");
             0
         })
@@ -150,31 +172,31 @@ impl ShaderState {
     pub fn konst(&mut self, bits: u32) -> u32 {
         match self.stage {
             Stage::Compute => self.cs_const(bits),
-            Stage::Vertex if bits == 0 => self.cp.zero(&mut self.prog),
+            Stage::Vertex if bits == 0 => self.consts.cp.zero(&mut self.prog),
             _ => self.window_word(bits),
         }
     }
 
     /// The window words the driver stages for the draw, (u, bits).
     pub fn window(&self) -> Vec<(u8, u32)> {
-        self.win.words.clone()
+        self.consts.win.words.clone()
     }
 
     /// The bits a constant's register holds: a placeholder, a window word or a preset register.
     pub fn bits_of(&self, v: u32) -> Option<u32> {
-        if let Some(&b) = self.cs.kval.get(&v) {
+        if let Some(&b) = self.consts.kval.get(&v) {
             return Some(b);
         }
         match self.prog.loc.get(&v) {
-            Some(&Loc::Uniform(u)) => self.win.words.iter().find(|&&(w, _)| w == u).map(|&(_, b)| b),
-            Some(&Loc::Fixed(r)) => self.cp.uniforms.iter().find(|&&(x, _)| x == r).map(|&(_, b)| b),
+            Some(&Loc::Uniform(u)) => self.consts.win.words.iter().find(|&&(w, _)| w == u).map(|&(_, b)| b),
+            Some(&Loc::Fixed(r)) => self.consts.cp.uniforms.iter().find(|&&(x, _)| x == r).map(|&(_, b)| b),
             _ => None,
         }
     }
 
     /// 1.0, built once.
     pub fn one(&mut self) -> u32 {
-        if let Some(v) = self.sel.one_vreg {
+        if let Some(v) = self.consts.one {
             return v;
         }
         let v = match self.stage {
@@ -187,17 +209,17 @@ impl ShaderState {
                 v
             }
         };
-        self.sel.one_vreg = Some(v);
+        self.consts.one = Some(v);
         v
     }
 
     /// A window with more words than it holds keeps the most read ones, the constant 1 and the
     /// pool's control word; the rest are fetched from the pool in memory.
     pub unsafe fn pool_window(&mut self) {
-        if self.win.words.len() <= self.win.size || !matches!(self.stage, Stage::Vertex | Stage::Fragment) {
+        if self.consts.win.words.len() <= self.consts.win.size || !matches!(self.stage, Stage::Vertex | Stage::Fragment) {
             return;
         }
-        let (base, words) = (self.win.base, std::mem::take(&mut self.win.words));
+        let (base, words) = (self.consts.win.base, std::mem::take(&mut self.consts.win.words));
         let mut uses: HashMap<u8, usize> = HashMap::default();
         for s in self.prog.instrs.iter().flat_map(|i| i.srcs.iter()) {
             if let Some(&Loc::Uniform(u)) = self.prog.loc.get(s) {
@@ -207,11 +229,11 @@ impl ShaderState {
         let one_old = words.iter().find(|w| w.1 == 1).map(|w| w.0);
         let mut others: Vec<(u8, u32)> = words.iter().copied().filter(|w| Some(w.0) != one_old).collect();
         others.sort_by_key(|&(u, _)| (std::cmp::Reverse(uses.get(&u).copied().unwrap_or(0)), u));
-        let (keep, pooled) = others.split_at((self.win.size - 2).min(others.len()));
+        let (keep, pooled) = others.split_at((self.consts.win.size - 2).min(others.len()));
         let mut window: Vec<(Option<u8>, u32)> = keep.iter().map(|&(u, b)| (Some(u), b)).collect();
         window.sort();
         window.push((one_old, 1));
-        window.push((None, (1 << 16) | (128 + self.win.slot)));
+        window.push((None, (1 << 16) | (128 + self.consts.win.slot)));
         let renum: HashMap<u8, u8> = window.iter().enumerate().filter_map(|(k, &(u, _))| Some((u?, base + k as u8))).collect();
         let tag: HashMap<u8, u8> = pooled.iter().enumerate().map(|(k, &(u, _))| (u, POOL_TAG + k as u8)).collect();
         for m in self.prog.loc.values_mut() {
@@ -239,19 +261,19 @@ impl ShaderState {
         if pool.len() > POOL_MAX {
             self.refuse(format!("a constant pool of {} words ({POOL_MAX} fit)", pool.len()));
         }
-        self.win.words = window.iter().enumerate().map(|(k, &(_, b))| (base + k as u8, b)).collect();
+        self.consts.win.words = window.iter().enumerate().map(|(k, &(_, b))| (base + k as u8, b)).collect();
         debug!("borgc: constant pool of {} word(s)", pool.len());
-        self.pool = pool;
+        self.consts.pool = pool;
     }
 
     /// A constant's placeholder register; pool_consts makes it a preset or a pool load.
     pub(crate) fn cs_const(&mut self, bits: u32) -> u32 {
-        if let Some(&v) = self.cs.kreg.get(&bits) {
+        if let Some(&v) = self.consts.kreg.get(&bits) {
             return v;
         }
         let v = self.prog.fresh();
-        self.cs.kreg.insert(bits, v);
-        self.cs.kval.insert(v, bits);
+        self.consts.kreg.insert(bits, v);
+        self.consts.kval.insert(v, bits);
         v
     }
 
@@ -263,14 +285,14 @@ impl ShaderState {
         let mut uses: HashMap<u32, usize> = HashMap::default();
         for i in &self.prog.instrs {
             for s in &i.srcs {
-                if self.cs.kval.contains_key(s) {
+                if self.consts.kval.contains_key(s) {
                     *uses.entry(*s).or_insert(0) += 1;
                 }
             }
         }
-        let mut ks: Vec<(u32, u32)> = uses.keys().map(|&v| (v, self.cs.kval[&v])).collect();
+        let mut ks: Vec<(u32, u32)> = uses.keys().map(|&v| (v, self.consts.kval[&v])).collect();
         ks.sort_by_key(|&(v, b)| (std::cmp::Reverse(uses[&v]), b));
-        let (keep, built) = ks.split_at(ks.len().min(self.cp.free_regs()));
+        let (keep, built) = ks.split_at(ks.len().min(self.consts.cp.free_regs()));
         for &(v, bits) in keep {
             let r = self.preset(bits);
             self.prog.loc.insert(v, Loc::Fixed(r));
@@ -439,14 +461,14 @@ impl ShaderState {
     /// Drops the window words no instruction reads and renumbers the rest.
     pub fn prune_window(&mut self) {
         let used: HashSet<u32> = self.prog.instrs.iter().flat_map(|i| i.srcs.iter().copied()).collect();
-        let base = self.win.base;
+        let base = self.consts.win.base;
         let mut renum: HashMap<u8, u8> = HashMap::default();
-        for (u, b) in std::mem::take(&mut self.win.words) {
-            if self.win.vregs.get(&b).is_some_and(|v| used.contains(v)) {
-                renum.insert(u, base + self.win.words.len() as u8);
-                self.win.words.push((renum[&u], b));
+        for (u, b) in std::mem::take(&mut self.consts.win.words) {
+            if self.consts.win.vregs.get(&b).is_some_and(|v| used.contains(v)) {
+                renum.insert(u, base + self.consts.win.words.len() as u8);
+                self.consts.win.words.push((renum[&u], b));
             } else {
-                self.win.vregs.remove(&b);
+                self.consts.win.vregs.remove(&b);
             }
         }
         for m in self.prog.loc.values_mut() {
@@ -470,8 +492,8 @@ mod tests {
     #[test]
     fn const_regs_run_out() {
         let mut c = cx(false);
-        assert_eq!((c.cp.alloc_reg(), c.cp.alloc_reg(), c.cp.alloc_reg()), (Some(17), Some(18), Some(19)));
-        assert_eq!(c.cp.alloc_reg(), None);
+        assert_eq!((c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg()), (Some(17), Some(18), Some(19)));
+        assert_eq!(c.consts.cp.alloc_reg(), None);
     }
 
     #[test]
@@ -510,6 +532,6 @@ mod tests {
         let vs: Vec<u32> = (0..=n).map(|b| c.konst(b)).collect();
         assert!(c.refusal().is_ok());
         assert_eq!(c.bits_of(vs[n as usize]), Some(n));
-        assert!(c.cs.kval.contains_key(&vs[n as usize]));
+        assert!(c.consts.kval.contains_key(&vs[n as usize]));
     }
 }

@@ -55,8 +55,6 @@ pub struct ComputeState {
     nwg: Option<u8>,
     presets: Vec<(u8, u32)>, // registers the driver or the grid split fills
     ws: [u32; 3],
-    pub(crate) kreg: HashMap<u32, u32>, // constant bits -> placeholder vreg, placed by pool_consts
-    pub(crate) kval: HashMap<u32, u32>,
     pub(crate) slots: HashMap<u32, (u32, u32)>, // binding slot -> base and limit vregs, loaded in the prologue
     pub(crate) prologue: Vec<BorgInstr>,
 }
@@ -87,7 +85,7 @@ impl ShaderState {
         for mut i in prog {
             if let Mnem::Op(op @ (Op::Load | Op::Store)) = i.mnem {
                 let (a, c) = (i.srcs[0], i.swz[0]);
-                i.srcs[0] = match self.cs.kval.get(&a) {
+                i.srcs[0] = match self.consts.kval.get(&a) {
                     Some(&w) => self.konst(w.wrapping_mul(4)),
                     None => {
                         let (t, two) = (self.prog.fresh(), self.konst(2));
@@ -106,7 +104,7 @@ impl ShaderState {
     /// Moves each load of a constant address down to its first use, past stores to other constant
     /// addresses: a whole-struct copy loads every word before it stores any.
     fn sink_loads(&mut self) {
-        let (prog, kval) = (&mut self.prog.instrs, &self.cs.kval);
+        let (prog, kval) = (&mut self.prog.instrs, &self.consts.kval);
         for i in (0..prog.len()).rev() {
             if !matches!(prog[i].mnem, Mnem::Op(Op::Load | Op::Lw)) {
                 continue;
@@ -149,7 +147,7 @@ impl ShaderState {
 
     fn known(&self, d: u32, c: u8) -> Option<u32> {
         let (v, _) = resolve_vm(&self.sel.vec_map, d, c);
-        if let Some(&b) = self.cs.kval.get(&v) {
+        if let Some(&b) = self.consts.kval.get(&v) {
             return Some(b);
         }
         if !self.sel.vec_map.contains_key(&v) {
@@ -759,7 +757,7 @@ unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool) 
 
 /// Registers, encoding and the result: compute's counterpart of ShaderState::assemble.
 fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
-    let mut reserved: Vec<u8> = cx.cp.preset_regs().to_vec();
+    let mut reserved: Vec<u8> = cx.consts.cp.preset_regs().to_vec();
     reserved.extend([30u8, 31, 12, 13, 14]);
     // TEX writes rd..rd+3: one block for every TEX.
     let mut forced = HashMap::default();
@@ -785,13 +783,13 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
     if enc.words.len() > MAX_WORDS {
         return Err(format!("{} instructions exceed the {MAX_WORDS}-word program limit", enc.words.len()));
     }
-    let mut regs = cx.cp.presets().to_vec();
+    let mut regs = cx.consts.cp.presets().to_vec();
     regs.extend(cx.cs.presets.iter().copied());
     if cx.cs.base_used {
         regs.extend((0..3).map(|c| ((WG_BASE_REG + c) as u8, 0)));
     }
     let flags = cx.cs.atomics as u32 | cx.cs.nwg.map_or(0, |r| 2 | (r as u32) << 8) | (cx.cs.packed as u32) << 2;
-    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags, pool: std::mem::take(&mut cx.pool) })
+    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags, pool: std::mem::take(&mut cx.consts.pool) })
 }
 
 #[no_mangle]

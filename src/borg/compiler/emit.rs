@@ -206,8 +206,8 @@ pub fn build_blob(
         n_body,
         words.len() - n_body
     );
-    if !cx.cp.presets().is_empty() {
-        let cs: Vec<String> = cx.cp.presets().iter().map(|(r, v)| format!("r{r}={v:#06x}")).collect();
+    if !cx.consts.cp.presets().is_empty() {
+        let cs: Vec<String> = cx.consts.cp.presets().iter().map(|(r, v)| format!("r{r}={v:#06x}")).collect();
         debug!("borgc: const regs (firmware-staged via MMIO): {}", cs.join(" "));
     }
     let window = cx.window();
@@ -246,7 +246,7 @@ pub fn build_blob(
         .map(|i| (i.imm & 0xFF) as u8 + 1)
         .max()
         .unwrap_or(0);
-    let blob = emit_blob(words, &outputs, cx.cp.presets(),
+    let blob = emit_blob(words, &outputs, cx.consts.cp.presets(),
                          Some((num_varyings, &window[..])));
     debug!(
         "borgc: .borg blob = {} bytes ({} instr, {} output regs, {} window consts, {} varyings)",

@@ -3,7 +3,7 @@
 //! ShaderState, the compile state of one shader, and the state selection keeps to itself.
 use crate::{Comp, CompMap, Producers, Program};
 use crate::config::Flags;
-use crate::consts::{ConstPool, Window};
+use crate::consts::Consts;
 use compiler::bindings::*;
 use crate::{HashMap, HashSet};
 #[derive(Default)]
@@ -35,8 +35,6 @@ pub struct Selector {
     pub int_bool: HashMap<u32, Comp>,
     /// F2I of a select's condition in the current block.
     pub cond_int: HashMap<Comp, Comp>,
-    /// 1.0, once built.
-    pub one_vreg: Option<u32>,
     /// Each push constant word's index, built once.
     pub push_const_reg: HashMap<u32, u32>,
     /// After a constant-data load in this block: the word that follows and its address.
@@ -80,10 +78,8 @@ pub struct ShaderState {
     pub prog: Program,
     /// Selection's own state.
     pub sel: Selector,
-    /// The stage's preset registers and the constants they hold.
-    pub cp: ConstPool,
-    /// The uniform window: constants and push words read through funct3.
-    pub win: Window,
+    /// Where its constants live.
+    pub consts: Consts,
     /// What the shader writes.
     pub outs: DrawOutputs,
     /// What selection learns about NIR defs.
@@ -94,8 +90,6 @@ pub struct ShaderState {
     pub flags: Flags,
     /// NIR ops selection has no rule for; the shader is refused if there are any.
     pub skipped: Vec<&'static str>,
-    /// Window words that did not fit, staged in memory by the driver (BorgcInfo.pool).
-    pub pool: Vec<u32>,
     /// nir_opt_large_constants' data, fetched a row of four words per TEX.
     pub cdata: Vec<u32>,
     /// Why the shader is refused: the first reason, reported when the phase ends.
@@ -174,14 +168,12 @@ impl ShaderState {
         ShaderState {
             prog: Program::new(),
             sel: Selector::default(),
-            cp: ConstPool::new(regs),
-            win: if stage == Stage::Vertex { Window::vertex() } else { Window::fragment() },
+            consts: Consts::new(regs, stage),
             outs: DrawOutputs::default(),
             nir: NirFacts::default(),
             stage,
             flags,
             skipped: Default::default(),
-            pool: Vec::new(),
             cdata: Vec::new(),
             refused: None,
             frag: Frag {

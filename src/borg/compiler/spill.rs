@@ -77,7 +77,7 @@ impl ShaderState {
                 _ if !bar && !self.spill.pinned.is_empty() => {
                     let (v, r, bits) = self.spill.pinned.pop().unwrap();
                     self.prog.loc.remove(&v);
-                    self.cp.unpreset(r);
+                    self.consts.cp.unpreset(r);
                     reserved.retain(|&x| x != r);
                     self.spill.remat.insert(v, bits);
                     self.remat_later(v, 0);
