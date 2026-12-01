@@ -25,7 +25,8 @@ const struct spirv_to_nir_options borg_spirv_options = {
 };
 
 const struct nir_shader_compiler_options borg_nir_options = {
-   .lower_int64_options = nir_lower_shift64 | nir_lower_bcsel64,   /* nir_opt_large_constants' small tables */
+   /* nir_opt_large_constants' small tables */
+   .lower_int64_options = nir_lower_shift64 | nir_lower_bcsel64,
    .lower_fdiv = true,
    .has_isub = true,
    .lower_ineg = true,
@@ -76,7 +77,8 @@ borg_type_size(const struct glsl_type *type, bool bindless)
 static bool
 borg_image_atomic(const nir_intrinsic_instr *i)
 {
-   return i->intrinsic == nir_intrinsic_image_deref_atomic || i->intrinsic == nir_intrinsic_image_deref_atomic_swap;
+   return i->intrinsic == nir_intrinsic_image_deref_atomic ||
+          i->intrinsic == nir_intrinsic_image_deref_atomic_swap;
 }
 
 /* A 2D or 3D image of R32 or RGBA8 texels: one word per texel, packed in the shader. Every other
@@ -86,10 +88,11 @@ borg_image_words(const nir_intrinsic_instr *i)
 {
    const enum pipe_format f = nir_intrinsic_format(i);
    const enum glsl_sampler_dim dim = nir_intrinsic_image_dim(i);
-   return (dim == GLSL_SAMPLER_DIM_2D || dim == GLSL_SAMPLER_DIM_3D) && !nir_intrinsic_image_array(i) &&
+   return (dim == GLSL_SAMPLER_DIM_2D || dim == GLSL_SAMPLER_DIM_3D) &&
+          !nir_intrinsic_image_array(i) &&
           (f == PIPE_FORMAT_NONE || f == PIPE_FORMAT_R32_UINT || f == PIPE_FORMAT_R32_SINT ||
-           f == PIPE_FORMAT_R32_FLOAT || f == PIPE_FORMAT_R8G8B8A8_UNORM || f == PIPE_FORMAT_R8G8B8A8_UINT ||
-           f == PIPE_FORMAT_R8G8B8A8_SINT);
+           f == PIPE_FORMAT_R32_FLOAT || f == PIPE_FORMAT_R8G8B8A8_UNORM ||
+           f == PIPE_FORMAT_R8G8B8A8_UINT || f == PIPE_FORMAT_R8G8B8A8_SINT);
 }
 
 bool
@@ -103,7 +106,8 @@ borg_lower_image_in_place(enum pipe_format f)
       const struct util_format_channel_description *c = &d->channel[i];
       if (c->size == 0 || c->size > 32 || c->shift / 32 != (c->shift + c->size - 1) / 32 ||
           (c->type == UTIL_FORMAT_TYPE_FLOAT && c->size != 16 && c->size != 32) ||
-          (c->type != UTIL_FORMAT_TYPE_FLOAT && c->type != UTIL_FORMAT_TYPE_UNSIGNED && c->type != UTIL_FORMAT_TYPE_SIGNED))
+          (c->type != UTIL_FORMAT_TYPE_FLOAT && c->type != UTIL_FORMAT_TYPE_UNSIGNED &&
+           c->type != UTIL_FORMAT_TYPE_SIGNED))
          return false;
    }
    return true;
@@ -120,10 +124,12 @@ borg_texel_buffer_filter(const nir_instr *instr, const void *data)
    if (instr->type == nir_instr_type_intrinsic) {
       const nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
       return i->intrinsic == nir_intrinsic_image_deref_size ||
-             ((i->intrinsic == nir_intrinsic_image_deref_store || i->intrinsic == nir_intrinsic_image_deref_load ||
-               borg_image_atomic(i)) &&
-              (nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_BUF || nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_1D ||
-               nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_3D ||
+             ((i->intrinsic == nir_intrinsic_image_deref_store ||
+               i->intrinsic == nir_intrinsic_image_deref_load || borg_image_atomic(i)) &&
+              (nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_BUF ||
+               nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_1D ||
+               nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_2D ||
+               nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_3D ||
                nir_intrinsic_image_dim(i) == GLSL_SAMPLER_DIM_CUBE));
    }
    return false;
@@ -136,7 +142,8 @@ borg_flat_input(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    if (intr->intrinsic != nir_intrinsic_load_input)
       return false;
    const nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
-   const unsigned slot = sem.location - VARYING_SLOT_VAR0 + (nir_src_is_const(intr->src[0]) ? nir_src_as_uint(intr->src[0]) : 0);
+   const unsigned slot = sem.location - VARYING_SLOT_VAR0 +
+                         (nir_src_is_const(intr->src[0]) ? nir_src_as_uint(intr->src[0]) : 0);
    if (sem.location < VARYING_SLOT_VAR0 || slot > 63 || !(*(uint64_t *)data >> slot & 1) ||
        nir_alu_type_get_base_type(nir_intrinsic_dest_type(intr)) != nir_type_float)
       return false;
@@ -178,22 +185,28 @@ static nir_def *borg_pull_channel(nir_builder *b, nir_def *const *words,
 static bool
 borg_image_direct(nir_builder *b, nir_variable *var)
 {
-   return (b->shader->info.stage == MESA_SHADER_COMPUTE || b->shader->info.stage == MESA_SHADER_FRAGMENT ||
+   return (b->shader->info.stage == MESA_SHADER_COMPUTE ||
+           b->shader->info.stage == MESA_SHADER_FRAGMENT ||
            b->shader->info.stage == MESA_SHADER_VERTEX) &&
           borg_lower_image_in_place(var->data.image.format);
 }
 
 static nir_def *
-borg_image_desc(nir_builder *b, nir_deref_instr *deref, nir_variable *var, unsigned word, unsigned n)
+borg_image_desc(nir_builder *b, nir_deref_instr *deref, nir_variable *var, unsigned word,
+                unsigned n)
 {
    const nir_address_format f = borg_spirv_options.ssbo_addr_format;
-   nir_def *idx = nir_vulkan_resource_index(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
-                                            borg_deref_elem(b, deref), .desc_set = var->data.descriptor_set,
+   nir_def *idx = nir_vulkan_resource_index(b, nir_address_format_num_components(f),
+                                            nir_address_format_bit_size(f),
+                                            borg_deref_elem(b, deref),
+                                            .desc_set = var->data.descriptor_set,
                                             .binding = var->data.binding,
                                             .desc_type = nir_descriptor_type_storage_buffer);
-   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
+   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f),
+                                              nir_address_format_bit_size(f),
                                               idx, .desc_type = nir_descriptor_type_storage_buffer);
-   return nir_load_ssbo(b, n, 32, nir_channel(b, desc, 0), nir_imm_int(b, 4 * word), .align_mul = 4);
+   return nir_load_ssbo(b, n, 32, nir_channel(b, desc, 0), nir_imm_int(b, 4 * word),
+                        .align_mul = 4);
 }
 
 /* The texel's address: base + layer or slice * stride + (y >> s) * row + (x >> s) * x stride
@@ -222,7 +235,8 @@ borg_image_addr(nir_builder *b, nir_intrinsic_instr *i, nir_variable *var)
    nir_def *sh = nir_channel(b, t, 1);
    nir_def *m = nir_iadd_imm(b, nir_ishl(b, nir_imm_int(b, 1), sh), -1);
    nir_def *in = nir_iadd(b, nir_ishl_imm(b, nir_iand(b, y, m), 2), nir_iand(b, x, m));
-   nir_def *at = nir_iadd(b, nir_imul(b, l, nir_channel(b, d, 2)), nir_imul(b, nir_ushr(b, y, sh), nir_channel(b, d, 1)));
+   nir_def *at = nir_iadd(b, nir_imul(b, l, nir_channel(b, d, 2)),
+                          nir_imul(b, nir_ushr(b, y, sh), nir_channel(b, d, 1)));
    at = nir_iadd(b, at, nir_imul(b, nir_ushr(b, x, sh), nir_channel(b, t, 0)));
    return nir_iadd(b, nir_channel(b, d, 0), nir_iadd(b, at, nir_imul_imm(b, in, bpp)));
 }
@@ -245,8 +259,9 @@ borg_image_pack(nir_builder *b, nir_def *v, enum pipe_format f)
       else if (ch->normalized && ch->type == UTIL_FORMAT_TYPE_UNSIGNED)
          c = nir_f2u32(b, nir_fround_even(b, nir_fmul_imm(b, nir_fsat(b, c), (float)max)));
       else if (ch->normalized)
-         c = nir_f2i32(b, nir_fround_even(b, nir_fmul_imm(b, nir_fmin(b, nir_fmax(b, c, nir_imm_float(b, -1)), nir_imm_float(b, 1)),
-                                                          (float)(max >> 1))));
+         c = nir_f2i32(b, nir_fround_even(b, nir_fmul_imm(
+            b, nir_fmin(b, nir_fmax(b, c, nir_imm_float(b, -1)), nir_imm_float(b, 1)),
+            (float)(max >> 1))));
       if (sz < 32)
          c = nir_ishl_imm(b, nir_iand_imm(b, c, max), ch->shift % 32);
       nir_def **word = &w[ch->shift / 32];
@@ -265,9 +280,11 @@ borg_image_direct_lower(nir_builder *b, nir_intrinsic_instr *st, nir_variable *v
    const enum pipe_format f = var->data.image.format;
    nir_def *addr = borg_image_addr(b, st, var);
    if (st->intrinsic == nir_intrinsic_image_deref_atomic)
-      return nir_global_atomic(b, 32, addr, st->src[3].ssa, .atomic_op = nir_intrinsic_atomic_op(st));
+      return nir_global_atomic(b, 32, addr, st->src[3].ssa,
+                               .atomic_op = nir_intrinsic_atomic_op(st));
    if (st->intrinsic == nir_intrinsic_image_deref_atomic_swap)
-      return nir_global_atomic_swap(b, 32, addr, st->src[3].ssa, st->src[4].ssa, .atomic_op = nir_intrinsic_atomic_op(st));
+      return nir_global_atomic_swap(b, 32, addr, st->src[3].ssa, st->src[4].ssa,
+                                    .atomic_op = nir_intrinsic_atomic_op(st));
    if (st->intrinsic == nir_intrinsic_image_deref_store) {
       nir_def *w = borg_image_pack(b, st->src[3].ssa, f);
       nir_store_global(b, w, addr, .write_mask = BITFIELD_MASK(w->num_components), .align_mul = 4);
@@ -283,7 +300,8 @@ borg_image_direct_lower(nir_builder *b, nir_intrinsic_instr *st, nir_variable *v
    for (unsigned k = 0; k < 4; k++) {
       const unsigned s = d->swizzle[k];
       chan[k] = s <= PIPE_SWIZZLE_W ? borg_pull_channel(b, words, &d->channel[s])
-                : s == PIPE_SWIZZLE_1 ? (pure ? nir_imm_int(b, 1) : nir_imm_float(b, 1.0f)) : nir_imm_int(b, 0);
+                : s == PIPE_SWIZZLE_1 ? (pure ? nir_imm_int(b, 1) : nir_imm_float(b, 1.0f))
+                : nir_imm_int(b, 0);
    }
    return nir_vec(b, chan, st->def.num_components);
 }
@@ -312,13 +330,17 @@ borg_image_size(nir_builder *b, nir_intrinsic_instr *i)
       }
    }
    const nir_address_format f = borg_spirv_options.ssbo_addr_format;
-   nir_def *idx = nir_vulkan_resource_index(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
-                                            borg_deref_elem(b, deref), .desc_set = var->data.descriptor_set,
+   nir_def *idx = nir_vulkan_resource_index(b, nir_address_format_num_components(f),
+                                            nir_address_format_bit_size(f),
+                                            borg_deref_elem(b, deref),
+                                            .desc_set = var->data.descriptor_set,
                                             .binding = var->data.binding,
                                             .desc_type = nir_descriptor_type_storage_buffer);
-   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
+   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f),
+                                              nir_address_format_bit_size(f),
                                               idx, .desc_type = nir_descriptor_type_storage_buffer);
-   nir_def *size = nir_load_ssbo(b, 3, 32, nir_channel(b, desc, 0), nir_imm_int(b, BORG_CS_SLOT_BYTES - 16), .align_mul = 16);
+   nir_def *size = nir_load_ssbo(b, 3, 32, nir_channel(b, desc, 0),
+                                 nir_imm_int(b, BORG_CS_SLOT_BYTES - 16), .align_mul = 16);
    nir_def *w = nir_channel(b, size, 0), *h = nir_channel(b, size, 1), *d = nir_channel(b, size, 2);
    switch (nir_intrinsic_image_dim(i)) {
    case GLSL_SAMPLER_DIM_1D:
@@ -366,7 +388,8 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
          return borg_image_direct_lower(b, st, ivar);
       const nir_address_format afmt = borg_spirv_options.ssbo_addr_format;
       nir_def *ridx = nir_vulkan_resource_index(b, nir_address_format_num_components(afmt),
-                                                nir_address_format_bit_size(afmt), borg_deref_elem(b, nir_src_as_deref(st->src[0])),
+                                                nir_address_format_bit_size(afmt),
+                                                borg_deref_elem(b, nir_src_as_deref(st->src[0])),
                                                 .desc_set = ivar->data.descriptor_set,
                                                 .binding = ivar->data.binding,
                                                 .desc_type = nir_descriptor_type_storage_buffer);
@@ -382,11 +405,13 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
          for (unsigned k = 0; k < 3; k++)
             c[k] = k < nc ? nir_channel(b, st->src[1].ssa, k) : nir_imm_int(b, 0);
          nir_def *height = nir_load_ssbo(b, 1, 32, buf, nir_imm_int(b, 4), .align_mul = 4);
-         nir_def *t = nir_iadd(b, nir_imul(b, nir_iadd(b, nir_imul(b, c[2], height), c[1]), width), c[0]);
+         nir_def *t = nir_iadd(b, nir_imul(b, nir_iadd(b, nir_imul(b, c[2], height), c[1]), width),
+                               c[0]);
          nir_def *at = nir_iadd_imm(b, nir_ishl_imm(b, t, 4), 16);
          if (borg_image_atomic(st))
             return st->intrinsic == nir_intrinsic_image_deref_atomic
-                      ? nir_ssbo_atomic(b, 32, buf, at, st->src[3].ssa, .atomic_op = nir_intrinsic_atomic_op(st))
+                      ? nir_ssbo_atomic(b, 32, buf, at, st->src[3].ssa,
+                                        .atomic_op = nir_intrinsic_atomic_op(st))
                       : nir_ssbo_atomic_swap(b, 32, buf, at, st->src[3].ssa, st->src[4].ssa,
                                              .atomic_op = nir_intrinsic_atomic_op(st));
          if (st->intrinsic == nir_intrinsic_image_deref_load)
@@ -398,7 +423,8 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
       nir_def *y = nir_channel(b, st->src[1].ssa, 1);
       if (nir_intrinsic_image_dim(st) == GLSL_SAMPLER_DIM_3D) {
          /* Slices follow each other; the height is in the size words at the window's end. */
-         nir_def *height = nir_load_ssbo(b, 1, 32, buf, nir_imm_int(b, BORG_CS_SLOT_BYTES - 12), .align_mul = 4);
+         nir_def *height = nir_load_ssbo(b, 1, 32, buf, nir_imm_int(b, BORG_CS_SLOT_BYTES - 12),
+                                         .align_mul = 4);
          y = nir_iadd(b, nir_imul(b, nir_channel(b, st->src[1].ssa, 2), height), y);
       }
       nir_def *word = nir_iadd(b, nir_iadd(b, nir_imul(b, y, width), x), nir_imm_int(b, 1));
@@ -409,8 +435,8 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
          return nir_ssbo_atomic(b, 32, buf, nir_ishl_imm(b, word, 2), st->src[3].ssa,
                                 .atomic_op = nir_intrinsic_atomic_op(st));
       if (st->intrinsic == nir_intrinsic_image_deref_atomic_swap)
-         return nir_ssbo_atomic_swap(b, 32, buf, nir_ishl_imm(b, word, 2), st->src[3].ssa, st->src[4].ssa,
-                                     .atomic_op = nir_intrinsic_atomic_op(st));
+         return nir_ssbo_atomic_swap(b, 32, buf, nir_ishl_imm(b, word, 2), st->src[3].ssa,
+                                     st->src[4].ssa, .atomic_op = nir_intrinsic_atomic_op(st));
       if (st->intrinsic == nir_intrinsic_image_deref_load) {
          nir_def *v = nir_load_ssbo(b, 1, 32, buf, nir_ishl_imm(b, word, 2), .align_mul = 4);
          if (rgba8i) {
@@ -422,13 +448,15 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
             }
             return nir_vec(b, c, 4);
          }
-         return rgba8 ? nir_unpack_unorm_4x8(b, v) : nir_vec4(b, v, nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0));
+         return rgba8 ? nir_unpack_unorm_4x8(b, v)
+                : nir_vec4(b, v, nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0));
       }
       nir_def *val;
       if (rgba8i) {
          val = nir_iand_imm(b, nir_channel(b, st->src[3].ssa, 3), 255);
          for (int i = 2; i >= 0; i--)
-            val = nir_iadd(b, nir_ishl_imm(b, val, 8), nir_iand_imm(b, nir_channel(b, st->src[3].ssa, i), 255));
+            val = nir_iadd(b, nir_ishl_imm(b, val, 8),
+                           nir_iand_imm(b, nir_channel(b, st->src[3].ssa, i), 255));
       } else {
          val = rgba8 ? nir_pack_unorm_4x8(b, st->src[3].ssa) : nir_channel(b, st->src[3].ssa, 0);
       }
@@ -445,13 +473,15 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
       coord = nir_channel(b, tex->src[ci].src.ssa, 0);
       if (tex->sampler_dim == GLSL_SAMPLER_DIM_2D) {
          /* A sampled 2D image or array (the view's base level): the window is 16 bytes of header
-          * (word 0 = width, word 1 = height), then the canonical texels row by row, layer by layer. */
+          * (word 0 = width, word 1 = height), then the canonical texels row by row,
+          * layer by layer. */
          nir_variable *tvar = deref ? nir_deref_instr_get_variable(deref) : NULL;
          if (!tvar)
             return NULL;
          const nir_address_format tf = borg_spirv_options.ssbo_addr_format;
          nir_def *ti = nir_vulkan_resource_index(b, nir_address_format_num_components(tf),
-                                                 nir_address_format_bit_size(tf), borg_deref_elem(b, deref),
+                                                 nir_address_format_bit_size(tf),
+                                                 borg_deref_elem(b, deref),
                                                  .desc_set = tvar->data.descriptor_set,
                                                  .binding = tvar->data.binding,
                                                  .desc_type = nir_descriptor_type_storage_buffer);
@@ -479,7 +509,8 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
 
    const nir_address_format fmt = borg_spirv_options.ssbo_addr_format;
    nir_def *idx = nir_vulkan_resource_index(b, nir_address_format_num_components(fmt),
-                                            nir_address_format_bit_size(fmt), borg_deref_elem(b, deref),
+                                            nir_address_format_bit_size(fmt),
+                                            borg_deref_elem(b, deref),
                                             .desc_set = var->data.descriptor_set,
                                             .binding = var->data.binding,
                                             .desc_type = nir_descriptor_type_storage_buffer);
@@ -488,15 +519,18 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
                                               .desc_type = nir_descriptor_type_storage_buffer);
    /* Robust: an index past the end stays at the last texel; the count is in the window's last 16
     * bytes (past the decoded texels the window holds whatever was there before). */
-   nir_def *n = nir_load_ssbo(b, 1, 32, nir_channel(b, desc, 0), nir_imm_int(b, BORG_CS_SLOT_BYTES - 16), .align_mul = 16);
+   nir_def *n = nir_load_ssbo(b, 1, 32, nir_channel(b, desc, 0),
+                              nir_imm_int(b, BORG_CS_SLOT_BYTES - 16), .align_mul = 16);
    coord = nir_umin(b, coord, nir_iadd_imm(b, nir_umax(b, n, nir_imm_int(b, 1)), -1));
    nir_def *off = nir_imul_imm(b, coord, 16);
-   if (instr->type == nir_instr_type_intrinsic && borg_image_atomic(nir_instr_as_intrinsic(instr))) {
+   if (instr->type == nir_instr_type_intrinsic &&
+       borg_image_atomic(nir_instr_as_intrinsic(instr))) {
       nir_intrinsic_instr *at = nir_instr_as_intrinsic(instr);
       return at->intrinsic == nir_intrinsic_image_deref_atomic
-                ? nir_ssbo_atomic(b, 32, nir_channel(b, desc, 0), off, at->src[3].ssa, .atomic_op = nir_intrinsic_atomic_op(at))
-                : nir_ssbo_atomic_swap(b, 32, nir_channel(b, desc, 0), off, at->src[3].ssa, at->src[4].ssa,
-                                       .atomic_op = nir_intrinsic_atomic_op(at));
+                ? nir_ssbo_atomic(b, 32, nir_channel(b, desc, 0), off, at->src[3].ssa,
+                                  .atomic_op = nir_intrinsic_atomic_op(at))
+                : nir_ssbo_atomic_swap(b, 32, nir_channel(b, desc, 0), off, at->src[3].ssa,
+                                       at->src[4].ssa, .atomic_op = nir_intrinsic_atomic_op(at));
    }
    if (instr->type == nir_instr_type_intrinsic &&
        nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_image_deref_store) {
@@ -543,7 +577,8 @@ borg_lower_cube(nir_builder *b, nir_instr *instr, void *data)
       r[i] = nir_bcsel(b, not_z, nir_bcsel(b, x_over_y, X[i], Y[i]), Z[i]);
    nir_def *half_inv = nir_fmul_imm(b, nir_frcp(b, r[0]), 0.5f);
    nir_def *half = nir_imm_float(b, 0.5f);
-   nir_def *st = nir_vec3(b, nir_ffma(b, r[1], half_inv, half), nir_ffma(b, r[2], half_inv, half), r[3]);
+   nir_def *st = nir_vec3(b, nir_ffma(b, r[1], half_inv, half), nir_ffma(b, r[2], half_inv, half),
+                          r[3]);
    if (tex->op == nir_texop_tex || tex->op == nir_texop_txb) {
       /* With w = c x dc, d(s, t) * 2 |ma|^2 are w's two components off the major axis, so
        * |ds| + |dt| = (|wx| + |wy| + |wz| - |w[major]|) / (2 |ma|^2). */
@@ -555,13 +590,15 @@ borg_lower_cube(nir_builder *b, nir_instr *instr, void *data)
                            nir_fsub(b, nir_fmul(b, z, dx), nir_fmul(b, x, dz)),
                            nir_fsub(b, nir_fmul(b, x, dy), nir_fmul(b, y, dx)) };
          nir_def *major = nir_bcsel(b, not_z, nir_bcsel(b, x_over_y, w[0], w[1]), w[2]);
-         nir_def *sum = nir_fadd(b, nir_fadd(b, nir_fabs(b, w[0]), nir_fabs(b, w[1])), nir_fabs(b, w[2]));
+         nir_def *sum = nir_fadd(b, nir_fadd(b, nir_fabs(b, w[0]), nir_fabs(b, w[1])),
+                                 nir_fabs(b, w[2]));
          nir_def *off = nir_fsub(b, sum, nir_fabs(b, major));
          rho = rho ? nir_fmax(b, rho, off) : off;
       }
       nir_def *width = nir_i2f32(b, nir_channel(b, nir_get_texture_size(b, tex), 0));
       /* rho in face units * 2 |ma|^2 -> texels per pixel: * width / (2 |ma|^2) */
-      rho = nir_fmul(b, nir_fmul(b, rho, width), nir_fmul_imm(b, nir_fmul(b, half_inv, half_inv), 2.0f));
+      rho = nir_fmul(b, nir_fmul(b, rho, width),
+                     nir_fmul_imm(b, nir_fmul(b, half_inv, half_inv), 2.0f));
       nir_def *lod = nir_flog2(b, rho);
       const int bias = nir_tex_instr_src_index(tex, nir_tex_src_bias);
       if (bias >= 0) {
@@ -627,7 +664,8 @@ borg_div_sqrt_lower(nir_builder *b, nir_instr *instr, void *data)
    return nir_fmul(b, nir_ssa_for_alu_src(b, alu, 0), nir_frsq(b, nir_ssa_for_alu_src(b, sq, 0)));
 }
 
-/* FRCP and FRSQ are 10-bit table lookups; Vulkan wants 2.5 ULP for 1/x and division, 2 for inversesqrt. */
+/* FRCP and FRSQ are 10-bit table lookups; Vulkan wants
+ * 2.5 ULP for 1/x and division, 2 for inversesqrt. */
 static bool
 borg_precise_filter(const nir_instr *instr, const void *data)
 {
@@ -636,8 +674,8 @@ borg_precise_filter(const nir_instr *instr, const void *data)
    const nir_alu_instr *alu = nir_instr_as_alu(instr);
    if (alu->def.bit_size != 32 || alu->fp_math_ctrl == nir_fp_no_fast_math)
       return false;
-   return alu->op == nir_op_fdiv || alu->op == nir_op_fsqrt || alu->op == nir_op_frcp || alu->op == nir_op_frsq ||
-          alu->op == nir_op_fmod;
+   return alu->op == nir_op_fdiv || alu->op == nir_op_fsqrt || alu->op == nir_op_frcp ||
+          alu->op == nir_op_frsq || alu->op == nir_op_fmod;
 }
 
 static nir_def *
@@ -666,7 +704,8 @@ borg_is_finite(nir_builder *b, nir_def *x)
    return nir_fge(b, nir_imm_float(b, FLT_MAX), nir_fabs(b, x));
 }
 
-/* True for a normal finite value; the refinement steps turn zero, denormals and infinities into NaN. */
+/* True for a normal finite value; the refinement steps
+ * turn zero, denormals and infinities into NaN. */
 static nir_def *
 borg_is_normal(nir_builder *b, nir_def *x)
 {
@@ -686,26 +725,34 @@ borg_fdiv_precise(nir_builder *b, nir_def *x, nir_def *y)
    nir_def *q2 = nir_ffma(b, nir_ffma(b, nir_fneg(b, ys), q, xs), r, q);
    nir_def *ok = nir_iand(b, borg_is_finite(b, x), borg_is_normal(b, y));
    return nir_bcsel(b, ok, nir_bcsel(b, borg_is_finite(b, q), q2, q),
-                    nir_bcsel(b, borg_is_finite(b, y), nir_fmul(b, x, nir_frcp(b, y)), nir_imm_float(b, 0.0f)));
+                    nir_bcsel(b, borg_is_finite(b, y), nir_fmul(b, x, nir_frcp(b, y)),
+                              nir_imm_float(b, 0.0f)));
 }
 
-/* nir_lower_idiv's remainder step r >= d ? r - d : r as umin(r, r - d): r - d wraps above r when r < d. */
+/* nir_lower_idiv's remainder step r >= d ? r - d : r as
+ * umin(r, r - d): r - d wraps above r when r < d. */
 static bool
 borg_rem_step(nir_builder *b, nir_alu_instr *alu, void *data)
 {
    if (alu->op != nir_op_bcsel || alu->def.num_components != 1 || alu->def.bit_size != 32)
       return false;
-   nir_alu_instr *ge = nir_def_as_alu_or_null(alu->src[0].src.ssa), *sub = nir_def_as_alu_or_null(alu->src[1].src.ssa);
+   nir_alu_instr *ge = nir_def_as_alu_or_null(alu->src[0].src.ssa),
+                 *sub = nir_def_as_alu_or_null(alu->src[1].src.ssa);
    if (!ge || ge->op != nir_op_uge || !sub || sub->op != nir_op_isub)
       return false;
    const nir_scalar r = nir_get_scalar(alu->src[2].src.ssa, alu->src[2].swizzle[0]);
-   const nir_scalar d = nir_get_scalar(sub->src[1].src.ssa, sub->src[1].swizzle[alu->src[1].swizzle[0]]);
-   if (!nir_scalar_equal(nir_get_scalar(ge->src[0].src.ssa, ge->src[0].swizzle[alu->src[0].swizzle[0]]), r) ||
-       !nir_scalar_equal(nir_get_scalar(ge->src[1].src.ssa, ge->src[1].swizzle[alu->src[0].swizzle[0]]), d) ||
-       !nir_scalar_equal(nir_get_scalar(sub->src[0].src.ssa, sub->src[0].swizzle[alu->src[1].swizzle[0]]), r))
+   const nir_scalar d = nir_get_scalar(sub->src[1].src.ssa,
+                                       sub->src[1].swizzle[alu->src[1].swizzle[0]]);
+   if (!nir_scalar_equal(nir_get_scalar(ge->src[0].src.ssa,
+                                        ge->src[0].swizzle[alu->src[0].swizzle[0]]), r) ||
+       !nir_scalar_equal(nir_get_scalar(ge->src[1].src.ssa,
+                                        ge->src[1].swizzle[alu->src[0].swizzle[0]]), d) ||
+       !nir_scalar_equal(nir_get_scalar(sub->src[0].src.ssa,
+                                        sub->src[0].swizzle[alu->src[1].swizzle[0]]), r))
       return false;
    b->cursor = nir_before_instr(&alu->instr);
-   nir_def_replace(&alu->def, nir_umin(b, nir_ssa_for_alu_src(b, alu, 2), nir_ssa_for_alu_src(b, alu, 1)));
+   nir_def_replace(&alu->def, nir_umin(b, nir_ssa_for_alu_src(b, alu, 2),
+                                       nir_ssa_for_alu_src(b, alu, 1)));
    return true;
 }
 
@@ -713,7 +760,8 @@ borg_rem_step(nir_builder *b, nir_alu_instr *alu, void *data)
 static bool
 borg_u2f_small(nir_builder *b, nir_alu_instr *alu, void *data)
 {
-   if ((alu->op != nir_op_u2f32 && alu->op != nir_op_u2f16) || nir_src_bit_size(alu->src[0].src) != 32)
+   if ((alu->op != nir_op_u2f32 && alu->op != nir_op_u2f16) ||
+       nir_src_bit_size(alu->src[0].src) != 32)
       return false;
    for (unsigned i = 0; i < alu->def.num_components; i++) {
       nir_scalar s = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[i]);
@@ -828,7 +876,8 @@ struct borg_word {
 static bool
 borg_ubo_word(nir_scalar v, struct borg_word *w)
 {
-   if (!nir_scalar_is_intrinsic(v) || nir_scalar_intrinsic_op(v) != nir_intrinsic_load_ubo || v.def->bit_size != 32)
+   if (!nir_scalar_is_intrinsic(v) || nir_scalar_intrinsic_op(v) != nir_intrinsic_load_ubo ||
+       v.def->bit_size != 32)
       return false;
    nir_intrinsic_instr *ld = nir_def_as_intrinsic(v.def);
    *w = (struct borg_word){ ld->src[0].ssa, nir_get_scalar(ld->src[1].ssa, 0), 4 * v.comp };
@@ -854,7 +903,8 @@ borg_select_word(nir_builder *b, nir_alu_instr *alu, void *data)
    nir_scalar v = nir_get_scalar(&alu->def, 0), s = { 0 };
    struct borg_word w0 = { 0 };
    unsigned seen = 0;
-   for (; nir_scalar_is_alu(v) && nir_scalar_alu_op(v) == nir_op_bcsel; v = nir_scalar_chase_alu_src(v, 2)) {
+   for (; nir_scalar_is_alu(v) && nir_scalar_alu_op(v) == nir_op_bcsel;
+        v = nir_scalar_chase_alu_src(v, 2)) {
       nir_scalar c = nir_scalar_chase_alu_src(v, 0);
       if (!nir_scalar_is_alu(c) || nir_scalar_alu_op(c) != nir_op_ieq)
          break;
@@ -874,13 +924,14 @@ borg_select_word(nir_builder *b, nir_alu_instr *alu, void *data)
          w0 = w;
          w0.byte -= 4 * i;
       }
-      if (!nir_scalar_equal(x, s) || w.block != w0.block || !nir_scalar_equal(w.base, w0.base) || w.byte != w0.byte + 4 * i)
+      if (!nir_scalar_equal(x, s) || w.block != w0.block || !nir_scalar_equal(w.base, w0.base) ||
+          w.byte != w0.byte + 4 * i)
          break;
       seen |= 1u << i;
    }
    struct borg_word w;
-   if (seen && seen != 0xf && borg_ubo_word(v, &w) && w.block == w0.block && nir_scalar_equal(w.base, w0.base) &&
-       w.byte - w0.byte < 16 && w.byte % 4 == w0.byte % 4)
+   if (seen && seen != 0xf && borg_ubo_word(v, &w) && w.block == w0.block &&
+       nir_scalar_equal(w.base, w0.base) && w.byte - w0.byte < 16 && w.byte % 4 == w0.byte % 4)
       seen |= 1u << (w.byte - w0.byte) / 4;
    const uint32_t top = seen ? nir_unsigned_upper_bound(b->shader, data, s) : 4;
    if (top > 3 || (seen & BITFIELD_MASK(top + 1)) != BITFIELD_MASK(top + 1))
@@ -888,7 +939,8 @@ borg_select_word(nir_builder *b, nir_alu_instr *alu, void *data)
    b->cursor = nir_before_instr(&alu->instr);
    nir_def *off = nir_iadd(b, nir_iadd_imm(b, nir_channel(b, w0.base.def, w0.base.comp), w0.byte),
                            nir_ishl_imm(b, nir_channel(b, s.def, s.comp), 2));
-   nir_def_replace(&alu->def, nir_load_ubo(b, 1, 32, w0.block, off, .align_mul = 4, .align_offset = 0, .range = ~0u));
+   nir_def_replace(&alu->def, nir_load_ubo(b, 1, 32, w0.block, off, .align_mul = 4,
+                                           .align_offset = 0, .range = ~0u));
    return true;
 }
 
@@ -896,16 +948,19 @@ static bool
 borg_select_words(nir_shader *nir)
 {
    struct hash_table *range = _mesa_pointer_hash_table_create(NULL);
-   const bool progress = nir_shader_alu_pass(nir, borg_select_word, nir_metadata_control_flow, range);
+   const bool progress = nir_shader_alu_pass(nir, borg_select_word, nir_metadata_control_flow,
+                                             range);
    _mesa_hash_table_destroy(range, NULL);
    return progress;
 }
 
-/* Repeat a scalar input or uniform load at each ALU use: reloading is cheaper than holding the register. */
+/* Repeat a scalar input or uniform load at each ALU use:
+ * reloading is cheaper than holding the register. */
 static int
 borg_use_order(const void *a, const void *b)
 {
-   const nir_instr *x = nir_src_use_instr(*(nir_src *const *)a), *y = nir_src_use_instr(*(nir_src *const *)b);
+   const nir_instr *x = nir_src_use_instr(*(nir_src *const *)a),
+                   *y = nir_src_use_instr(*(nir_src *const *)b);
    return x->index < y->index ? -1 : x->index > y->index;
 }
 
@@ -921,7 +976,8 @@ borg_clone_before(nir_builder *b, nir_instr *instr, nir_instr *use)
 static bool
 borg_dup_load(nir_builder *b, nir_intrinsic_instr *ld, void *data)
 {
-   const bool vec_input = ld->intrinsic == nir_intrinsic_load_input && b->shader->info.stage == MESA_SHADER_VERTEX;
+   const bool vec_input = ld->intrinsic == nir_intrinsic_load_input &&
+                          b->shader->info.stage == MESA_SHADER_VERTEX;
    if ((ld->intrinsic != nir_intrinsic_load_input && ld->intrinsic != nir_intrinsic_load_ubo) ||
        (ld->def.num_components != 1 && !vec_input))
       return false;
@@ -974,7 +1030,8 @@ borg_loop_of(nir_block *blk)
 static bool
 borg_dup_compare(nir_builder *b, nir_alu_instr *alu, void *data)
 {
-   if (!nir_alu_instr_is_comparison(alu) || nir_op_infos[alu->op].num_inputs != 2 || alu->def.num_components != 1 ||
+   if (!nir_alu_instr_is_comparison(alu) || nir_op_infos[alu->op].num_inputs != 2 ||
+       alu->def.num_components != 1 ||
        !(nir_src_is_const(alu->src[0].src) || nir_src_is_const(alu->src[1].src)))
       return false;
    nir_block *home = alu->instr.block;
@@ -982,7 +1039,8 @@ borg_dup_compare(nir_builder *b, nir_alu_instr *alu, void *data)
    unsigned k = 0;
    nir_foreach_use(use, &alu->def) {
       nir_instr *u = nir_src_use_instr(use);
-      if (k < 64 && u->type != nir_instr_type_phi && u->block != home && borg_loop_of(u->block) == borg_loop_of(home))
+      if (k < 64 && u->type != nir_instr_type_phi && u->block != home &&
+          borg_loop_of(u->block) == borg_loop_of(home))
          uses[k++] = use;
    }
    qsort(uses, k, sizeof(uses[0]), borg_use_order);
@@ -999,7 +1057,8 @@ borg_dup_compare(nir_builder *b, nir_alu_instr *alu, void *data)
    return k > 0;
 }
 
-/* Same for the constant + descriptor address a UBO load adds, so it does not stay live between loads. */
+/* Same for the constant + descriptor address a UBO load
+ * adds, so it does not stay live between loads. */
 static bool
 borg_dup_addr(nir_builder *b, nir_alu_instr *alu, void *data)
 {
@@ -1009,7 +1068,8 @@ borg_dup_addr(nir_builder *b, nir_alu_instr *alu, void *data)
    nir_src *uses[64];
    nir_foreach_use(use, &alu->def) {
       nir_instr *u = nir_src_use_instr(use);
-      if (u->type != nir_instr_type_intrinsic || nir_instr_as_intrinsic(u)->intrinsic != nir_intrinsic_load_ubo ||
+      if (u->type != nir_instr_type_intrinsic ||
+          nir_instr_as_intrinsic(u)->intrinsic != nir_intrinsic_load_ubo ||
           use != &nir_instr_as_intrinsic(u)->src[1] || k == 64)
          return false;
       uses[k++] = use;
@@ -1058,14 +1118,16 @@ borg_b2b1_lower(nir_builder *b, nir_instr *instr, void *data)
 
 /* One channel of a vertex attribute from its words, as the shader reads it. */
 static nir_def *
-borg_pull_channel(nir_builder *b, nir_def *const *words, const struct util_format_channel_description *ch)
+borg_pull_channel(nir_builder *b, nir_def *const *words,
+                  const struct util_format_channel_description *ch)
 {
    nir_def *w = words[ch->shift / 32];
    const unsigned sh = ch->shift % 32, sz = ch->size;
    nir_def *v = w;
    if (sz < 32)
-      v = ch->type == UTIL_FORMAT_TYPE_SIGNED ? nir_ishr_imm(b, nir_ishl_imm(b, w, 32 - sh - sz), 32 - sz)
-                                              : nir_iand_imm(b, nir_ushr_imm(b, w, sh), (1u << sz) - 1);
+      v = ch->type == UTIL_FORMAT_TYPE_SIGNED
+          ? nir_ishr_imm(b, nir_ishl_imm(b, w, 32 - sh - sz), 32 - sz)
+          : nir_iand_imm(b, nir_ushr_imm(b, w, sh), (1u << sz) - 1);
    if (ch->type == UTIL_FORMAT_TYPE_FLOAT)
       return sz == 16 ? nir_channel(b, nir_unpack_half_2x16(b, v), 0) : v;
    if (ch->pure_integer)
@@ -1085,7 +1147,8 @@ borg_vertex_pull(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       return false;
    if (!nir_src_is_const(intr->src[0]))
       return false;
-   const int loc = (int)nir_intrinsic_io_semantics(intr).location - VERT_ATTRIB_GENERIC0 + (int)nir_src_as_uint(intr->src[0]);
+   const int loc = (int)nir_intrinsic_io_semantics(intr).location - VERT_ATTRIB_GENERIC0 +
+                   (int)nir_src_as_uint(intr->src[0]);
    const struct borg_vertex_pull *pull = data;
    if (loc < 0 || loc >= 16 || !pull->attr[loc].format)
       return false;
@@ -1095,10 +1158,13 @@ borg_vertex_pull(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    nir_def *idx = a->instance ? nir_load_instance_id(b) : nir_load_vertex_id(b);
    nir_def *off = nir_iadd_imm(b, nir_imul_imm(b, idx, a->stride), a->offset);
    const nir_address_format f = borg_spirv_options.ssbo_addr_format;
-   nir_def *res = nir_vulkan_resource_index(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
-                                            nir_imm_int(b, 0), .desc_set = 0, .binding = BORG_VB_SLOT0 + a->binding,
+   nir_def *res = nir_vulkan_resource_index(b, nir_address_format_num_components(f),
+                                            nir_address_format_bit_size(f),
+                                            nir_imm_int(b, 0), .desc_set = 0,
+                                            .binding = BORG_VB_SLOT0 + a->binding,
                                             .desc_type = nir_descriptor_type_storage_buffer);
-   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f), nir_address_format_bit_size(f),
+   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f),
+                                              nir_address_format_bit_size(f),
                                               res, .desc_type = nir_descriptor_type_storage_buffer);
    const unsigned nw = DIV_ROUND_UP(d->block.bits, 32);
    nir_def *ld = nir_load_ssbo(b, nw, 32, nir_channel(b, desc, 0), off, .align_mul = 4);
@@ -1112,9 +1178,11 @@ borg_vertex_pull(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       if (s <= PIPE_SWIZZLE_W)
          chan[c] = borg_pull_channel(b, words, &d->channel[s]);
       else
-         chan[c] = s == PIPE_SWIZZLE_1 ? (pure ? nir_imm_int(b, 1) : nir_imm_float(b, 1.0f)) : nir_imm_int(b, 0);
+         chan[c] = s == PIPE_SWIZZLE_1 ? (pure ? nir_imm_int(b, 1) : nir_imm_float(b, 1.0f))
+                                       : nir_imm_int(b, 0);
    }
-   nir_def_replace(&intr->def, nir_vec(b, chan + nir_intrinsic_component(intr), intr->def.num_components));
+   nir_def_replace(&intr->def, nir_vec(b, chan + nir_intrinsic_component(intr),
+                                       intr->def.num_components));
    return true;
 }
 
@@ -1143,9 +1211,10 @@ borg_quantize_lower(nir_builder *b, nir_instr *instr, void *data)
    b->fp_math_ctrl = nir_fp_exact;
    for (unsigned c = 0; c < v->num_components; c++) {
       nir_def *x = nir_channel(b, v, c);
-      nir_def *half = nir_unpack_half_2x16(b, nir_pack_half_2x16(b, nir_vec2(b, x, nir_imm_float(b, 0.0f))));
-      r[c] = nir_bcsel(b, nir_flt_imm(b, nir_fabs(b, x), ldexpf(1.0f, -14)), nir_iand_imm(b, x, 0x80000000),
-                       nir_channel(b, half, 0));
+      nir_def *half =
+         nir_unpack_half_2x16(b, nir_pack_half_2x16(b, nir_vec2(b, x, nir_imm_float(b, 0.0f))));
+      r[c] = nir_bcsel(b, nir_flt_imm(b, nir_fabs(b, x), ldexpf(1.0f, -14)),
+                       nir_iand_imm(b, x, 0x80000000), nir_channel(b, half, 0));
    }
    return nir_vec(b, r, v->num_components);
 }
@@ -1154,10 +1223,12 @@ static bool
 borg_frexp_filter(const nir_instr *instr, const void *data)
 {
    return instr->type == nir_instr_type_alu &&
-          (nir_instr_as_alu(instr)->op == nir_op_frexp_sig || nir_instr_as_alu(instr)->op == nir_op_frexp_exp);
+          (nir_instr_as_alu(instr)->op == nir_op_frexp_sig ||
+           nir_instr_as_alu(instr)->op == nir_op_frexp_exp);
 }
 
-/* Subnormals are normalized by an exact I2F of the mantissa, x = m * 2^-149; zero, inf and NaN keep x and 0. */
+/* Subnormals are normalized by an exact I2F of the mantissa,
+ * x = m * 2^-149; zero, inf and NaN keep x and 0. */
 static nir_def *
 borg_frexp_lower(nir_builder *b, nir_instr *instr, void *data)
 {
@@ -1172,7 +1243,8 @@ borg_frexp_lower(nir_builder *b, nir_instr *instr, void *data)
    nir_def *special = nir_ior(b, nir_iand(b, den, nir_ieq_imm(b, m, 0)), nir_ieq_imm(b, ef, 0xff));
    if (alu->op == nir_op_frexp_exp)
       return nir_bcsel(b, special, nir_imm_int(b, 0), e);
-   nir_def *sig = nir_ior(b, nir_ior_imm(b, nir_iand_imm(b, src, 0x7fffff), 0x3f000000), nir_iand_imm(b, x, 0x80000000));
+   nir_def *sig = nir_ior(b, nir_ior_imm(b, nir_iand_imm(b, src, 0x7fffff), 0x3f000000),
+                          nir_iand_imm(b, x, 0x80000000));
    return nir_bcsel(b, special, x, sig);
 }
 
@@ -1180,7 +1252,8 @@ static bool
 borg_sincos_filter(const nir_instr *instr, const void *data)
 {
    return instr->type == nir_instr_type_alu &&
-          (nir_instr_as_alu(instr)->op == nir_op_fsin || nir_instr_as_alu(instr)->op == nir_op_fcos);
+          (nir_instr_as_alu(instr)->op == nir_op_fsin ||
+           nir_instr_as_alu(instr)->op == nir_op_fcos);
 }
 
 /* sin(2 pi r) with r = t - round(t), t = x / 2pi (+ 1/4 for cos), r folded into [-1/4, 1/4];
@@ -1194,7 +1267,8 @@ borg_sincos_lower(nir_builder *b, nir_instr *instr, void *data)
    if (alu->op == nir_op_fcos)
       t = nir_fadd_imm(b, t, 0.25);
    nir_def *r = nir_fsub(b, t, nir_ffloor(b, nir_fadd_imm(b, t, 0.5)));
-   nir_def *m = nir_fsub(b, nir_imm_float(b, 0.25f), nir_fabs(b, nir_fsub(b, nir_imm_float(b, 0.25f), nir_fabs(b, r))));
+   nir_def *m = nir_fsub(b, nir_imm_float(b, 0.25f),
+                         nir_fabs(b, nir_fsub(b, nir_imm_float(b, 0.25f), nir_fabs(b, r))));
    r = nir_ior(b, m, nir_iand_imm(b, r, 0x80000000));
    nir_def *r2 = nir_fmul(b, r, r);
    nir_def *p = nir_fadd_imm(b, nir_fmul_imm(b, r2, -70.9936981), 81.3407974);
@@ -1203,16 +1277,16 @@ borg_sincos_lower(nir_builder *b, nir_instr *instr, void *data)
    return nir_fmul(b, r, p);
 }
 
-/* F2I truncates: trunc(x) = float(int(x)), floor(x) = trunc(x) - (x < trunc(x)), round_even from trunc's
- * fraction and parity; fmod(x, y) = x - y * floor(x / y). */
+/* F2I truncates: trunc(x) = float(int(x)), floor(x) = trunc(x) - (x < trunc(x)), round_even from
+ * trunc's fraction and parity; fmod(x, y) = x - y * floor(x / y). */
 static bool
 borg_trunc_filter(const nir_instr *instr, const void *data)
 {
    if (instr->type != nir_instr_type_alu)
       return false;
    const nir_op op = nir_instr_as_alu(instr)->op;
-   return op == nir_op_ftrunc || op == nir_op_ffloor || op == nir_op_fround_even || op == nir_op_fmod ||
-          (op == nir_op_frem && nir_instr_as_alu(instr)->def.bit_size == 32);
+   return op == nir_op_ftrunc || op == nir_op_ffloor || op == nir_op_fround_even ||
+          op == nir_op_fmod || (op == nir_op_frem && nir_instr_as_alu(instr)->def.bit_size == 32);
 }
 
 static nir_def *
@@ -1236,7 +1310,8 @@ borg_trunc_lower(nir_builder *b, nir_instr *instr, void *data)
       return nir_bcsel(b, nir_fge(b, nir_fabs(b, r), ay), nir_fsub(b, r, step), r);
    }
    const uint32_t fp = b->fp_math_ctrl;
-   b->fp_math_ctrl = nir_fp_exact;   /* else nir_opt_algebraic turns i2f(f2i(x)) back into ftrunc, forever */
+   b->fp_math_ctrl = nir_fp_exact;   /* else nir_opt_algebraic turns i2f(f2i(x))
+                                        back into ftrunc, forever */
    nir_def *i = nir_f2i32(b, x);
    nir_def *t = nir_i2f32(b, i);
    b->fp_math_ctrl = fp;
@@ -1248,9 +1323,11 @@ borg_trunc_lower(nir_builder *b, nir_instr *instr, void *data)
    if (alu->op == nir_op_fround_even) {
       nir_def *f = nir_fabs(b, nir_fsub(b, x, t));
       nir_def *up = nir_ior(b, nir_flt(b, nir_imm_float(b, 0.5f), f),
-                            nir_iand(b, nir_feq(b, f, nir_imm_float(b, 0.5f)), nir_ieq_imm(b, nir_iand_imm(b, i, 1), 1)));
+                            nir_iand(b, nir_feq(b, f, nir_imm_float(b, 0.5f)),
+                                     nir_ieq_imm(b, nir_iand_imm(b, i, 1), 1)));
       nir_def *step = nir_bcsel(b, up, nir_bcsel(b, nir_flt(b, x, nir_imm_float(b, 0.0f)),
-                                                 nir_imm_float(b, -1.0f), nir_imm_float(b, 1.0f)), nir_imm_float(b, 0.0f));
+                                                 nir_imm_float(b, -1.0f), nir_imm_float(b, 1.0f)),
+                                                 nir_imm_float(b, 0.0f));
       nir_def *r = nir_ior(b, nir_fadd(b, t, step), nir_iand_imm(b, x, 0x80000000));
       return nir_bcsel(b, small, r, x);
    }
@@ -1286,8 +1363,8 @@ borg_blend_const_lower(nir_builder *b, nir_instr *instr, void *data)
    return nir_imm_vec4(b, k[0], k[1], k[2], k[3]);
 }
 
-/* The vertex id, instance id and base instance are the same everywhere in the shader: one load at the top,
- * so a branch holds nothing nir_opt_peephole_select refuses to flatten. */
+/* The vertex id, instance id and base instance are the same everywhere in the shader: one load at
+ * the top, so a branch holds nothing nir_opt_peephole_select refuses to flatten. */
 static bool
 borg_hoist_vertex_ids(nir_shader *nir)
 {
@@ -1299,7 +1376,8 @@ borg_hoist_vertex_ids(nir_shader *nir)
          if (instr->type != nir_instr_type_intrinsic)
             continue;
          nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
-         if (i->intrinsic != nir_intrinsic_load_vertex_id && i->intrinsic != nir_intrinsic_load_instance_id &&
+         if (i->intrinsic != nir_intrinsic_load_vertex_id &&
+             i->intrinsic != nir_intrinsic_load_instance_id &&
              i->intrinsic != nir_intrinsic_load_base_instance)
             continue;
          if (!first[i->intrinsic]) {
@@ -1332,7 +1410,8 @@ borg_clamp_color(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       return false;
    b->cursor = nir_before_instr(&intr->instr);
    nir_def *v = intr->src[0].ssa;
-   v = unorm ? nir_fsat(b, v) : nir_fmin(b, nir_fmax(b, v, nir_imm_float(b, -1.0f)), nir_imm_float(b, 1.0f));
+   v = unorm ? nir_fsat(b, v) : nir_fmin(b, nir_fmax(b, v, nir_imm_float(b, -1.0f)),
+                                         nir_imm_float(b, 1.0f));
    nir_src_rewrite(&intr->src[0], v);
    return true;
 }
@@ -1368,7 +1447,8 @@ borg_lower_a2c_discard(struct nir_shader *nir)
    nir_variable *out = NULL;
    nir_foreach_shader_out_variable(var, nir) {
       if (var->data.location == FRAG_RESULT_DATA0 && glsl_type_is_vector(var->type) &&
-          glsl_get_vector_elements(var->type) == 4 && glsl_get_base_type(var->type) == GLSL_TYPE_FLOAT)
+          glsl_get_vector_elements(var->type) == 4 &&
+          glsl_get_base_type(var->type) == GLSL_TYPE_FLOAT)
          out = var;
    }
    if (!out)
@@ -1387,7 +1467,9 @@ borg_mem_size_align(nir_intrinsic_op intrin, uint8_t bytes, uint8_t bit_size, ui
                     const void *data)
 {
    const bool load = nir_intrinsic_infos[intrin].has_dest;
-   const unsigned words = load ? DIV_ROUND_UP(bytes, 4) : nir_combined_align(align_mul, align_offset) < 4 ? 1 : MAX2(bytes / 4, 1);
+   const unsigned words = load ? DIV_ROUND_UP(bytes, 4)
+                          : nir_combined_align(align_mul, align_offset) < 4
+                          ? 1 : MAX2(bytes / 4, 1);
    return (nir_mem_access_size_align){
       .num_components = MIN2(words, 4), .bit_size = 32, .align = 4,
       .shift = nir_mem_access_shift_method_scalar,
@@ -1433,14 +1515,16 @@ borg_has_indirect_io(nir_shader *nir, nir_variable_mode mode, bool in_loop)
       for (nir_cf_node *n = block->cf_node.parent; n; n = n->parent)
          loop |= n->type == nir_cf_node_loop;
       nir_foreach_instr(instr, block)
-         if (loop == in_loop && instr->type == nir_instr_type_deref && nir_instr_as_deref(instr)->modes == mode &&
+         if (loop == in_loop && instr->type == nir_instr_type_deref &&
+             nir_instr_as_deref(instr)->modes == mode &&
              nir_deref_instr_has_indirect(nir_instr_as_deref(instr)))
             return true;
    }
    return false;
 }
 
-/* A loop over an array unrolls, its trip count bounded by the array: the indices become constants. */
+/* A loop over an array unrolls, its trip count bounded
+ * by the array: the indices become constants. */
 static void
 borg_unroll_early(nir_shader *nir)
 {
@@ -1469,14 +1553,16 @@ borg_has_16bit(nir_shader *nir)
    return false;
 }
 
-/* A 16-bit value sits in the low half of a register; the selector converts it, the rest is widened. */
+/* A 16-bit value sits in the low half of a register;
+ * the selector converts it, the rest is widened. */
 static unsigned
 borg_bit_size(const nir_instr *instr, void *data)
 {
    if (instr->type != nir_instr_type_alu)
       return 0;
    const nir_alu_instr *alu = nir_instr_as_alu(instr);
-   if (nir_op_infos[alu->op].is_conversion || nir_op_is_vec_or_mov(alu->op) || alu->op == nir_op_bcsel ||
+   if (nir_op_infos[alu->op].is_conversion || nir_op_is_vec_or_mov(alu->op) ||
+       alu->op == nir_op_bcsel ||
        alu->op == nir_op_pack_32_2x16_split || alu->op == nir_op_unpack_32_2x16_split_x ||
        alu->op == nir_op_unpack_32_2x16_split_y)
       return 0;
@@ -1492,7 +1578,8 @@ borg_bit_size(const nir_instr *instr, void *data)
 static bool
 borg_private_atomic(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   if (intr->intrinsic != nir_intrinsic_deref_atomic && intr->intrinsic != nir_intrinsic_deref_atomic_swap)
+   if (intr->intrinsic != nir_intrinsic_deref_atomic &&
+       intr->intrinsic != nir_intrinsic_deref_atomic_swap)
       return false;
    nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
    if (!nir_deref_mode_is_one_of(deref, nir_var_shader_temp | nir_var_function_temp))
@@ -1502,7 +1589,8 @@ borg_private_atomic(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    const nir_atomic_op op = nir_intrinsic_atomic_op(intr);
    nir_def *new;
    if (op == nir_atomic_op_cmpxchg || op == nir_atomic_op_fcmpxchg)
-      new = nir_bcsel(b, op == nir_atomic_op_cmpxchg ? nir_ieq(b, old, v) : nir_feq(b, old, v), intr->src[2].ssa, old);
+      new = nir_bcsel(b, op == nir_atomic_op_cmpxchg ? nir_ieq(b, old, v) : nir_feq(b, old, v),
+                      intr->src[2].ssa, old);
    else if (op == nir_atomic_op_xchg)
       new = v;
    else
@@ -1616,7 +1704,8 @@ borg_hoist_uniform(nir_shader *fs, struct borg_hoist *h)
    unsigned first = 0;
    nir_foreach_shader_in_variable(var, fs) {
       if (var->data.location >= VARYING_SLOT_VAR0)
-         first = MAX2(first, var->data.location - VARYING_SLOT_VAR0 + glsl_count_attribute_slots(var->type, false));
+         first = MAX2(first, var->data.location - VARYING_SLOT_VAR0 +
+                      glsl_count_attribute_slots(var->type, false));
    }
    if (first >= 16)
       return;
@@ -1635,7 +1724,8 @@ borg_hoist_uniform(nir_shader *fs, struct borg_hoist *h)
             if (instr->type == nir_instr_type_intrinsic &&
                 nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_push_constant)
                nir_intrinsic_set_access(nir_instr_as_intrinsic(instr),
-                                        nir_intrinsic_access(nir_instr_as_intrinsic(instr)) | ACCESS_CAN_SPECULATE);
+                                        nir_intrinsic_access(nir_instr_as_intrinsic(instr)) |
+                                        ACCESS_CAN_SPECULATE);
          }
       }
    }
@@ -1657,9 +1747,10 @@ borg_hoist_uniform(nir_shader *fs, struct borg_hoist *h)
             continue;
          const unsigned base = nir_intrinsic_base(intr), slot = first + base / 4;
          b.cursor = nir_before_instr(instr);
-         nir_def *v = nir_load_input(&b, intr->def.num_components, 32, nir_imm_int(&b, 0), .component = base % 4,
-                                     .dest_type = nir_type_uint32,
-                                     .io_semantics = (nir_io_semantics){ .location = VARYING_SLOT_VAR0 + slot, .num_slots = 1 });
+         nir_def *v = nir_load_input(&b, intr->def.num_components, 32, nir_imm_int(&b, 0),
+                                     .component = base % 4, .dest_type = nir_type_uint32,
+                                     .io_semantics = (nir_io_semantics){
+                                        .location = VARYING_SLOT_VAR0 + slot, .num_slots = 1 });
          nir_def_replace(&intr->def, intr->def.bit_size == 1 ? nir_ine_imm(&b, v, 0) : v);
          h->slots |= 1ull << slot;
       }
@@ -1677,7 +1768,8 @@ borg_inline_uniform(nir_shader *vs, const struct borg_hoist *h)
    nir_function_impl *impl = nir_shader_get_entrypoint(vs);
    nir_foreach_block(block, impl) {
       nir_foreach_instr_safe(instr, block) {
-         if (instr->type != nir_instr_type_intrinsic || nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_store_output)
+         if (instr->type != nir_instr_type_intrinsic ||
+             nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_store_output)
             continue;
          nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
          const unsigned loc = nir_intrinsic_io_semantics(intr).location;
@@ -1713,8 +1805,10 @@ borg_inline_uniform(nir_shader *vs, const struct borg_hoist *h)
       for (unsigned i = 0; i < 4; i++)
          v[i] = comps[4 * slot + i] ? comps[4 * slot + i] : nir_imm_int(&b, 0);
       borg_pre_var(vs, slot);
-      nir_store_output(&b, nir_vec(&b, v, 4), nir_imm_int(&b, 0), .write_mask = 0xf, .src_type = nir_type_uint32,
-                       .io_semantics = (nir_io_semantics){ .location = VARYING_SLOT_VAR0 + slot, .num_slots = 1 });
+      nir_store_output(&b, nir_vec(&b, v, 4), nir_imm_int(&b, 0), .write_mask = 0xf,
+                       .src_type = nir_type_uint32,
+                       .io_semantics = (nir_io_semantics){ .location = VARYING_SLOT_VAR0 + slot,
+                                                          .num_slots = 1 });
    }
    nir_progress(true, impl, nir_metadata_none);
 }
@@ -1732,11 +1826,13 @@ borg_demote_variables(struct nir_shader *nir)
 {
    /* One invocation per workgroup: `shared` variables are private ones. */
    if (nir->info.stage == MESA_SHADER_COMPUTE && !nir->info.workgroup_size_variable &&
-       nir->info.workgroup_size[0] * nir->info.workgroup_size[1] * nir->info.workgroup_size[2] == 1) {
+       nir->info.workgroup_size[0] * nir->info.workgroup_size[1] *
+       nir->info.workgroup_size[2] == 1) {
       nir_foreach_variable_with_modes(var, nir, nir_var_mem_shared)
          var->data.mode = nir_var_shader_temp;
       nir_fixup_deref_modes(nir);
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_private_atomic, nir_metadata_control_flow, NULL);
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_private_atomic, nir_metadata_control_flow,
+               NULL);
    }
    /* Early fragment tests take the rasterized depth and stencil: the shader's are dead. */
    if (nir->info.stage == MESA_SHADER_FRAGMENT && nir->info.fs.early_fragment_tests) {
@@ -1783,7 +1879,8 @@ borg_vulkan_preamble(struct nir_shader *nir)
    NIR_PASS(_, nir, nir_lower_var_copies);
 }
 
-/* Constant arrays, I/O at a run-time index, local arrays in scratch, outputs written in branches. */
+/* Constant arrays, I/O at a run-time index, local
+ * arrays in scratch, outputs written in branches. */
 static void
 borg_lower_arrays(struct nir_shader *nir)
 {
@@ -1795,7 +1892,8 @@ borg_lower_arrays(struct nir_shader *nir)
    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
    /* A constant array read by a dynamic index: one TEX of its row (borgc constant_load). Its
     * stores' indices must fold first (arr[i++] = c). */
-   if ((nir->info.stage == MESA_SHADER_VERTEX || nir->info.stage == MESA_SHADER_FRAGMENT) && borg_has_local_array(nir)) {
+   if ((nir->info.stage == MESA_SHADER_VERTEX || nir->info.stage == MESA_SHADER_FRAGMENT) &&
+       borg_has_local_array(nir)) {
       NIR_PASS(_, nir, nir_lower_vars_to_ssa);
       NIR_PASS(_, nir, nir_opt_copy_prop);
       NIR_PASS(_, nir, nir_opt_constant_folding);
@@ -1804,24 +1902,31 @@ borg_lower_arrays(struct nir_shader *nir)
    }
    /* An I/O array at a run-time index: in a loop the loop is unrolled first, else fragment inputs
     * are copied to a local array in scratch (vertex outputs below). */
-   const nir_variable_mode io = nir->info.stage == MESA_SHADER_FRAGMENT ? nir_var_shader_in : nir_var_shader_out;
+   const nir_variable_mode io = nir->info.stage == MESA_SHADER_FRAGMENT
+                                ? nir_var_shader_in : nir_var_shader_out;
    if (borg_has_indirect_io(nir, io, true))
       borg_unroll_early(nir);
-   if (nir->info.stage == MESA_SHADER_FRAGMENT && borg_has_indirect_io(nir, nir_var_shader_in, false)) {
-      NIR_PASS(_, nir, nir_lower_io_vars_to_temporaries, nir_shader_get_entrypoint(nir), nir_var_shader_in);
+   if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+       borg_has_indirect_io(nir, nir_var_shader_in, false)) {
+      NIR_PASS(_, nir, nir_lower_io_vars_to_temporaries, nir_shader_get_entrypoint(nir),
+               nir_var_shader_in);
       NIR_PASS(_, nir, nir_lower_global_vars_to_local);
       NIR_PASS(_, nir, nir_split_var_copies);
       NIR_PASS(_, nir, nir_lower_var_copies);
-      NIR_PASS(_, nir, nir_lower_vars_to_scratch, 0, glsl_get_natural_size_align_bytes, glsl_get_natural_size_align_bytes);
+      NIR_PASS(_, nir, nir_lower_vars_to_scratch, 0, glsl_get_natural_size_align_bytes,
+               glsl_get_natural_size_align_bytes);
    }
    /* A local array over 4 words at a run-time index lives in scratch: an access is an address and a
     * load or store, where the if/else tree below touches every element. */
    if (nir->info.stage == MESA_SHADER_FRAGMENT || nir->info.stage == MESA_SHADER_VERTEX)
-      NIR_PASS(_, nir, nir_lower_vars_to_scratch, 16, glsl_get_natural_size_align_bytes, glsl_get_natural_size_align_bytes);
-   NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp | nir_var_shader_temp | nir_var_shader_in, UINT32_MAX);
+      NIR_PASS(_, nir, nir_lower_vars_to_scratch, 16, glsl_get_natural_size_align_bytes,
+               glsl_get_natural_size_align_bytes);
+   NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees,
+            nir_var_function_temp | nir_var_shader_temp | nir_var_shader_in, UINT32_MAX);
    /* A vertex shader that writes an output in a branch: turn the branches into selects. */
    if (nir->info.stage == MESA_SHADER_VERTEX || nir->info.stage == MESA_SHADER_FRAGMENT) {
-      NIR_PASS(_, nir, nir_lower_io_vars_to_temporaries, nir_shader_get_entrypoint(nir), nir_var_shader_out);
+      NIR_PASS(_, nir, nir_lower_io_vars_to_temporaries, nir_shader_get_entrypoint(nir),
+               nir_var_shader_out);
       NIR_PASS(_, nir, nir_lower_global_vars_to_local);
       NIR_PASS(_, nir, nir_split_var_copies);
       NIR_PASS(_, nir, nir_lower_var_copies);
@@ -1829,7 +1934,8 @@ borg_lower_arrays(struct nir_shader *nir)
       if (nir->info.stage == MESA_SHADER_VERTEX)
          NIR_PASS(_, nir, nir_lower_vars_to_scratch, 0, glsl_get_natural_size_align_bytes,
                   glsl_get_natural_size_align_bytes);
-      NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX);
+      NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp,
+               UINT32_MAX);
    }
 }
 
@@ -1840,13 +1946,15 @@ borg_lower_to_ssa(struct nir_shader *nir, const struct borg_lower_opts *opts)
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
    NIR_PASS(_, nir, nir_lower_system_values);
    if (opts->front_always)
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_front_always_pass, nir_metadata_control_flow, NULL);
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_front_always_pass,
+               nir_metadata_control_flow, NULL);
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       bool progress;
       NIR_PASS(_, nir, borg_hoist_vertex_ids);
       do {
          progress = false;
-         const nir_opt_peephole_select_options sel = { .limit = 1024, .indirect_load_ok = true, .expensive_alu_ok = true };
+         const nir_opt_peephole_select_options sel = { .limit = 1024, .indirect_load_ok = true,
+                                                      .expensive_alu_ok = true };
          NIR_PASS(progress, nir, nir_opt_peephole_select, &sel);
          NIR_PASS(progress, nir, nir_opt_dce);
          NIR_PASS(progress, nir, nir_opt_dead_cf);
@@ -1864,7 +1972,8 @@ borg_lower_to_ssa(struct nir_shader *nir, const struct borg_lower_opts *opts)
 static void
 borg_lower_memory(struct nir_shader *nir)
 {
-   NIR_PASS(_, nir, nir_shader_lower_instructions, borg_view_index_filter, borg_view_index_lower, NULL);
+   NIR_PASS(_, nir, nir_shader_lower_instructions, borg_view_index_filter, borg_view_index_lower,
+            NULL);
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo,
             borg_spirv_options.ubo_addr_format);
    /* Storage buffers (compute): load/store/atomic_ssbo intrinsics. */
@@ -1874,7 +1983,8 @@ borg_lower_memory(struct nir_shader *nir)
       NIR_PASS(_, nir, nir_shader_lower_instructions, borg_texel_buffer_filter,
                borg_texel_buffer_lower, NULL);
    else if (nir->info.stage == MESA_SHADER_FRAGMENT || nir->info.stage == MESA_SHADER_VERTEX)
-      NIR_PASS(_, nir, nir_shader_lower_instructions, borg_frag_image_filter, borg_texel_buffer_lower, NULL);
+      NIR_PASS(_, nir, nir_shader_lower_instructions, borg_frag_image_filter,
+               borg_texel_buffer_lower, NULL);
    /* Push constants. Confirmed empirically (not assumed): with
     * push_const_addr_format left at its default, a `layout(push_constant)`
     * access arrives here as a plain load_deref, same as any other pointer,
@@ -1887,7 +1997,8 @@ borg_lower_memory(struct nir_shader *nir)
             nir_address_format_32bit_offset);
    if (nir->info.stage == MESA_SHADER_COMPUTE) {
       /* `shared` variables: one more memory window (compute.rs, after the binding windows). */
-      NIR_PASS(_, nir, nir_lower_vars_to_explicit_types, nir_var_mem_shared, glsl_get_natural_size_align_bytes);
+      NIR_PASS(_, nir, nir_lower_vars_to_explicit_types, nir_var_mem_shared,
+               glsl_get_natural_size_align_bytes);
       NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);
    }
    if (borg_has_16bit(nir)) {
@@ -1895,7 +2006,8 @@ borg_lower_memory(struct nir_shader *nir)
          .callback = borg_mem_size_align, .may_lower_unaligned_stores_to_atomics = true,
          .modes = nir_var_mem_ubo | nir_var_mem_ssbo | nir_var_mem_push_const | nir_var_mem_shared,
       };
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_load_16bit_unaligned, nir_metadata_control_flow, NULL);
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_load_16bit_unaligned,
+               nir_metadata_control_flow, NULL);
       NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem);
       NIR_PASS(_, nir, nir_lower_fp16_casts, nir_lower_fp16_rtz | nir_lower_fp16_rtne);
       NIR_PASS(_, nir, nir_lower_pack);
@@ -1905,12 +2017,14 @@ borg_lower_memory(struct nir_shader *nir)
 
 /* Varyings by location, vertex pulling, flat inputs and blending. */
 static void
-borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend, const struct borg_lower_opts *opts)
+borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend,
+                    const struct borg_lower_opts *opts)
 {
    uint64_t flat_slots = 0;
    if (nir->info.stage == MESA_SHADER_FRAGMENT)
       nir_foreach_shader_in_variable(var, nir)
-         if (var->data.interpolation == INTERP_MODE_FLAT && var->data.location >= VARYING_SLOT_VAR0) {
+         if (var->data.interpolation == INTERP_MODE_FLAT &&
+             var->data.location >= VARYING_SLOT_VAR0) {
             const unsigned n = glsl_count_attribute_slots(var->type, false);
             for (unsigned i = 0; i < n; i++)
                flat_slots |= 1ull << (var->data.location - VARYING_SLOT_VAR0 + i);
@@ -1921,14 +2035,16 @@ borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend, cons
    if (opts->vertex_pull && nir->info.stage == MESA_SHADER_VERTEX) {
       /* A matrix column's offset into its location first. */
       NIR_PASS(_, nir, nir_opt_constant_folding);
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_vertex_pull, nir_metadata_control_flow, (void *)opts->vertex_pull);
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_vertex_pull, nir_metadata_control_flow,
+               (void *)opts->vertex_pull);
    }
    if (flat_slots)
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_flat_input, nir_metadata_control_flow, &flat_slots);
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_flat_input, nir_metadata_control_flow,
+               &flat_slots);
    if (blend && nir->info.stage == MESA_SHADER_FRAGMENT) {
       NIR_PASS(_, nir, nir_lower_blend, &blend->opts);
-      NIR_PASS(_, nir, nir_shader_lower_instructions, borg_blend_const_filter, borg_blend_const_lower,
-               (void *)blend->konst);
+      NIR_PASS(_, nir, nir_shader_lower_instructions, borg_blend_const_filter,
+               borg_blend_const_lower, (void *)blend->konst);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_clamp_color, nir_metadata_control_flow,
                (void *)&blend->opts.rt[0].format);
    }
@@ -1968,10 +2084,12 @@ borg_lower_arith(struct nir_shader *nir, struct borg_hoist *h, const struct borg
    NIR_PASS(_, nir, nir_shader_lower_instructions, borg_b2b1_filter, borg_b2b1_lower, NULL);
    NIR_PASS(_, nir, nir_lower_alu);
    NIR_PASS(_, nir, nir_lower_alu_to_scalar, NULL, NULL);
-   const bool wide = (nir->info.stage == MESA_SHADER_FRAGMENT || (nir->info.stage == MESA_SHADER_VERTEX && opts->vertex_remat)) &&
+   const bool wide = (nir->info.stage == MESA_SHADER_FRAGMENT ||
+                      (nir->info.stage == MESA_SHADER_VERTEX && opts->vertex_remat)) &&
                      borg_wide_loads(nir);
    if (wide && nir->info.stage == MESA_SHADER_FRAGMENT) {
-      NIR_PASS(_, nir, nir_shader_lower_instructions, borg_ubo_split_filter, borg_ubo_split_lower, NULL);
+      NIR_PASS(_, nir, nir_shader_lower_instructions, borg_ubo_split_filter, borg_ubo_split_lower,
+               NULL);
       NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in, NULL, NULL);
    }
    return wide;
@@ -1994,7 +2112,8 @@ borg_optimize(struct nir_shader *nir, const struct borg_lower_opts *opts)
       NIR_PASS(progress, nir, nir_opt_loop);
       NIR_PASS(progress, nir, nir_opt_undef);
       NIR_PASS(progress, nir, nir_opt_loop_unroll);
-      NIR_PASS(progress, nir, nir_shader_lower_instructions, borg_trunc_filter, borg_trunc_lower, NULL);
+      NIR_PASS(progress, nir, nir_shader_lower_instructions, borg_trunc_filter, borg_trunc_lower,
+               NULL);
 #ifdef BORG_SMALL_NIR
       NIR_PASS(progress, nir, nir_shader_lower_instructions, borg_basic_alu_filter,
                borg_basic_alu_lower, NULL);
@@ -2020,7 +2139,8 @@ borg_optimize(struct nir_shader *nir, const struct borg_lower_opts *opts)
        * flattening -- the whole select then collapses to one FSRGB op. */
       /* BORGC_NO_FLATTEN keeps every `if` as control flow, to exercise the mask path. */
       const nir_opt_peephole_select_options peephole_opts = {
-         .limit = opts->no_flatten || getenv("BORGC_NO_FLATTEN") ? 1 : 64, .indirect_load_ok = true, .expensive_alu_ok = true,
+         .limit = opts->no_flatten || getenv("BORGC_NO_FLATTEN") ? 1 : 64, .indirect_load_ok = true,
+         .expensive_alu_ok = true,
          .discard_ok = true,
       };
       NIR_PASS(progress, nir, nir_opt_peephole_select, &peephole_opts);
@@ -2042,7 +2162,8 @@ borg_schedule(struct nir_shader *nir, bool wide)
    NIR_PASS(_, nir, nir_shader_alu_pass, borg_u2f_small, nir_metadata_control_flow, range);
    _mesa_hash_table_destroy(range, NULL);
    NIR_PASS(_, nir, nir_opt_gcm, false);
-   NIR_PASS(_, nir, nir_opt_sink, nir_move_const_undef | nir_move_load_ubo | nir_move_load_input | nir_move_comparisons | nir_move_copies | nir_move_alu);
+   NIR_PASS(_, nir, nir_opt_sink, nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
+            nir_move_comparisons | nir_move_copies | nir_move_alu);
 
    nir_foreach_function_impl(impl, nir)
       nir_index_instrs(impl);
@@ -2052,13 +2173,14 @@ borg_schedule(struct nir_shader *nir, bool wide)
          nir_index_instrs(impl);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_dup_load, nir_metadata_control_flow, NULL);
       NIR_PASS(_, nir, nir_shader_alu_pass, borg_dup_addr, nir_metadata_control_flow, NULL);
-      NIR_PASS(_, nir, nir_opt_move, nir_move_load_ubo | nir_move_load_input | nir_move_const_undef | nir_move_alu);
+      NIR_PASS(_, nir, nir_opt_move,
+               nir_move_load_ubo | nir_move_load_input | nir_move_const_undef | nir_move_alu);
    }
 }
 
 void
-borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h,
-                               const struct borg_lower_opts *opts)
+borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend,
+                               struct borg_hoist *h, const struct borg_lower_opts *opts)
 {
    const struct borg_lower_opts none = { 0 };
    if (!opts)

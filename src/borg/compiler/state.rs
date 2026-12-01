@@ -78,7 +78,8 @@ pub struct NirFacts {
     pub res_binding: HashMap<u32, u32>,
 }
 
-/// Compile state of one shader: its program, selection's state, its constants, outputs and per-stage parts.
+/// Compile state of one shader: its program, selection's
+/// state, its constants, outputs and per-stage parts.
 pub struct ShaderState {
     /// The instructions and where their values live.
     pub prog: Program,
@@ -188,7 +189,8 @@ impl ShaderState {
             flags,
             refused: None,
             frag: Frag {
-                alpha: crate::config::env().frag_alpha || (stage == Stage::Fragment && flags.alpha_output()),
+                alpha: crate::config::env().frag_alpha
+                    || (stage == Stage::Fragment && flags.alpha_output()),
                 per_pixel_fixed: Default::default(),
                 coord_w: false,
                 push_window: false,

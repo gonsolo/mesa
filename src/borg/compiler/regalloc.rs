@@ -29,7 +29,9 @@ pub(crate) fn regalloc(
             continue;
         }
         let Some(&st) = def_at.get(&v) else { continue };
-        let en = if block_len.get(&v).copied().unwrap_or(1) > 1 { last_use.get(&v).copied().unwrap_or(st) } else { prog.len() };
+        let en = if block_len.get(&v).copied().unwrap_or(1) > 1 {
+            last_use.get(&v).copied().unwrap_or(st)
+        } else { prog.len() };
         for k in 0..block_len.get(&v).copied().unwrap_or(1) {
             busy.entry(r + k).or_default().push((st, en));
         }
@@ -71,7 +73,8 @@ pub(crate) fn regalloc(
         }
         active = keep;
 
-        let fits = |r: u8| busy.get(&r).map_or(true, |l| l.iter().all(|&(a, b)| end < a || start > b));
+        let fits = |r: u8| busy.get(&r)
+            .map_or(true, |l| l.iter().all(|&(a, b)| end < a || start > b));
         match free.iter().rposition(|&r| fits(r)) {
             Some(i) => {
                 let r = free.remove(i);
@@ -102,7 +105,8 @@ mod tests {
 
     fn chain(n: u32) -> Vec<BorgInstr> {
         (1..=n)
-            .map(|d| BorgInstr { mnem: Op::FaddS.into(), dst: d, srcs: vec![d - 1, d.saturating_sub(2)], swz: vec![0, 0], imm: 0 })
+            .map(|d| BorgInstr { mnem: Op::FaddS.into(), dst: d,
+                srcs: vec![d - 1, d.saturating_sub(2)], swz: vec![0, 0], imm: 0 })
             .collect()
     }
 

@@ -62,7 +62,8 @@ struct borg_lower_opts {
    const struct borg_vertex_pull *vertex_pull;
    /* Lines and points are drawn as triangles but are always front-facing. */
    bool front_always;
-   /* Vertex shaders: fetch each input again at every use (a retry for a shader out of registers). */
+   /* Vertex shaders: fetch each input again at every
+    * use (a retry for a shader out of registers). */
    bool vertex_remat;
    /* Fragment shaders: keep every `if` as control flow (a retry for a shader that does not fit). */
    bool no_flatten;
@@ -81,14 +82,15 @@ struct borg_blend {
 void borg_lower_nir_for_borgc_blend(struct nir_shader *nir, const struct borg_blend *blend);
 
 /* Work a fragment shader does the same for every pixel of a draw, done per triangle by the vertex
- * shader instead and read as flat varyings: a fragment shader fills it in, its vertex shader takes it. */
+ * shader instead and read as flat varyings: a fragment shader fills it in, its vertex shader
+ * takes it. */
 struct borg_hoist {
    struct nir_shader *pre;
    unsigned first_slot;
    uint64_t slots;
 };
-void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend, struct borg_hoist *h,
-                                    const struct borg_lower_opts *opts);
+void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *blend,
+                                    struct borg_hoist *h, const struct borg_lower_opts *opts);
 
 /* Implemented in Rust (src/borg/compiler/lib.rs). Writes up to buf_cap bytes
  * into out_buf and sets *out_len to the true blob size, so *out_len > buf_cap

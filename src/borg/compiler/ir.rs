@@ -1,6 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
-//! The IR selection produces: BorgInstr on virtual registers, its Mnem, Loc, and the Program that holds them.
+//! The IR selection produces: BorgInstr on virtual registers,
+//! its Mnem, Loc, and the Program that holds them.
 
 use crate::opcodes::Op;
 
@@ -17,8 +18,9 @@ pub(crate) type Producers = crate::HashMap<u32, (compiler::bindings::nir_op, Vec
 
 /// An instruction that changes memory or state: kept without a used result, never reordered.
 pub(crate) fn has_effect(i: &BorgInstr) -> bool {
-    i.dst == NO_DST || matches!(i.mnem, Mnem::Op(Op::AmoaddW | Op::AmoswapW | Op::AmoxorW | Op::AmoandW | Op::AmoorW
-        | Op::AmominW | Op::AmomaxW | Op::AmominuW | Op::AmomaxuW | Op::AmocasW))
+    i.dst == NO_DST || matches!(i.mnem, Mnem::Op(Op::AmoaddW | Op::AmoswapW | Op::AmoxorW
+        | Op::AmoandW | Op::AmoorW | Op::AmominW | Op::AmomaxW | Op::AmominuW | Op::AmomaxuW
+        | Op::AmocasW))
 }
 
 /// What a BorgInstr is: a Borg instruction, or a marker the emitter resolves.
@@ -106,7 +108,8 @@ pub(crate) struct Program {
 
 impl Program {
     pub(crate) fn new() -> Self {
-        Program { instrs: Vec::new(), next_vreg: 1_000_000, loc: Default::default(), no_contract: Default::default(), x0: None,
+        Program { instrs: Vec::new(), next_vreg: 1_000_000, loc: Default::default(),
+            no_contract: Default::default(), x0: None,
             tex_dsts: Default::default(), fattr_dsts: Default::default(), out_roots: Vec::new() }
     }
 
@@ -165,6 +168,7 @@ mod tests {
         let d = p.fsub((7, 2), (8, 1));
         assert_eq!(p.instrs.len(), 1);
         let i = &p.instrs[0];
-        assert_eq!((i.mnem, i.dst, i.srcs.clone(), i.swz.clone()), (Op::FsubS.into(), d, vec![7, 8], vec![2, 1]));
+        assert_eq!((i.mnem, i.dst, i.srcs.clone(), i.swz.clone()),
+            (Op::FsubS.into(), d, vec![7, 8], vec![2, 1]));
     }
 }

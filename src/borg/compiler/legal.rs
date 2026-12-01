@@ -15,7 +15,8 @@ pub(crate) struct Operands {
 /// RISC-V forms with an immediate: r0 is x0 there.
 pub(crate) fn imm_form(m: Mnem) -> Option<Op> {
     match m {
-        Mnem::Op(op @ (Op::Lw | Op::Sw | Op::Sws | Op::Slli | Op::Srli | Op::Srai | Op::Addi | Op::Andi | Op::Ori | Op::Xori | Op::Slti | Op::Sltiu | Op::Lui
+        Mnem::Op(op @ (Op::Lw | Op::Sw | Op::Sws | Op::Slli | Op::Srli | Op::Srai | Op::Addi
+            | Op::Andi | Op::Ori | Op::Xori | Op::Slti | Op::Sltiu | Op::Lui
             | Op::Csrrs)) => Some(op),
         _ => None,
     }
@@ -102,9 +103,11 @@ mod tests {
             check(c, &alloc)
         };
         assert_eq!(case(&mut c, op(Op::FaddS, d, vec![a, b])), Ok(()));
-        assert_eq!(case(&mut c, op(Op::FaddS, d, vec![a, 99])), Err("FADD.S has an operand without a register".into()));
+        assert_eq!(case(&mut c, op(Op::FaddS, d, vec![a, 99])),
+            Err("FADD.S has an operand without a register".into()));
         assert_eq!(case(&mut c, op(Op::Lw, d, vec![z])), Err("LW has x0 as base".into()));
-        assert_eq!(case(&mut c, op(Op::Sw, NO_DST, vec![a, 99])), Err("SW has an operand without a register".into()));
+        assert_eq!(case(&mut c, op(Op::Sw, NO_DST, vec![a, 99])),
+            Err("SW has an operand without a register".into()));
         assert_eq!(case(&mut c, op(Op::Addi, 99, vec![a])), Err("ADDI writes x0".into()));
         assert_eq!(case(&mut c, op(Op::Brnz, NO_DST, vec![z])), Err("BRNZ reads x0".into()));
     }

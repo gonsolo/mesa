@@ -29,7 +29,8 @@ impl Webs {
         for phi in phis {
             for s in phi.iter_srcs() {
                 let d = s.src.as_def() as *const nir_def as *mut nir_def;
-                if matches!((*d).parent_instr().type_, nir_instr_type_load_const | nir_instr_type_undef)
+                if matches!((*d).parent_instr().type_,
+                    nir_instr_type_load_const | nir_instr_type_undef)
                     || (*d).num_components != phi.def.num_components
                 {
                     continue;
@@ -67,7 +68,8 @@ impl Webs {
             phi.iter_srcs().all(|s| {
                 let t = s.src.as_def() as *const nir_def as *mut nir_def;
                 let pred = s.pred() as *const nir_block as *mut nir_block;
-                all.contains(&t) || all.iter().all(|&m| m == q || !u_sparse_bitset_test(&mut (*pred).live_out, (*m).index))
+                all.contains(&t) || all.iter()
+                    .all(|&m| m == q || !u_sparse_bitset_test(&mut (*pred).live_out, (*m).index))
             })
         })
     }

@@ -57,7 +57,8 @@ pub(crate) unsafe fn collect_cf_marks(
             let (tj, tr) = collect_cf_marks(nif.iter_then_list(), marks, loops, cur);
             let (ej, er) = collect_cf_marks(nif.iter_else_list(), marks, loops, cur);
             let c = nif.condition.as_def();
-            marks.entry(key(nif.first_then_block())).or_default().push(CfMark { uniform: !c.divergent, ..mark(Op::Expush.into(), Some(c.index), None) });
+            marks.entry(key(nif.first_then_block())).or_default().push(CfMark {
+                uniform: !c.divergent, ..mark(Op::Expush.into(), Some(c.index), None) });
             let e = marks.entry(key(nif.first_else_block())).or_default();
             if tr {
                 e.push(mark(Op::Expop.into(), None, None));
@@ -83,7 +84,8 @@ pub(crate) unsafe fn collect_cf_marks(
             if !std::ptr::eq(cl.head_sentinel.next, &cl.tail_sentinel) {
                 loops.err = Some("a loop with a continue construct".into());
             }
-            marks.entry(key(nloop.first_block())).or_default().push(mark(Mnem::LoopHead, None, Some(id)));
+            marks.entry(key(nloop.first_block())).or_default()
+                .push(mark(Mnem::LoopHead, None, Some(id)));
             let (_, br) = collect_cf_marks(nloop.iter_body(), marks, loops, Some(id));
             let f = marks.entry(key(nloop.following_block())).or_default();
             if br {

@@ -51,7 +51,8 @@ impl ConstPool {
         let f = prog.fresh();
         prog.loc.insert(f, r30);
         let z = prog.fresh();
-        prog.instrs.push(crate::BorgInstr { mnem: Op::Sub.into(), dst: z, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
+        prog.instrs.push(crate::BorgInstr { mnem: Op::Sub.into(), dst: z, srcs: vec![f, f],
+            swz: vec![0, 0], imm: 0 });
         self.zero = Some(z);
         z
     }
@@ -124,12 +125,14 @@ impl ShaderState {
             return Some(b);
         }
         match self.prog.loc.get(&v) {
-            Some(&Loc::Fixed(r)) => self.consts.cp.uniforms.iter().find(|&&(x, _)| x == r).map(|&(_, b)| b),
+            Some(&Loc::Fixed(r)) => self.consts.cp.uniforms.iter().find(|&&(x, _)| x == r)
+                .map(|&(_, b)| b),
             _ => None,
         }
     }
 
-    /// A constant's placeholder register; place_compute_consts makes it a preset or builds it near its uses.
+    /// A constant's placeholder register; place_compute_consts
+    /// makes it a preset or builds it near its uses.
     pub(crate) fn cs_const(&mut self, bits: u32) -> u32 {
         if let Some(&v) = self.consts.kreg.get(&bits) {
             return v;
@@ -140,8 +143,8 @@ impl ShaderState {
         v
     }
 
-    /// The most used constants become preset registers, as many as are free; the rest are built near
-    /// each use and reused for 16 instructions. One inside an `if` moves before its outermost
+    /// The most used constants become preset registers, as many as are free; the rest are built
+    /// near each use and reused for 16 instructions. One inside an `if` moves before its outermost
     /// EXPUSH, so the later uses find it in every lane; with `hoist` off it stays in place and a
     /// mask change forgets it.
     pub(crate) fn place_compute_consts(&mut self, hoist: bool) -> Result<(), String> {
@@ -222,13 +225,15 @@ mod tests {
     use crate::config::Flags;
 
     fn cx(vertex: bool) -> ShaderState {
-        ShaderState::new(&[17, 18, 19], if vertex { Stage::Vertex } else { Stage::Fragment }, Flags(0))
+        ShaderState::new(&[17, 18, 19], if vertex { Stage::Vertex } else { Stage::Fragment },
+            Flags(0))
     }
 
     #[test]
     fn const_regs_run_out() {
         let mut c = cx(false);
-        assert_eq!((c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg()), (Some(17), Some(18), Some(19)));
+        assert_eq!((c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg()),
+            (Some(17), Some(18), Some(19)));
         assert_eq!(c.consts.cp.alloc_reg(), None);
     }
 

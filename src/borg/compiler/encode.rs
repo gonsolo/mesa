@@ -49,7 +49,8 @@ pub(crate) fn encode_imm(op: Op, rd: u8, rs1: u8, rs2: u8, imm: u32) -> Option<u
         Op::Lw => Fields { rd, rs1, imm12: imm, ..Default::default() },
         Op::Sw | Op::Sws => Fields { rs1, rs2, simm: imm, ..Default::default() },
         Op::Slli | Op::Srli | Op::Srai => Fields { rd, rs1, shamtw: imm, ..Default::default() },
-        Op::Addi | Op::Andi | Op::Ori | Op::Xori | Op::Slti | Op::Sltiu => Fields { rd, rs1, imm12: imm, ..Default::default() },
+        Op::Addi | Op::Andi | Op::Ori | Op::Xori | Op::Slti | Op::Sltiu
+            => Fields { rd, rs1, imm12: imm, ..Default::default() },
         Op::Lui => Fields { rd, imm20: imm, ..Default::default() },
         Op::Csrrs => Fields { rd, csr: imm, ..Default::default() },
         _ => return None,
@@ -99,7 +100,8 @@ mod tests {
     #[test]
     fn blob_is_a_count_the_varyings_and_the_words() {
         let b = emit_blob(&[0x0403_0201; 300], 7);
-        assert_eq!(&b[..8], &[44, 1, 7, 0, 1, 2, 3, 4], "300 = 0x12c, 7 varyings, then the first word");
+        assert_eq!(&b[..8], &[44, 1, 7, 0, 1, 2, 3, 4],
+            "300 = 0x12c, 7 varyings, then the first word");
         assert_eq!(b.len(), 4 + 300 * 4);
     }
 
@@ -152,7 +154,8 @@ mod tests {
         // FCVT.H.S: funct7 0x22, rs2 0; FCVT.S.H: funct7 0x20, rs2 2; OP-FP.
         for (m, f7, rs2) in [(Op::FcvtHS, 0x22u32, 0u32), (Op::FcvtSH, 0x20, 2)] {
             let w = encode(m.into(), 7, 5, 0, 0).unwrap();
-            assert_eq!((w >> 25, (w >> 20) & 0x1F, (w >> 15) & 0x1F, (w >> 7) & 0x1F, w & 0x7F), (f7, rs2, 5, 7, 0x53), "{m:?}");
+            assert_eq!((w >> 25, (w >> 20) & 0x1F, (w >> 15) & 0x1F, (w >> 7) & 0x1F, w & 0x7F),
+                (f7, rs2, 5, 7, 0x53), "{m:?}");
         }
     }
 
@@ -174,17 +177,21 @@ mod tests {
 
     #[test]
     fn rv_branch_and_jal_offsets_round_trip() {
-        // B-type: imm[12|10:5] in 31:25, imm[4:1|11] in 11:7; J-type: imm[20|10:1|11|19:12] in 31:12.
+        // B-type: imm[12|10:5] in 31:25, imm[4:1|11] in 11:7;
+        // J-type: imm[20|10:1|11|19:12] in 31:12.
         for t in -1024..1024i32 {
             let w = encode_rv_branch(Op::Bne, 5, t).unwrap();
-            let b = ((w >> 31) << 12 | ((w >> 7) & 1) << 11 | ((w >> 25) & 0x3F) << 5 | ((w >> 8) & 0xF) << 1) as i32;
+            let b = ((w >> 31) << 12 | ((w >> 7) & 1) << 11 | ((w >> 25) & 0x3F) << 5
+                | ((w >> 8) & 0xF) << 1) as i32;
             assert_eq!((b << 19 >> 19) / 4, t, "branch offset {t}");
             assert_eq!((w >> 15) & 0x1F, 5);
         }
-        assert!(encode_rv_branch(Op::Beq, 5, 1024).is_none() && encode_rv_branch(Op::Beq, 5, -1025).is_none());
+        assert!(encode_rv_branch(Op::Beq, 5, 1024).is_none()
+            && encode_rv_branch(Op::Beq, 5, -1025).is_none());
         for t in [-(1 << 18), -1, 0, 1, (1 << 18) - 1] {
             let w = encode_jal(t).unwrap();
-            let j = ((w >> 31) << 20 | ((w >> 12) & 0xFF) << 12 | ((w >> 20) & 1) << 11 | ((w >> 21) & 0x3FF) << 1) as i32;
+            let j = ((w >> 31) << 20 | ((w >> 12) & 0xFF) << 12 | ((w >> 20) & 1) << 11
+                | ((w >> 21) & 0x3FF) << 1) as i32;
             assert_eq!((j << 11 >> 11) / 4, t, "jal offset {t}");
             assert_eq!((w >> 7) & 0x1F, 0);
         }

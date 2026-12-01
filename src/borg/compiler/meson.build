@@ -22,9 +22,10 @@ _libborgc_flags = static_library(
 )
 
 _borgc_sources = structured_sources([
-  files('lib.rs', 'block.rs', 'cf.rs', 'compute.rs', 'config.rs', 'consts.rs', 'corpus.rs', 'emit.rs', 'encode.rs', 'legal.rs', 'legalize.rs',
-        'epilogue.rs', 'fixed.rs', 'ir.rs', 'isel.rs', 'opt.rs', 'phis.rs', 'pipeline.rs', 'regalloc.rs', 'select.rs',
-        'spill.rs', 'state.rs', 'survey.rs'),
+  files('lib.rs', 'block.rs', 'cf.rs', 'compute.rs', 'config.rs', 'consts.rs', 'corpus.rs',
+        'emit.rs', 'encode.rs', 'legal.rs', 'legalize.rs', 'epilogue.rs', 'fixed.rs', 'ir.rs',
+        'isel.rs', 'opt.rs', 'phis.rs', 'pipeline.rs', 'regalloc.rs', 'select.rs', 'spill.rs',
+        'state.rs', 'survey.rs'),
   borg_opcodes_rs,
 ])
 
@@ -78,7 +79,8 @@ borgc_cli = executable(
   'borgc-cli',
   files('borgc_cli.c', '../vulkan/borgvk_features.c'), vk_physical_device_spirv_caps,
   include_directories : [inc_include, inc_src, inc_compiler, include_directories('../vulkan')],
-  dependencies : [idep_borgc, idep_vtn, idep_nir, idep_mesautil, idep_vulkan_util_headers, idep_vulkan_runtime_headers],
+  dependencies : [idep_borgc, idep_vtn, idep_nir, idep_mesautil, idep_vulkan_util_headers,
+                  idep_vulkan_runtime_headers],
   link_with : [libborgc],
   install : false,
 )

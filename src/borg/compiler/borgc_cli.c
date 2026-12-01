@@ -83,7 +83,8 @@ static mesa_shader_stage
 spirv_stage(const uint32_t *w, size_t n, const char *entry)
 {
    for (size_t i = 5; i < n && w[i] >> 16; i += w[i] >> 16) {
-      if ((w[i] & 0xffff) != 15 || (w[i] >> 16) < 4 || strncmp((const char *)&w[i + 3], entry, ((w[i] >> 16) - 3) * 4))
+      if ((w[i] & 0xffff) != 15 || (w[i] >> 16) < 4 ||
+          strncmp((const char *)&w[i + 3], entry, ((w[i] >> 16) - 3) * 4))
          continue;
       switch (w[i + 1]) {
       case 0: return MESA_SHADER_VERTEX;
@@ -171,7 +172,8 @@ main(int argc, char **argv)
    if (!spirv) return 1;
 
    mesa_shader_stage stage = spirv_stage(spirv, words, entry);
-   if (!stage_name)                      stage_name = stage == MESA_SHADER_COMPUTE ? "comp" : stage == MESA_SHADER_FRAGMENT ? "frag" : "vert";
+   if (!stage_name)                      stage_name = stage == MESA_SHADER_COMPUTE ? "comp"
+      : stage == MESA_SHADER_FRAGMENT ? "frag" : "vert";
    else if (!strcmp(stage_name, "vert")) stage = MESA_SHADER_VERTEX;
    else if (!strcmp(stage_name, "frag")) stage = MESA_SHADER_FRAGMENT;
    else if (!strcmp(stage_name, "comp")) stage = MESA_SHADER_COMPUTE;
@@ -181,7 +183,8 @@ main(int argc, char **argv)
       return 2;
    }
    if (stage == MESA_SHADER_NONE) {
-      fprintf(stderr, "borgc-cli: %s has no vertex, fragment or compute entry point '%s'\n", in, entry);
+      fprintf(stderr, "borgc-cli: %s has no vertex, fragment or compute entry point '%s'\n", in,
+              entry);
       free(spirv);
       return 1;
    }
@@ -240,7 +243,8 @@ main(int argc, char **argv)
       for (uint32_t i = 0; rc == 0 && i < nr; i++) printf("  r%u = %u\n", r[2*i], r[2*i+1]);
       return rc;
    }
-   uint32_t n_instrs = borgc_compile_nir(nir, blob, sizeof blob, &len, getenv("BORGC_VFETCH") ? 0x80000000u : 0,
+   uint32_t n_instrs = borgc_compile_nir(nir, blob, sizeof blob, &len,
+                                         getenv("BORGC_VFETCH") ? 0x80000000u : 0,
                                         -1, NULL);
    int rc = 0;
 

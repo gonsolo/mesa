@@ -54,9 +54,12 @@ impl Flags {
     pub fn packed(self) -> bool { self.0 & BORGC_FS_PACKED != 0 }
     pub fn multi_target(self) -> bool { self.0 & BORGC_FS_MULTI_TARGET != 0 }
     pub fn target_count(self) -> usize { ((self.0 >> BORGC_FS_TARGETS_SHIFT) & 7) as usize + 1 }
-    pub fn target_class(self, k: usize) -> u32 { (self.0 >> (BORGC_FS_TARGET_CLASS_SHIFT + 3 * k as u32)) & 7 }
+    pub fn target_class(self, k: usize) -> u32 {
+        (self.0 >> (BORGC_FS_TARGET_CLASS_SHIFT + 3 * k as u32)) & 7
+    }
     pub fn half_channels(self) -> usize {
-        if self.0 & BORGC_FS_HALF1 != 0 { 1 } else if self.0 & BORGC_FS_HALF3 != 0 { 3 } else if self.0 & BORGC_FS_HALF4 != 0 || self.dst_half() { 4 } else { 2 }
+        if self.0 & BORGC_FS_HALF1 != 0 { 1 } else if self.0 & BORGC_FS_HALF3 != 0 { 3 }
+            else if self.0 & BORGC_FS_HALF4 != 0 || self.dst_half() { 4 } else { 2 }
     }
     /// A point pipeline's fragment shader: gl_PointCoord's varying, stored plus one.
     pub fn points(self) -> bool { self.0 >> BORGC_FS_PNTC_BASE_SHIFT != 0 }

@@ -42,9 +42,11 @@ pub unsafe fn survey(entry: *mut nir_function_impl, stage: mesa_shader_stage) ->
                     tex += 1; // → TEX
                 } else if let Some(i) = instr.as_intrinsic() {
                     intrinsics += 1;
-                    tex += (i.intrinsic == nir_intrinsic_load_constant && i.get_src(0).comp_as_uint(0).is_none()) as u32; // → TEX
+                    tex += (i.intrinsic == nir_intrinsic_load_constant
+                        && i.get_src(0).comp_as_uint(0).is_none()) as u32; // → TEX
                     push |= i.intrinsic == nir_intrinsic_load_push_constant;
-                    mem |= i.intrinsic == nir_intrinsic_load_ubo || i.intrinsic == nir_intrinsic_load_ssbo
+                    mem |= i.intrinsic == nir_intrinsic_load_ubo
+                        || i.intrinsic == nir_intrinsic_load_ssbo
                         || i.intrinsic == nir_intrinsic_store_ssbo;
                     note(i.info().name());
                 } else if instr.as_load_const().is_some() {

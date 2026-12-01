@@ -20,7 +20,8 @@ use compiler::nir::AsDef;
 use crate::opcodes::Op;
 use crate::Mnem;
 
-/// Where a window shader finds its push words: the heap region's slot 33, past the 32 binding slots.
+/// Where a window shader finds its push words: the
+/// heap region's slot 33, past the 32 binding slots.
 const PUSH_WINDOW_WORDS: u32 = 16384 * 33;
 
 /// What a texture instruction asks for besides its coordinate.
@@ -56,8 +57,8 @@ fn tex_op_ok(op: nir_texop, stage: Stage) -> bool {
 }
 
 impl Selection<'_> {
-    /// The texture and sampler descriptor indices; a vertex shader's table is its attributes', so its
-    /// textures are borg_core's BORG_VTEX_SLOT copies.
+    /// The texture and sampler descriptor indices; a vertex shader's table is its attributes', so
+    /// its textures are borg_core's BORG_VTEX_SLOT copies.
     fn tex_slot(&self, tex: &nir_tex_instr) -> u32 {
         let t = tex.texture_index + if self.stage == Stage::Vertex { 128 + 43 } else { 0 };
         t | tex.sampler_index << 8
@@ -70,11 +71,13 @@ impl Selection<'_> {
             let (mut v, mut c) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, 0);
             if scale != 1 {
                 let (k, m) = (self.konst(scale), self.prog.fresh());
-                self.prog.instrs.push(BorgInstr { mnem: Op::Mul.into(), dst: m, srcs: vec![v, k], swz: vec![c, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Mul.into(), dst: m, srcs: vec![v, k],
+                    swz: vec![c, 0], imm: 0 });
                 (v, c) = (m, 0);
             }
             let sum = self.prog.fresh();
-            self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: sum, srcs: vec![ctl, v], swz: vec![0, c], imm: 0 });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: sum, srcs: vec![ctl, v],
+                swz: vec![0, c], imm: 0 });
             ctl = sum;
         }
         ctl
@@ -85,7 +88,11 @@ impl Selection<'_> {
         // A graphics condition is 1.0 or 0.0, also a constant one.
         let float_bool = lc.def.bit_size == 1 && self.stage != Stage::Compute;
         let value = |c: usize| unsafe {
-            if float_bool { if lc.values()[c].b { 1.0f32.to_bits() } else { 0 } } else { lc.values()[c].u32_ }
+            if float_bool {
+                if lc.values()[c].b { 1.0f32.to_bits() } else { 0 }
+            } else {
+                lc.values()[c].u32_
+            }
         };
         if n == 1 {
             self.sel.nir.consts.insert(lc.def.index, value(0));
@@ -118,13 +125,15 @@ impl Selection<'_> {
             }
             None => (self.konst(0), 0u8),
         };
-        self.prog.instrs.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wz, lv, wz], swz: vec![0, lc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST,
+            srcs: vec![wz, lv, wz], swz: vec![0, lc, 0], imm: 0 });
         let slot = self.tex_slot(tex);
         let ctl = self.konst(3u32 << 16 | slot);
         let ctl = self.tex_dyn_slot(tex, ctl);
         let tex_v = self.prog.next_vreg;
         self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![wz, wz, ctl], swz: vec![0, 0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![wz, wz, ctl],
+            swz: vec![0, 0, 0], imm: 0 });
         self.prog.tex_dsts.insert(tex_v);
         if tex.op == nir_texop_query_levels {
             self.sel.vec_map.insert(tex.def.index, vec![(tex_v, 3)]);
@@ -133,7 +142,8 @@ impl Selection<'_> {
         let n = tex.def.num_components as usize;
         // A 1D array's second size component is its layer count, the third word.
         let one_d_array = tex.sampler_dim == GLSL_SAMPLER_DIM_1D && tex.is_array;
-        let mut c: Vec<Comp> = (0..n).map(|k| (tex_v, if one_d_array && k == 1 { 2 } else { k as u8 })).collect();
+        let mut c: Vec<Comp> = (0..n)
+            .map(|k| (tex_v, if one_d_array && k == 1 { 2 } else { k as u8 })).collect();
         // An MS array stores a layer per sample.
         if tex.sampler_dim == GLSL_SAMPLER_DIM_MS && tex.is_array {
             let two = self.konst(2);
@@ -190,25 +200,30 @@ impl Selection<'_> {
         let (txl, txb) = (tex.op == nir_texop_txl, tex.op == nir_texop_txb);
         let ms = tex.op == nir_texop_txf_ms;
         let fetch = tex.op == nir_texop_txf || ms;
-        let lod_src = srcs.iter().find(|s| s.src_type == nir_tex_src_lod).map(|s| s.src.as_def().index);
+        let lod_src = srcs.iter().find(|s| s.src_type == nir_tex_src_lod)
+            .map(|s| s.src.as_def().index);
         Some(TexForm {
             coord, fetch, ms, txl,
             tg4: tex.op == nir_texop_tg4,
             lod: tex.op == nir_texop_lod,
             w: !fetch && tex.coord_components >= 3 && tex.sampler_dim != GLSL_SAMPLER_DIM_CUBE,
-            bias: (txb || tex.op == nir_texop_tex) && !fetch && srcs.iter().any(|s| s.src_type == nir_tex_src_bias),
+            bias: (txb || tex.op == nir_texop_tex) && !fetch
+                && srcs.iter().any(|s| s.src_type == nir_tex_src_bias),
             lod_src,
             // texelFetch's level and its array layer (or 3D slice) reach the unit through TEXA.
             fetch_lod: fetch && !ms && lod_src.is_some_and(|l| self.scalar_const(l) != Some(0)),
             fetch_w: fetch && !ms && tex.coord_components == 3,
-            dref: srcs.iter().find(|s| s.src_type == nir_tex_src_comparator && !fetch).map(|s| s.src.as_def().index),
+            dref: srcs.iter().find(|s| s.src_type == nir_tex_src_comparator && !fetch)
+                .map(|s| s.src.as_def().index),
         })
     }
 
     /// TEXA's operands: the w or layer, the LOD or bias, and the reference value.
     unsafe fn texa(&mut self, tex: &nir_tex_instr, f: &TexForm) {
         let srcs = tex.srcs_as_slice();
-        let ld = srcs.iter().find(|s| s.src_type == nir_tex_src_lod || s.src_type == nir_tex_src_bias).map(|s| s.src.as_def().index).unwrap_or(f.coord);
+        let ld = srcs.iter()
+            .find(|s| s.src_type == nir_tex_src_lod || s.src_type == nir_tex_src_bias)
+            .map(|s| s.src.as_def().index).unwrap_or(f.coord);
         if let Some(&bits) = self.sel.nir.consts.get(&ld).filter(|_| f.txl || f.bias) {
             if !self.sel.vec_map.contains_key(&ld) {
                 let v = self.konst(bits);
@@ -243,7 +258,8 @@ impl Selection<'_> {
             Some(d) => self.scalar_of(d, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
             None => (wz, 0u8),
         };
-        self.prog.instrs.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST, srcs: vec![wv, lv, dv], swz: vec![wc, lc, dc], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Texa.into(), dst: NO_DST,
+            srcs: vec![wv, lv, dv], swz: vec![wc, lc, dc], imm: 0 });
     }
 
     /// A multisampled image is an array of its sample planes: layer = array layer * 4 + sample.
@@ -255,8 +271,10 @@ impl Selection<'_> {
                 let l = l.unwrap_or_else(|bits| (self.konst(bits), 0));
                 let s = self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0));
                 let (four, t, ls) = (self.konst(4), self.prog.fresh(), self.prog.fresh());
-                self.prog.instrs.push(BorgInstr { mnem: Op::Mul.into(), dst: t, srcs: vec![l.0, four], swz: vec![l.1, 0], imm: 0 });
-                self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: ls, srcs: vec![t, s.0], swz: vec![0, s.1], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Mul.into(), dst: t,
+                    srcs: vec![l.0, four], swz: vec![l.1, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: ls, srcs: vec![t, s.0],
+                    swz: vec![0, s.1], imm: 0 });
                 (ls, 0)
             }
             (None, _) => self.scalar_of(m, 0).unwrap_or_else(|bits| (self.konst(bits), 0)),
@@ -317,13 +335,16 @@ impl Selection<'_> {
     }
 
     pub unsafe fn alu(&mut self, alu: &nir_alu_instr) {
-        if matches!(alu.op, nir_op_fadd | nir_op_fmul) && alu.fp_math_ctrl() as u32 & nir_fp_no_contract as u32 != 0 {
+        if matches!(alu.op, nir_op_fadd | nir_op_fmul)
+            && alu.fp_math_ctrl() as u32 & nir_fp_no_contract as u32 != 0 {
             self.prog.no_contract.insert(alu.def.index);
         }
-        let half = alu.def.bit_size == 16 || alu.srcs_as_slice().iter().any(|s| s.src.as_def().bit_size == 16);
-        if half && !matches!(alu.op, nir_op_mov | nir_op_vec2 | nir_op_vec3 | nir_op_vec4 | nir_op_bcsel
-            | nir_op_u2u32 | nir_op_i2i32 | nir_op_u2u16 | nir_op_i2i16 | nir_op_f2f32 | nir_op_f2f16
-            | nir_op_pack_32_2x16_split | nir_op_unpack_32_2x16_split_x | nir_op_unpack_32_2x16_split_y)
+        let half = alu.def.bit_size == 16
+            || alu.srcs_as_slice().iter().any(|s| s.src.as_def().bit_size == 16);
+        if half && !matches!(alu.op, nir_op_mov | nir_op_vec2 | nir_op_vec3 | nir_op_vec4
+            | nir_op_bcsel | nir_op_u2u32 | nir_op_i2i32 | nir_op_u2u16 | nir_op_i2i16
+            | nir_op_f2f32 | nir_op_f2f16 | nir_op_pack_32_2x16_split
+            | nir_op_unpack_32_2x16_split_x | nir_op_unpack_32_2x16_split_y)
         {
             self.refuse(format!("16-bit {}", alu.info().name()));
             return;
@@ -336,25 +357,29 @@ impl Selection<'_> {
         }
         match alu.op {
             nir_op_vec2 | nir_op_vec3 | nir_op_vec4 => self.gather(alu),
-            nir_op_u2u32 | nir_op_i2i32 if alu.srcs_as_slice()[0].src.as_def().bit_size == 16 => self.widen16(alu),
-            nir_op_f2f32 | nir_op_f2f16 | nir_op_unpack_32_2x16_split_y => self.half_conversion(alu),
+            nir_op_u2u32 | nir_op_i2i32 if alu.srcs_as_slice()[0].src.as_def().bit_size == 16
+                => self.widen16(alu),
+            nir_op_f2f32 | nir_op_f2f16 | nir_op_unpack_32_2x16_split_y
+                => self.half_conversion(alu),
             nir_op_pack_32_2x16_split => self.pack_2x16_split(alu),
             nir_op_mov | nir_op_b2f16 | nir_op_b2f32 | nir_op_i2i16 | nir_op_i2i32 | nir_op_u2u16
             | nir_op_u2u32 | nir_op_unpack_32_2x16_split_x => self.alias(alu),
             nir_op_ineg => self.negate(alu),
             nir_op_b2i32 => self.bool_to_int(alu),
             // slt and friends are the same compares with a float result, which a condition is here.
-            nir_op_flt | nir_op_fge | nir_op_fneu | nir_op_feq | nir_op_slt | nir_op_sge | nir_op_sne | nir_op_seq => self.exact_compare(alu),
+            nir_op_flt | nir_op_fge | nir_op_fneu | nir_op_feq | nir_op_slt | nir_op_sge
+            | nir_op_sne | nir_op_seq => self.exact_compare(alu),
             nir_op_fmax | nir_op_fmin => self.exact_minmax(alu),
-            nir_op_ieq | nir_op_ine | nir_op_ilt | nir_op_ige | nir_op_ult | nir_op_uge => self.int_compare(alu),
+            nir_op_ieq | nir_op_ine | nir_op_ilt | nir_op_ige | nir_op_ult | nir_op_uge
+                => self.int_compare(alu),
             // Bit for bit: a blend c*(t-e)+e turns an unselected infinity or NaN into NaN.
             nir_op_bcsel => self.exact_bcsel(alu),
             // max/min of integers: a + (a < b) * (b - a) for max, b + (a < b) * (a - b) for min.
             nir_op_umax | nir_op_umin | nir_op_imax | nir_op_imin => self.int_minmax(alu),
             nir_op_fpow => self.fpow(alu),
             nir_op_fadd if self.fneg_source(alu).is_some() => self.fsub(alu),
-            nir_op_bit_count | nir_op_ufind_msb | nir_op_ifind_msb | nir_op_find_lsb | nir_op_umul_high
-            | nir_op_imul_high => self.bit_op(alu),
+            nir_op_bit_count | nir_op_ufind_msb | nir_op_ifind_msb | nir_op_find_lsb
+            | nir_op_umul_high | nir_op_imul_high => self.bit_op(alu),
             nir_op_pack_half_2x16 => self.pack_half(alu),
             nir_op_unpack_half_2x16 => self.unpack_half(alu),
             nir_op_fabs => self.fabs(alu),
@@ -369,17 +394,18 @@ impl Selection<'_> {
     /// constants for the offset analysis.
     fn consts_in_registers(&self, op: nir_op) -> bool {
         self.stage == Stage::Compute || (matches!(op, nir_op_fadd | nir_op_fmul | nir_op_ffma
-            | nir_op_flt | nir_op_fge | nir_op_feq | nir_op_fneu | nir_op_bcsel | nir_op_fmin | nir_op_fmax
-            | nir_op_slt | nir_op_sge | nir_op_seq | nir_op_sne
+            | nir_op_flt | nir_op_fge | nir_op_feq | nir_op_fneu | nir_op_bcsel | nir_op_fmin
+            | nir_op_fmax | nir_op_slt | nir_op_sge | nir_op_seq | nir_op_sne
             | nir_op_ieq | nir_op_ine | nir_op_ilt | nir_op_ige | nir_op_ult | nir_op_uge)
-            || (self.stage == Stage::Fragment && matches!(op, nir_op_iadd | nir_op_imul | nir_op_ishl
-                | nir_op_ishr | nir_op_ushr | nir_op_isub | nir_op_iand | nir_op_ior
+            || (self.stage == Stage::Fragment && matches!(op, nir_op_iadd | nir_op_imul
+                | nir_op_ishl | nir_op_ishr | nir_op_ushr | nir_op_isub | nir_op_iand | nir_op_ior
                 | nir_op_ixor))
             // Vertex bit operations are never address math (gl_VertexIndex & 2, say).
-            || (self.stage == Stage::Vertex && matches!(op, nir_op_ishr | nir_op_ushr | nir_op_iand | nir_op_ior
-                | nir_op_ixor))
-            || (self.stage == Stage::Vertex && self.flags.fetching() && matches!(op, nir_op_iadd | nir_op_imul
-                | nir_op_isub | nir_op_ishl | nir_op_umin | nir_op_umax | nir_op_imin | nir_op_imax)))
+            || (self.stage == Stage::Vertex && matches!(op, nir_op_ishr | nir_op_ushr
+                | nir_op_iand | nir_op_ior | nir_op_ixor))
+            || (self.stage == Stage::Vertex && self.flags.fetching() && matches!(op, nir_op_iadd
+                | nir_op_imul | nir_op_isub | nir_op_ishl | nir_op_umin | nir_op_umax | nir_op_imin
+                | nir_op_imax)))
     }
 
     /// The constant sources of `alu` as registers.
@@ -440,7 +466,8 @@ impl Selection<'_> {
         let c16 = self.konst(16);
         let lo = self.prog.opc(Op::And, &[lo, (m, 0)]);
         let hi = self.prog.opc(Op::Sll, &[hi, (c16, 0)]);
-        self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: alu.def.index,
+            srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
     }
 
     /// A graphics condition already is 1.0 or 0.0 (comparisons below), so b2f is a copy.
@@ -457,14 +484,16 @@ impl Selection<'_> {
         let s = &alu.srcs_as_slice()[0];
         let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
         let zero = self.prog.pair(Op::Sub, x, x);
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: alu.def.index, srcs: vec![zero.0, x.0], swz: vec![0, x.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: alu.def.index,
+            srcs: vec![zero.0, x.0], swz: vec![0, x.1], imm: 0 });
     }
 
     /// A condition is 1.0 or 0.0, so the integer 0 or 1 is its truncation.
     unsafe fn bool_to_int(&mut self, alu: &nir_alu_instr) {
         let s = &alu.srcs_as_slice()[0];
         let (v, c) = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtWS.into(), dst: alu.def.index, srcs: vec![v], swz: vec![c], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtWS.into(), dst: alu.def.index,
+            srcs: vec![v], swz: vec![c], imm: 0 });
     }
 
     /// F2H leaves the half in the low 16 bits, H2F reads only those.
@@ -476,7 +505,8 @@ impl Selection<'_> {
         let hi = self.prog.opc(Op::FcvtHS, &[y]);
         let c16 = self.konst(16);
         let hi = self.prog.op0(Op::Sll, vec![hi, c16]);
-        self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: alu.def.index, srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: alu.def.index,
+            srcs: vec![lo, hi], swz: vec![0, 0], imm: 0 });
     }
 
     /// Two halves of a word as floats.
@@ -495,7 +525,8 @@ impl Selection<'_> {
         let sl = &alu.srcs_as_slice()[0];
         let (x, xc) = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
         let m = self.konst(0x7fff_ffff);
-        self.prog.instrs.push(BorgInstr { mnem: Op::And.into(), dst: alu.def.index, srcs: vec![x, m], swz: vec![xc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::And.into(), dst: alu.def.index,
+            srcs: vec![x, m], swz: vec![xc, 0], imm: 0 });
     }
 
     /// A condition is 1.0 or 0.0: its inverse is 1.0 - c.
@@ -505,8 +536,10 @@ impl Selection<'_> {
         let one = self.konst(1.0f32.to_bits());
         let n = self.prog.next_vreg;
         self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: n, srcs: vec![x], swz: vec![xc], imm: 0 });
-        self.prog.instrs.push(BorgInstr { mnem: Op::FaddS.into(), dst: alu.def.index, srcs: vec![n, one], swz: vec![0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fneg.into(), dst: n, srcs: vec![x],
+            swz: vec![xc], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FaddS.into(), dst: alu.def.index,
+            srcs: vec![n, one], swz: vec![0, 0], imm: 0 });
     }
 
     /// ~x as x ^ 0xffffffff.
@@ -514,7 +547,8 @@ impl Selection<'_> {
         let sl = &alu.srcs_as_slice()[0];
         let x = resolve_vm(&self.sel.vec_map, sl.src.as_def().index, sl.swizzle[0]);
         let m = self.konst(u32::MAX);
-        self.prog.instrs.push(BorgInstr { mnem: Op::Xor.into(), dst: alu.def.index, srcs: vec![x.0, m], swz: vec![x.1, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Xor.into(), dst: alu.def.index,
+            srcs: vec![x.0, m], swz: vec![x.1, 0], imm: 0 });
     }
 
     /// u2f: (x >> 1) * 2.0 + (x & 1), each half through I2F.
@@ -525,11 +559,16 @@ impl Selection<'_> {
         let k = self.konst(2.0f32.to_bits());
         let v = self.prog.next_vreg;
         self.prog.next_vreg += 5;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: v, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
-        self.prog.instrs.push(BorgInstr { mnem: Op::And.into(), dst: v + 2, srcs: vec![x, c1], swz: vec![xc, 0], imm: 0 });
-        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst: v + 3, srcs: vec![v], swz: vec![0], imm: 0 });
-        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst: v + 4, srcs: vec![v + 2], swz: vec![0], imm: 0 });
-        self.prog.instrs.push(BorgInstr { mnem: Op::FmaddS.into(), dst: alu.def.index, srcs: vec![v + 3, k, v + 4], swz: vec![0, 0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: v, srcs: vec![x, c1],
+            swz: vec![xc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::And.into(), dst: v + 2, srcs: vec![x, c1],
+            swz: vec![xc, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst: v + 3, srcs: vec![v],
+            swz: vec![0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst: v + 4, srcs: vec![v + 2],
+            swz: vec![0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FmaddS.into(), dst: alu.def.index,
+            srcs: vec![v + 3, k, v + 4], swz: vec![0, 0, 0], imm: 0 });
     }
 
     /// An op with one Borg opcode (borg_isel); one without is recorded as skipped.
@@ -541,7 +580,8 @@ impl Selection<'_> {
                     let (d, c) =
                         resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
                     pairs.push((d, c));
-                    // A descriptor's offset (.z) is 0: the driver places each binding at its slot's start.
+                    // A descriptor's offset (.z) is 0: the driver
+                    // places each binding at its slot's start.
                     let (d, c) = if c == 2 && self.vert.descriptor_defs.contains(&d) {
                         (self.konst(0), 0)
                     } else if let Some(bits) = self.scalar_const(d) {
@@ -552,15 +592,18 @@ impl Selection<'_> {
                     srcs.push(d);
                     swz.push(c);
                 }
-                let zero = |k: usize| pairs[k].1 == 2 && self.vert.descriptor_defs.contains(&pairs[k].0);
-                let keep = (srcs.len() == 2 && matches!(alu.op, nir_op_iadd | nir_op_ior | nir_op_ixor))
+                let zero = |k: usize| pairs[k].1 == 2
+                    && self.vert.descriptor_defs.contains(&pairs[k].0);
+                let keep = (srcs.len() == 2
+                    && matches!(alu.op, nir_op_iadd | nir_op_ior | nir_op_ixor))
                     .then(|| (0..2).find(|&k| zero(1 - k) && !zero(k)))
                     .flatten()
                     .map(|k| pairs[k]);
                 self.sel.nir.prod.insert(alu.def.index, (alu.op, pairs));
                 match keep {
                     Some(v) => { self.sel.vec_map.insert(alu.def.index, vec![v]); }
-                    None => self.prog.instrs.push(BorgInstr { mnem, dst: alu.def.index, srcs, swz, imm: 0 }),
+                    None => self.prog.instrs.push(
+                        BorgInstr { mnem, dst: alu.def.index, srcs, swz, imm: 0 }),
                 }
             }
         }
@@ -572,10 +615,12 @@ impl Selection<'_> {
     /// The source of an fadd that is an fneg, if one is.
     unsafe fn fneg_source(&self, alu: &nir_alu_instr) -> Option<usize> {
         let sl = alu.srcs_as_slice();
-        (0..2).find(|&k| sl[k].src.as_def().parent_instr().as_alu().is_some_and(|p| p.op == nir_op_fneg))
+        (0..2).find(|&k| sl[k].src.as_def().parent_instr().as_alu()
+            .is_some_and(|p| p.op == nir_op_fneg))
     }
 
-    /// a + -b as one FSUB: the FMA negates its addend exactly, and a NaN result is canonical either way.
+    /// a + -b as one FSUB: the FMA negates its addend
+    /// exactly, and a NaN result is canonical either way.
     unsafe fn fsub(&mut self, alu: &nir_alu_instr) {
         let sl = alu.srcs_as_slice();
         let k = self.fneg_source(alu).unwrap();
@@ -583,7 +628,8 @@ impl Selection<'_> {
         let ns = &neg.srcs_as_slice()[0];
         let a = self.operand(sl[1 - k].src.as_def().index, sl[1 - k].swizzle[0]);
         let b = self.operand(ns.src.as_def().index, ns.swizzle[sl[k].swizzle[0] as usize]);
-        self.prog.instrs.push(BorgInstr { mnem: Op::FsubS.into(), dst: alu.def.index, srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FsubS.into(), dst: alu.def.index,
+            srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
     }
 
     /// An integer comparison, from ISLT, ISLTU and ISEQ.
@@ -594,7 +640,8 @@ impl Selection<'_> {
         let lt = if matches!(alu.op, nir_op_ult | nir_op_uge) { Op::Sltu } else { Op::Slt };
         let not = |s: &mut Self, v: Comp| {
             let d = s.prog.fresh();
-            s.prog.instrs.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![v.0], swz: vec![v.1], imm: 1 });
+            s.prog.instrs.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![v.0],
+                swz: vec![v.1], imm: 1 });
             (d, 0u8)
         };
         let bits = match alu.op {
@@ -609,7 +656,8 @@ impl Selection<'_> {
                 not(self, l)
             }
         };
-        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst: alu.def.index, srcs: vec![bits.0], swz: vec![bits.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst: alu.def.index,
+            srcs: vec![bits.0], swz: vec![bits.1], imm: 0 });
         self.sel.int_bool.insert(alu.def.index, bits);
     }
 
@@ -621,7 +669,8 @@ impl Selection<'_> {
         let y = self.operand(sl[1].src.as_def().index, sl[1].swizzle[0]);
         let l = self.prog.opc(Op::Flog2, &[x]);
         let m = self.prog.pair(Op::FmulS, y, (l, 0));
-        self.prog.instrs.push(BorgInstr { mnem: Op::Fexp2.into(), dst: alu.def.index, srcs: vec![m.0], swz: vec![m.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fexp2.into(), dst: alu.def.index,
+            srcs: vec![m.0], swz: vec![m.1], imm: 0 });
     }
 
     unsafe fn int_minmax(&mut self, alu: &nir_alu_instr) {
@@ -634,7 +683,8 @@ impl Selection<'_> {
             nir_op_imax => Op::Max,
             _ => Op::Min,
         };
-        self.prog.instrs.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs: vec![a.0, b.0], swz: vec![a.1, b.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: op.into(), dst: alu.def.index, srcs: vec![a.0, b.0],
+            swz: vec![a.1, b.1], imm: 0 });
     }
 
     /// bitCount, findMSB, findLSB and the high halves of products: Zbb and Zmmul.
@@ -643,11 +693,14 @@ impl Selection<'_> {
         let x = self.operand(sl[0].src.as_def().index, sl[0].swizzle[0]);
         let op = |s: &mut Self, mnem: Op, srcs: &[Comp], imm: u32| {
             let d = s.prog.fresh();
-            s.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: d, srcs: srcs.iter().map(|v| v.0).collect(), swz: srcs.iter().map(|v| v.1).collect(), imm });
+            s.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: d,
+                srcs: srcs.iter().map(|v| v.0).collect(),
+                swz: srcs.iter().map(|v| v.1).collect(), imm });
             (d, 0u8)
         };
         let zero = self.x0();
-        // findMSB: 31 - CLZ, which is -1 for 0 (CLZ 32); a negative signed value counts its first 0.
+        // findMSB: 31 - CLZ, which is -1 for 0 (CLZ 32);
+        // a negative signed value counts its first 0.
         let msb = |s: &mut Self, v: Comp| {
             let c = op(s, Op::Clz, &[v], 0);
             let k = op(s, Op::Addi, &[zero], 31);
@@ -682,12 +735,16 @@ impl Selection<'_> {
             return;
         }
         match intr.intrinsic {
-            nir_intrinsic_ddx | nir_intrinsic_ddx_coarse | nir_intrinsic_ddx_fine => self.derivative(intr, Op::Ddx),
-            nir_intrinsic_ddy | nir_intrinsic_ddy_coarse | nir_intrinsic_ddy_fine => self.derivative(intr, Op::Ddy),
-            nir_intrinsic_load_input | nir_intrinsic_load_point_coord if self.stage != Stage::Vertex => self.frag_input(intr),
+            nir_intrinsic_ddx | nir_intrinsic_ddx_coarse | nir_intrinsic_ddx_fine
+                => self.derivative(intr, Op::Ddx),
+            nir_intrinsic_ddy | nir_intrinsic_ddy_coarse | nir_intrinsic_ddy_fine
+                => self.derivative(intr, Op::Ddy),
+            nir_intrinsic_load_input | nir_intrinsic_load_point_coord if self.stage != Stage::Vertex
+                => self.frag_input(intr),
             nir_intrinsic_load_push_constant => self.push_constant(intr),
             nir_intrinsic_vulkan_resource_index => {
-                self.sel.nir.res_binding.insert(intr.def.index, intr.get_const_index(NIR_INTRINSIC_BINDING));
+                self.sel.nir.res_binding.insert(intr.def.index,
+                    intr.get_const_index(NIR_INTRINSIC_BINDING));
             }
             nir_intrinsic_load_vulkan_descriptor => {
                 self.vert.descriptor_defs.insert(intr.def.index);
@@ -698,12 +755,16 @@ impl Selection<'_> {
             nir_intrinsic_load_ssbo | nir_intrinsic_store_ssbo => self.ssbo(intr),
             nir_intrinsic_load_global | nir_intrinsic_load_global_constant => {
                 let a = self.val(intr.get_src(0), 0);
-                let comps = (0..intr.def.num_components as u32).map(|c| match self.load_at(a, c) { Val::R(r, k) => (r, k), Val::K(_) => unreachable!() }).collect();
+                let comps = (0..intr.def.num_components as u32).map(|c| match self.load_at(a, c) {
+                    Val::R(r, k) => (r, k),
+                    Val::K(_) => unreachable!()
+                }).collect();
                 self.sel.vec_map.insert(intr.def.index, comps);
             }
             nir_intrinsic_store_global => {
                 let a = self.val(intr.get_src(1), 0);
-                for c in (0..intr.get_src(0).num_components() as u32).filter(|c| intr.write_mask() & (1 << c) != 0) {
+                for c in (0..intr.get_src(0).num_components() as u32)
+                    .filter(|c| intr.write_mask() & (1 << c) != 0) {
                     let v = self.val(intr.get_src(0), c as u8);
                     self.store_at(a, c, v);
                 }
@@ -732,21 +793,24 @@ impl Selection<'_> {
 
                 self.prog.loc.insert(intr.def.index, l);
             }
-            nir_intrinsic_load_input if self.stage == Stage::Vertex && self.flags.fetching() => self.vertex_fetch(intr),
+            nir_intrinsic_load_input if self.stage == Stage::Vertex && self.flags.fetching()
+                => self.vertex_fetch(intr),
             nir_intrinsic_load_ubo => self.ssbo(intr),
             nir_intrinsic_load_input if self.stage == Stage::Vertex => self.vertex_input(intr),
             nir_intrinsic_store_output => self.store_output(intr),
             nir_intrinsic_load_scratch | nir_intrinsic_store_scratch => self.scratch(intr),
             nir_intrinsic_load_front_face => {
                 let bit = self.prog.fresh();
-                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: bit, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_FRONT_FACING });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: bit, srcs: vec![],
+                    swz: vec![], imm: crate::opcodes::CSR_FRONT_FACING });
                 let b = self.prog.op0(Op::FcvtSW, vec![bit]);
                 self.sel.vec_map.insert(intr.def.index, vec![(b, 0)]);
             }
-            nir_intrinsic_terminate | nir_intrinsic_demote | nir_intrinsic_terminate_if | nir_intrinsic_demote_if
-                if self.stage == Stage::Fragment => self.discard(intr),
+            nir_intrinsic_terminate | nir_intrinsic_demote | nir_intrinsic_terminate_if
+                | nir_intrinsic_demote_if if self.stage == Stage::Fragment => self.discard(intr),
             nir_intrinsic_load_output
-                if self.stage == Stage::Fragment && intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) >> 14 & 1 != 0 =>
+                if self.stage == Stage::Fragment
+                    && intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) >> 14 & 1 != 0 =>
             {
                 self.dst_read(intr)
             }
@@ -754,10 +818,12 @@ impl Selection<'_> {
                 let loc = intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F;
                 match self.outs.stores.get(&loc) {
                     Some(v) => { self.sel.vec_map.insert(intr.def.index, v.clone()); }
-                    None => self.refuse(format!("load_output of location {loc} before any store to it")),
+                    None => self.refuse(
+                        format!("load_output of location {loc} before any store to it")),
                 }
             }
-            // Only invalid shaders reach this (atomics without the stores-and-atomics features, say).
+            // Only invalid shaders reach this (atomics
+            // without the stores-and-atomics features, say).
             _ => self.refuse(format!("unsupported intrinsic {}", intr.info().name())),
         }
     }
@@ -776,7 +842,8 @@ impl Selection<'_> {
                 (self.prog.op0(Op::Add, vec![base, s]), 0)
             }
         };
-        let n = if store { intr.get_src(0).as_def().num_components } else { intr.def.num_components } as u32;
+        let n = if store { intr.get_src(0).as_def().num_components }
+            else { intr.def.num_components } as u32;
         // Past the immediate's reach the word's address is added in.
         let (addr, imm) = if imm + 16 * n > 2047 {
             let k = self.konst(imm);
@@ -791,12 +858,14 @@ impl Selection<'_> {
             let sw = if self.stage == Stage::Compute { Op::Sw } else { Op::Sws };
             for c in (0..n).filter(|c| mask >> c & 1 != 0) {
                 let x = self.operand(v, c as u8);
-                self.prog.instrs.push(BorgInstr { mnem: sw.into(), dst: NO_DST, srcs: vec![addr, x.0], swz: vec![0, x.1], imm: imm + 16 * c });
+                self.prog.instrs.push(BorgInstr { mnem: sw.into(), dst: NO_DST,
+                    srcs: vec![addr, x.0], swz: vec![0, x.1], imm: imm + 16 * c });
             }
         } else {
             let comps = (0..n).map(|c| {
                 let t = self.prog.fresh();
-                self.prog.instrs.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![addr], swz: vec![0], imm: imm + 16 * c });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![addr],
+                    swz: vec![0], imm: imm + 16 * c });
                 (t, 0u8)
             }).collect();
             self.sel.vec_map.insert(intr.def.index, comps);
@@ -814,7 +883,8 @@ impl Selection<'_> {
                 _ => d,
             }
         };
-        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![c], imm: CSR_DISCARD });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v],
+            swz: vec![c], imm: CSR_DISCARD });
     }
 
     /// A blend's read of the destination: the colour attachment's current value at this pixel.
@@ -850,11 +920,13 @@ impl Selection<'_> {
                         1 => {
                             // Sign-extend the field from the word itself.
                             let up = self.konst(32 - bits - sh);
-                            let a = if 32 - bits - sh != 0 { self.prog.op0(Op::Sll, vec![w, up]) } else { w };
+                            let a = if 32 - bits - sh != 0 { self.prog.op0(Op::Sll, vec![w, up]) }
+                                else { w };
                             let dn = self.konst(32 - bits);
                             let s = self.prog.op0(Op::Sra, vec![a, dn]);
                             let i = self.prog.op0(Op::FcvtSW, vec![s]);
-                            let inv = self.konst((1.0f32 / ((1u64 << (bits - 1)) - 1) as f32).to_bits());
+                            let inv =
+                                self.konst((1.0f32 / ((1u64 << (bits - 1)) - 1) as f32).to_bits());
                             self.prog.op0(Op::FmulS, vec![i, inv])
                         }
                         _ => f,
@@ -912,7 +984,8 @@ impl Selection<'_> {
                 let (sd, sc) = resolve_vm(&self.sel.vec_map, src, c as u8);
                 let v = self.prog.next_vreg;
                 self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: v, srcs: vec![sd], swz: vec![sc], imm: fine });
+                self.prog.instrs.push(BorgInstr { mnem: mnem.into(), dst: v, srcs: vec![sd],
+                    swz: vec![sc], imm: fine });
                 v
             })
             .collect();
@@ -924,9 +997,14 @@ impl Selection<'_> {
     unsafe fn frag_input(&mut self, intr: &nir_intrinsic_instr) {
         let is_pc = intr.intrinsic == nir_intrinsic_load_point_coord;
         let loc = if is_pc { 25 } else { intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F };
-        let base_index = if loc == 25 { self.flags.pntc_base() } else { 4 * loc.wrapping_sub(VARYING_SLOT_VAR0) + intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u32 };
-        let centroid = !is_pc && self.frag.centroid >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0;
-        let noperspective = !is_pc && self.frag.noperspective >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0;
+        let base_index = if loc == 25 { self.flags.pntc_base() } else {
+            4 * loc.wrapping_sub(VARYING_SLOT_VAR0)
+                + intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u32
+        };
+        let centroid =
+            !is_pc && self.frag.centroid >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0;
+        let noperspective = !is_pc
+            && self.frag.noperspective >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0;
         let bary = if centroid {
             self.frag.centroid_bary
         } else if noperspective {
@@ -956,14 +1034,17 @@ impl Selection<'_> {
                 });
                 if flat {
                     let res = self.prog.next_vreg; self.prog.next_vreg += 1;
-                    self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: res, srcs: vec![fattr_rd, fattr_rd], swz: vec![0, 0], imm: 0 });
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: res,
+                        srcs: vec![fattr_rd, fattr_rd], swz: vec![0, 0], imm: 0 });
                     return (res, 0u8);
                 }
                 // The record holds a0, a1 - a0 and a2 - a0 (sout_varying): v = a0 + l1*d1 + l2*d2.
                 let t1 = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::FmaddS.into(), dst: t1, srcs: vec![bary[1], fattr_rd, fattr_rd], swz: vec![0, 1, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::FmaddS.into(), dst: t1,
+                    srcs: vec![bary[1], fattr_rd, fattr_rd], swz: vec![0, 1, 0], imm: 0 });
                 let res = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::FmaddS.into(), dst: res, srcs: vec![bary[2], fattr_rd, t1], swz: vec![0, 2, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::FmaddS.into(), dst: res,
+                    srcs: vec![bary[2], fattr_rd, t1], swz: vec![0, 2, 0], imm: 0 });
                 (res, 0u8)
             })
             .collect();
@@ -974,13 +1055,15 @@ impl Selection<'_> {
     unsafe fn push_constant(&mut self, intr: &nir_intrinsic_instr) {
         let dyn_off = intr.get_src(0).comp_as_uint(0);
         if let Some(dyn_off) = dyn_off {
-            let base = intr.base() + dyn_off as i32 + if self.frag.push_window { PUSH_WINDOW_WORDS as i32 * 4 } else { 0 };
+            let base = intr.base() + dyn_off as i32
+                + if self.frag.push_window { PUSH_WINDOW_WORDS as i32 * 4 } else { 0 };
             let n = intr.def.num_components as usize;
             let comps: Vec<Comp> = (0..n)
                 .map(|c| {
                     let byte_off = base + 4 * (c as i32);
                     if byte_off % 4 != 0 {
-                        self.refuse(format!("push constant field at byte {byte_off} is not word-aligned"));
+                        self.refuse(
+                            format!("push constant field at byte {byte_off} is not word-aligned"));
                     }
                     let word_idx = (byte_off / 4) as u32;
                     // A constant per run (a pinned GPR is clobbered by the fragment pass).
@@ -1003,24 +1086,29 @@ impl Selection<'_> {
                 .collect();
             self.sel.vec_map.insert(intr.def.index, comps);
         } else if matches!(self.stage, Stage::Vertex | Stage::Fragment) {
-                            let o = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0);
+            let o = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0);
             let two = self.konst(2);
             let w = self.prog.next_vreg; self.prog.next_vreg += 1;
-            self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: w, srcs: vec![o.0, two], swz: vec![o.1, 0], imm: 0 });
-            let base_word = (intr.base() / 4) as u32 + if self.frag.push_window { PUSH_WINDOW_WORDS } else { 0 };
+            self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: w, srcs: vec![o.0, two],
+                swz: vec![o.1, 0], imm: 0 });
+            let base_word = (intr.base() / 4) as u32
+                + if self.frag.push_window { PUSH_WINDOW_WORDS } else { 0 };
             let comps: Vec<Comp> = (0..intr.def.num_components as u32)
                 .map(|c| {
                     let k = self.konst(base_word + c);
                     let addr = self.prog.next_vreg; self.prog.next_vreg += 1;
-                    self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: addr, srcs: vec![w, k], swz: vec![0, 0], imm: 0 });
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: addr,
+                        srcs: vec![w, k], swz: vec![0, 0], imm: 0 });
                     let dst = self.prog.next_vreg; self.prog.next_vreg += 1;
-                    self.prog.instrs.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![addr], swz: vec![0], imm: 0 });
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![addr],
+                        swz: vec![0], imm: 0 });
                     (dst, 0u8)
                 })
                 .collect();
             self.sel.vec_map.insert(intr.def.index, comps);
         } else {
-            self.refuse(format!("push constant at base {} read with a dynamic offset", intr.base()));
+            self.refuse(format!("push constant at base {} read with a dynamic offset",
+                intr.base()));
         }
     }
 
@@ -1032,20 +1120,29 @@ impl Selection<'_> {
         let mut bd = resolve_vm(&self.sel.vec_map, intr.get_src(bsrc).as_def().index, 0).0;
         for _ in 0..8 {
             if self.sel.nir.res_binding.contains_key(&bd) { break; }
-            match self.sel.nir.prod.get(&bd) { Some((_, srcs)) if !srcs.is_empty() => bd = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0, _ => break }
+            match self.sel.nir.prod.get(&bd) {
+                Some((_, srcs)) if !srcs.is_empty() =>
+                    bd = resolve_vm(&self.sel.vec_map, srcs[0].0, 0).0,
+                _ => break
+            }
         }
         let binding = self.sel.nir.res_binding.get(&bd).copied().unwrap_or(0);
-        let n = if store { intr.get_src(0).num_components() as u32 } else { intr.def.num_components as u32 };
+        let n = if store { intr.get_src(0).num_components() as u32 }
+            else { intr.def.num_components as u32 };
         let (base, lim) = self.binding_regs(binding);
         // The descriptor's own offset component (a dynamic buffer's) is in the table's base: 0.
-        let off_is_descriptor = self.vert.descriptor_defs.contains(&resolve_vm(&self.sel.vec_map, intr.get_src(osrc).as_def().index, 0).0);
+        let off_is_descriptor = self.vert.descriptor_defs
+            .contains(&resolve_vm(&self.sel.vec_map, intr.get_src(osrc).as_def().index, 0).0);
         let o = if off_is_descriptor { Val::K(0) } else { self.val(intr.get_src(osrc), 0) };
         let mut oob = None;
         let a0 = match o {
             Val::K(0) => Val::R(base, 0),
             o => {
-                let lim = if n > 1 { self.add(Val::R(lim, 0), Val::K((4 * (n - 1)).wrapping_neg())) } else { Val::R(lim, 0) };
-                // A vertex attribute past its buffer reads zeros: the clamped last bytes may straddle two.
+                let lim = if n > 1 {
+                    self.add(Val::R(lim, 0), Val::K((4 * (n - 1)).wrapping_neg()))
+                } else { Val::R(lim, 0) };
+                // A vertex attribute past its buffer reads zeros:
+                // the clamped last bytes may straddle two.
                 if !store && binding >= VB_SLOT0 {
                     oob = Some(self.bin(Op::Sltu, lim, o));
                 }
@@ -1062,7 +1159,10 @@ impl Selection<'_> {
         }
         let comps = (0..n)
             .map(|c| {
-                let v = match self.load_at(a0, c) { Val::R(r, k) => (r, k), Val::K(_) => unreachable!() };
+                let v = match self.load_at(a0, c) {
+                    Val::R(r, k) => (r, k),
+                    Val::K(_) => unreachable!()
+                };
                 match oob {
                     Some(z) => { let z = self.vreg(z); (self.prog.opc(Op::CzeroNez, &[v, z]), 0) }
                     None => v,
@@ -1081,15 +1181,19 @@ impl Selection<'_> {
             Some(&(t, _)) => t,
             None => {
                 let (root, t) = (self.prog.fresh(), self.prog.fresh());
-                self.cs.prologue.push(BorgInstr { mnem: Op::Csrrs.into(), dst: root, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_ROOT });
-                self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![root], swz: vec![0], imm: 12 });
+                self.cs.prologue.push(BorgInstr { mnem: Op::Csrrs.into(), dst: root, srcs: vec![],
+                    swz: vec![], imm: crate::opcodes::CSR_ROOT });
+                self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: t, srcs: vec![root],
+                    swz: vec![0], imm: 12 });
                 self.cs.slots.insert(u32::MAX, (t, 0));
                 t
             }
         };
         let (base, lim) = (self.prog.fresh(), self.prog.fresh());
-        self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: base, srcs: vec![table], swz: vec![0], imm: 8 * slot });
-        self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: lim, srcs: vec![table], swz: vec![0], imm: 8 * slot + 4 });
+        self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: base, srcs: vec![table],
+            swz: vec![0], imm: 8 * slot });
+        self.cs.prologue.push(BorgInstr { mnem: Op::Lw.into(), dst: lim, srcs: vec![table],
+            swz: vec![0], imm: 8 * slot + 4 });
         self.cs.slots.insert(slot, (base, lim));
         (base, lim)
     }
@@ -1123,11 +1227,13 @@ impl Selection<'_> {
         }
         let comps: Vec<Comp> = match intr.get_src(0).comp_as_uint(0) {
             Some(off) => (0..n).map(|c| {
-                let w = self.sel.cdata.get(((base + off as u32) / 4) as usize + c).copied().unwrap_or(0);
+                let w = self.sel.cdata.get(((base + off as u32) / 4) as usize + c).copied()
+                    .unwrap_or(0);
                 (self.konst(w), 0)
             }).collect(),
             None => {
-                let (mul, at) = (intr.get_const_index(NIR_INTRINSIC_ALIGN_MUL) as u32, intr.get_const_index(NIR_INTRINSIC_ALIGN_OFFSET) as u32);
+                let (mul, at) = (intr.get_const_index(NIR_INTRINSIC_ALIGN_MUL) as u32,
+                    intr.get_const_index(NIR_INTRINSIC_ALIGN_OFFSET) as u32);
                 let c0 = (base + at) % 16 / 4;
                 if mul % 16 != 0 || c0 as usize + n > 4 {
                     self.refuse("load_constant across a 16-byte row");
@@ -1136,11 +1242,13 @@ impl Selection<'_> {
                 let o = resolve_vm(&self.sel.vec_map, intr.get_src(0).as_def().index, 0);
                 let four = self.konst(4);
                 let mut row = self.prog.fresh();
-                self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: row, srcs: vec![o.0, four], swz: vec![o.1, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: row,
+                    srcs: vec![o.0, four], swz: vec![o.1, 0], imm: 0 });
                 if base / 16 != 0 {
                     let k = self.konst(base / 16);
                     let r = self.prog.fresh();
-                    self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: r, srcs: vec![row, k], swz: vec![0, 0], imm: 0 });
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: r,
+                        srcs: vec![row, k], swz: vec![0, 0], imm: 0 });
                     row = r;
                 }
                 let slot = if self.stage == Stage::Vertex { 23 } else { 41 };
@@ -1153,14 +1261,17 @@ impl Selection<'_> {
                     self.frag.per_pixel_fixed.insert(f);
                 }
                 let zero = self.prog.fresh();
-                self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: zero, srcs: vec![f, f], swz: vec![0, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: zero, srcs: vec![f, f],
+                    swz: vec![0, 0], imm: 0 });
                 let t = self.prog.fresh();
-                self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: t, srcs: vec![row, zero, ctl], swz: vec![0, 0, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: t,
+                    srcs: vec![row, zero, ctl], swz: vec![0, 0, 0], imm: 0 });
                 self.prog.tex_dsts.insert(t);
                 (0..n as u8).map(|c| {
                     let m = self.prog.fresh();
                     let k = c0 as u8 + c;
-                    self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: m, srcs: vec![t, t], swz: vec![k, k], imm: 0 });
+                    self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: m, srcs: vec![t, t],
+                        swz: vec![k, k], imm: 0 });
                     (m, 0)
                 }).collect()
             }
@@ -1185,13 +1296,17 @@ impl Selection<'_> {
         self.prog.loc.insert(idx, l);
         // The element index i is texel (i & 4095, i >> 12) of a 4096-wide image.
         let ty = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: ty, srcs: vec![idx, twelve], swz: vec![0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: ty, srcs: vec![idx, twelve],
+            swz: vec![0, 0], imm: 0 });
         let hi = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sll.into(), dst: hi, srcs: vec![ty, twelve], swz: vec![0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Sll.into(), dst: hi, srcs: vec![ty, twelve],
+            swz: vec![0, 0], imm: 0 });
         let tx = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: tx, srcs: vec![idx, hi], swz: vec![0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: tx, srcs: vec![idx, hi],
+            swz: vec![0, 0], imm: 0 });
         let tex_v = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![tx, ty, ctl], swz: vec![0, 0, 0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![tx, ty, ctl],
+            swz: vec![0, 0, 0], imm: 0 });
         self.prog.tex_dsts.insert(tex_v);
         let comp0 = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u8;
         let mut comps = Vec::with_capacity(n);
@@ -1223,7 +1338,8 @@ impl Selection<'_> {
     fn load_address(&mut self, base_words: i32, stride_words: i32, n: usize) -> u32 {
         match (stride_words, self.sel.const_addr_chain) {
             (0, Some((next, a))) if next == base_words => a,
-            (0, _) if self.stage != Stage::Vertex && base_words > 0 => self.konst(base_words as u32),
+            (0, _) if self.stage != Stage::Vertex && base_words > 0
+                => self.konst(base_words as u32),
             (0, _) if self.stage != Stage::Vertex => self.konst(base_words as u32),
             // A single constant word: the address is a constant, no chain.
             (0, _) if n == 1 => self.konst(base_words as u32),
@@ -1240,10 +1356,12 @@ impl Selection<'_> {
                 };
                 let stride_v = self.konst(stride_words as u32);
                 let tmp = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Mul.into(), dst: tmp, srcs: vec![vid, stride_v], swz: vec![0, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Mul.into(), dst: tmp,
+                    srcs: vec![vid, stride_v], swz: vec![0, 0], imm: 0 });
                 let base_v = self.konst(base_words as u32);
                 let a = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: a, srcs: vec![tmp, base_v], swz: vec![0, 0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: a,
+                    srcs: vec![tmp, base_v], swz: vec![0, 0], imm: 0 });
                 a
             }
         }
@@ -1255,7 +1373,8 @@ impl Selection<'_> {
         let comps: Vec<Comp> = (0..n)
             .map(|c| {
                 let dst = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![cur], swz: vec![0], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Load.into(), dst, srcs: vec![cur],
+                    swz: vec![0], imm: 0 });
                 if c + 1 < n {
                     let one_v = self.konst(1);
                     let next_a = self.prog.next_vreg; self.prog.next_vreg += 1;
@@ -1271,7 +1390,8 @@ impl Selection<'_> {
         if stride_words == 0 && n > 1 {
             let one_v = self.konst(1);
             let past = self.prog.next_vreg; self.prog.next_vreg += 1;
-            self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: past, srcs: vec![cur, one_v], swz: vec![0, 0], imm: 0 });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: past,
+                srcs: vec![cur, one_v], swz: vec![0, 0], imm: 0 });
             self.sel.const_addr_chain = Some((base_words + n as i32, past));
         }
         comps
@@ -1280,7 +1400,8 @@ impl Selection<'_> {
     /// An output store: position, varyings, colour targets.
     unsafe fn store_output(&mut self, intr: &nir_intrinsic_instr) {
         let loc = intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F;
-        let skip = self.stage == Stage::Fragment && self.frag.out_select >= 0 && (4..12).contains(&loc) && loc != 4 + self.frag.out_select as u32;
+        let skip = self.stage == Stage::Fragment && self.frag.out_select >= 0
+            && (4..12).contains(&loc) && loc != 4 + self.frag.out_select as u32;
         let src = intr.get_src(0).as_def().index;
         let ncomp = intr.get_src(0).num_components() as usize;
         // Alpha to coverage takes location 0's alpha, also while drawing another target.
@@ -1289,7 +1410,8 @@ impl Selection<'_> {
             return;
         }
         self.output_consts(src, ncomp);
-        let comps: Vec<Comp> = (0..ncomp).map(|c| resolve_vm(&self.sel.vec_map, src, c as u8)).collect();
+        let comps: Vec<Comp> =
+            (0..ncomp).map(|c| resolve_vm(&self.sel.vec_map, src, c as u8)).collect();
         if a2c_alpha {
             self.outs.frag[3] = Some(comps[3]);
             self.outs.roots.push(comps[3].0);
@@ -1305,7 +1427,8 @@ impl Selection<'_> {
             self.outs.roots.push(v.0);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_STENCIL {
             self.sel.skipped.push("stencil export");
-        } else if self.stage == Stage::Fragment && self.flags.multi_target() && (4..8).contains(&loc) {
+        } else if self.stage == Stage::Fragment && self.flags.multi_target()
+            && (4..8).contains(&loc) {
             self.outs.mrt[(loc - 4) as usize] = Some(comps[0]);
         } else if self.stage == Stage::Fragment {
             self.store_colour(intr, &comps);
@@ -1352,17 +1475,20 @@ impl Selection<'_> {
 
     /// A varying, one SOUT per component; a smooth one through sout_varying.
     unsafe fn store_varying(&mut self, intr: &nir_intrinsic_instr, loc: u32, comps: &[Comp]) {
-        let base_index = 4 * loc.wrapping_sub(VARYING_SLOT_VAR0) + intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u32;
+        let base_index = 4 * loc.wrapping_sub(VARYING_SLOT_VAR0)
+            + intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u32;
         for (c, &(vd0, vc)) in comps.iter().enumerate() {
             let mut vd = vd0;
             // SOUT stores a whole register: a block element (a texture result) needs a copy.
             if vc != 0 {
-                // An integer add keeps the bits of an integer constant (a float move changes a NaN or denormal).
+                // An integer add keeps the bits of an integer
+                // constant (a float move changes a NaN or denormal).
                 let cx = &mut *self.cx;
                 let r30 = cx.sys_loc(30);
                 let zero = cx.consts.cp.zero(&mut cx.prog, r30);
                 let out = self.prog.next_vreg; self.prog.next_vreg += 1;
-                self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: out, srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Add.into(), dst: out,
+                    srcs: vec![zero, vd], swz: vec![0, vc], imm: 0 });
                 vd = out;
             }
             let index = base_index + c as u32;
@@ -1370,7 +1496,8 @@ impl Selection<'_> {
                 self.refuse(format!("SOUT index {index} does not fit a byte"));
             }
             if self.vert.flat_out >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0 {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![vd], swz: vec![0], imm: index });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST,
+                    srcs: vec![vd], swz: vec![0], imm: index });
                 self.outs.roots.push(vd);
             } else {
                 self.sout_varying(vd, index);
@@ -1380,25 +1507,31 @@ impl Selection<'_> {
 
     /// A loop runs while EXANY sees an alive lane: `go` masks one trip, a jump clears it. In a
     /// uniform loop the pushes of `go` are branches (imm 1).
-    fn loop_mark(&mut self, mnem: Mnem, id: usize, (alive, go, any): (u32, u32, u32), uniform: bool) {
+    fn loop_mark(&mut self, mnem: Mnem, id: usize, (alive, go, any): (u32, u32, u32),
+                 uniform: bool) {
         let one = if mnem == Mnem::LoopHead { self.konst(1) } else { 0 };
-        let i = |mnem: Mnem, dst: u32, srcs: Vec<u32>, swz: Vec<u8>| BorgInstr { mnem, dst, srcs, swz, imm: 0 };
-        let label = BorgInstr { mnem: Mnem::Label, dst: NO_DST, srcs: vec![], swz: vec![], imm: id as u32 };
+        let i = |mnem: Mnem, dst: u32, srcs: Vec<u32>, swz: Vec<u8>|
+            BorgInstr { mnem, dst, srcs, swz, imm: 0 };
+        let label = BorgInstr { mnem: Mnem::Label, dst: NO_DST, srcs: vec![], swz: vec![],
+            imm: id as u32 };
         let seq = match mnem {
             Mnem::LoopHead => vec![
                 i(Op::Or.into(), alive, vec![one, one], vec![0, 0]),
                 label,
                 i(Op::Or.into(), go, vec![alive, alive], vec![0, 0]),
-                BorgInstr { imm: uniform as u32, ..i(Op::Expush.into(), NO_DST, vec![go], vec![0]) },
+                BorgInstr { imm: uniform as u32,
+                    ..i(Op::Expush.into(), NO_DST, vec![go], vec![0]) },
             ],
             Mnem::LoopEnd => vec![
                 i(Op::Expop.into(), NO_DST, vec![], vec![]),
                 i(Op::Expush.into(), NO_DST, vec![alive], vec![0]),
                 i(Op::Exany.into(), any, vec![], vec![]),
                 i(Op::Expop.into(), NO_DST, vec![], vec![]),
-                BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![any], swz: vec![0], imm: id as u32 },
+                BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![any], swz: vec![0],
+                    imm: id as u32 },
             ],
-            _ => vec![BorgInstr { imm: uniform as u32, ..i(Op::Expush.into(), NO_DST, vec![go], vec![0]) }],
+            _ => vec![BorgInstr { imm: uniform as u32,
+                ..i(Op::Expush.into(), NO_DST, vec![go], vec![0]) }],
         };
         self.prog.instrs.extend(seq);
     }
@@ -1410,7 +1543,8 @@ impl Selection<'_> {
             crate::HashMap::default();
         let mut loops = crate::cf::Loops::default();
         // A quad may hold several workgroups, and lanes load at different times.
-        nir_divergence_analysis_impl(entry, nir_divergence_multiple_workgroup_per_compute_subgroup | nir_divergence_uniform_load_tears);
+        nir_divergence_analysis_impl(entry, nir_divergence_multiple_workgroup_per_compute_subgroup
+            | nir_divergence_uniform_load_tears);
         collect_cf_marks((*entry).iter_body(), &mut cf_marks, &mut loops, None);
         if loops.count > 256 {
             loops.err = Some(format!("{} loops; labels are 8 bits", loops.count));
@@ -1418,12 +1552,14 @@ impl Selection<'_> {
         if let Some(e) = loops.err.take() {
             self.refuse(e);
         }
-        // A vertex shader computes its zero once (consts.rs): here, before a branch could mask lanes off.
+        // A vertex shader computes its zero once (consts.rs):
+        // here, before a branch could mask lanes off.
         if self.stage == Stage::Vertex {
             self.konst(0);
         }
         // Per loop: lanes still looping, lanes going round this time, and whether any lane is.
-        let lv: Vec<(u32, u32, u32)> = (0..loops.count).map(|_| (self.prog.fresh(), self.prog.fresh(), self.prog.fresh())).collect();
+        let lv: Vec<(u32, u32, u32)> = (0..loops.count)
+            .map(|_| (self.prog.fresh(), self.prog.fresh(), self.prog.fresh())).collect();
         let (redirect, phi_copies) = self.phi_webs(entry);
         for block in (*entry).iter_blocks() {
             let key = block as *const nir_block as usize;
@@ -1454,7 +1590,8 @@ impl Selection<'_> {
     /// A phi web is a register per component: its phis read it, its other values are written
     /// to it, and a source outside it is copied at the end of the predecessor. Returns the web
     /// register of each member that is not a phi, and each predecessor block's copies.
-    unsafe fn phi_webs(&mut self, entry: *mut nir_function_impl) -> (HashMap<u32, Vec<u32>>, HashMap<usize, Vec<(u32, u32, u8)>>) {
+    unsafe fn phi_webs(&mut self, entry: *mut nir_function_impl)
+        -> (HashMap<u32, Vec<u32>>, HashMap<usize, Vec<(u32, u32, u8)>>) {
         let webs = crate::phis::Webs::new(entry);
         let mut web_regs: HashMap<usize, Vec<u32>> = HashMap::default();
         let mut redirect: HashMap<u32, Vec<u32>> = HashMap::default();
@@ -1462,7 +1599,8 @@ impl Selection<'_> {
             if !members.iter().any(|&d| (*d).parent_instr().as_phi().is_some()) {
                 continue;
             }
-            let regs: Vec<u32> = (0..(*members[0]).num_components).map(|_| self.prog.fresh()).collect();
+            let regs: Vec<u32> =
+                (0..(*members[0]).num_components).map(|_| self.prog.fresh()).collect();
             for &d in members {
                 if (*d).parent_instr().as_phi().is_some() {
                     self.sel.vec_map.insert((*d).index, regs.iter().map(|&r| (r, 0)).collect());
@@ -1478,15 +1616,18 @@ impl Selection<'_> {
                 let regs = &web_regs[&webs.of[&phi.def.index]];
                 for s in phi.iter_srcs() {
                     let pred = phi_copies.entry(s.pred() as *const nir_block as usize).or_default();
-                    pred.extend(regs.iter().enumerate().map(|(c, &d)| (d, s.src.as_def().index, c as u8)));
+                    pred.extend(regs.iter().enumerate()
+                        .map(|(c, &d)| (d, s.src.as_def().index, c as u8)));
                 }
             }
         }
         (redirect, phi_copies)
     }
 
-    /// A block's control-flow markers: the loop marks, and EXPUSH/EXELSE/EXPOP with their conditions.
-    unsafe fn block_marks(&mut self, ms: &[CfMark], lv: &[(u32, u32, u32)], loops: &crate::cf::Loops) {
+    /// A block's control-flow markers: the loop marks,
+    /// and EXPUSH/EXELSE/EXPOP with their conditions.
+    unsafe fn block_marks(&mut self, ms: &[CfMark], lv: &[(u32, u32, u32)],
+                          loops: &crate::cf::Loops) {
         for m in ms {
             if let Some(id) = m.lp {
                 self.loop_mark(m.mnem, id, lv[id], loops.uniform[id]);
@@ -1511,9 +1652,11 @@ impl Selection<'_> {
     fn jump(&mut self, j: &nir_jump_instr, id: usize, lv: (u32, u32, u32)) -> BorgInstr {
         let (alive, go, _) = lv;
         let zero = self.konst(0);
-        let (clear, mnem) = if j.type_ == nir_jump_break { (vec![alive, go], Mnem::Break) } else { (vec![go], Mnem::Continue) };
+        let (clear, mnem) = if j.type_ == nir_jump_break { (vec![alive, go], Mnem::Break) }
+            else { (vec![go], Mnem::Continue) };
         for d in clear {
-            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: d, srcs: vec![zero, zero], swz: vec![0, 0], imm: 0 });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: d, srcs: vec![zero, zero],
+                swz: vec![0, 0], imm: 0 });
         }
         BorgInstr { mnem, dst: NO_DST, srcs: vec![], swz: vec![], imm: id as u32 }
     }
@@ -1548,9 +1691,12 @@ impl Selection<'_> {
         let mut copies = vec![];
         for (c, &w) in regs.iter().enumerate() {
             let (v, vc) = self.operand(d, c as u8);
-            let fixed = self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) || self.prog.loc.contains_key(&v);
-            let cached = self.consts.cp.zero == Some(v) || self.sel.push_const_reg.values().any(|&r| r == v);
-            let own = (v == d || v >= base) && self.prog.instrs[start..].iter().filter(|i| i.dst == v).count() == 1;
+            let fixed = self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v)
+                || self.prog.loc.contains_key(&v);
+            let cached = self.consts.cp.zero == Some(v)
+                || self.sel.push_const_reg.values().any(|&r| r == v);
+            let own = (v == d || v >= base)
+                && self.prog.instrs[start..].iter().filter(|i| i.dst == v).count() == 1;
             if vc == 0 && own && !fixed && !cached {
                 for i in &mut self.prog.instrs[start..] {
                     if i.dst == v {
@@ -1563,7 +1709,8 @@ impl Selection<'_> {
             }
         }
         for (dst, (v, c)) in crate::block::sequence_copies(copies, &mut || self.prog.fresh()) {
-            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst, srcs: vec![v, v],
+                swz: vec![c, c], imm: 0 });
         }
         self.sel.vec_map.insert(d, regs.iter().map(|&w| (w, 0)).collect());
         self.sel.const_addr_chain = None;
@@ -1572,7 +1719,8 @@ impl Selection<'_> {
     fn parallel_copy(&mut self, copies: &[(u32, u32, u8)]) {
         let pairs = copies.iter().map(|&(d, s, c)| (d, self.operand(s, c))).collect();
         for (dst, (v, c)) in crate::block::sequence_copies(pairs, &mut || self.prog.fresh()) {
-            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst, srcs: vec![v, v], swz: vec![c, c], imm: 0 });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst, srcs: vec![v, v],
+                swz: vec![c, c], imm: 0 });
         }
     }
 }
@@ -1614,13 +1762,15 @@ impl ShaderState {
             (_, Some(k)) | (Some(k), None) => {
                 let x = if small(self.bits_of(b.0)).is_some() { a } else { b };
                 let d = self.prog.fresh();
-                self.prog.instrs.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![x.0], swz: vec![x.1], imm: k & 0xFFF });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Xori.into(), dst: d, srcs: vec![x.0],
+                    swz: vec![x.1], imm: k & 0xFFF });
                 (d, 0)
             }
             (None, None) => self.prog.pair(Op::Xor, a, b),
         };
         let d = self.prog.fresh();
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sltiu.into(), dst: d, srcs: vec![x.0], swz: vec![x.1], imm: 1 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Sltiu.into(), dst: d, srcs: vec![x.0],
+            swz: vec![x.1], imm: 1 });
         (d, 0)
     }
 
@@ -1628,8 +1778,10 @@ impl ShaderState {
     /// (SLT x0 < x, then I2F).
     pub(crate) fn fstep_into(&mut self, dst: u32, x: Comp) {
         let (z, t) = (self.x0().0, self.prog.fresh());
-        self.prog.instrs.push(BorgInstr { mnem: Op::Slt.into(), dst: t, srcs: vec![z, x.0], swz: vec![0, x.1], imm: 0 });
-        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst, srcs: vec![t], swz: vec![0], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Slt.into(), dst: t, srcs: vec![z, x.0],
+            swz: vec![0, x.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::FcvtSW.into(), dst, srcs: vec![t], swz: vec![0],
+            imm: 0 });
     }
 
     pub(crate) fn fstep(&mut self, x: Comp) -> u32 {
@@ -1644,7 +1796,8 @@ impl ShaderState {
         let dx = self.prog.op0(Op::Ddx, vec![v]);
         let dy = self.prog.op0(Op::Ddy, vec![v]);
         for (src, corner) in [(v, 0), (dx, 2 << 8), (dy, 3 << 8)] {
-            self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![src], swz: vec![0], imm: index | corner });
+            self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![src],
+                swz: vec![0], imm: index | corner });
             self.outs.roots.push(src);
         }
     }
@@ -1686,7 +1839,8 @@ impl ShaderState {
         });
         let a = self.prog.fresh();
         self.prog.fattr_dsts.insert(a);
-        self.prog.instrs.push(BorgInstr { mnem: Op::Fattr.into(), dst: a, srcs: vec![], swz: vec![], imm: index });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Fattr.into(), dst: a, srcs: vec![], swz: vec![],
+            imm: index });
         let t1 = self.prog.op(Op::FmaddS, vec![bary[1], a, a], vec![0, 1, 0]);
         self.prog.op(Op::FmaddS, vec![bary[2], a, t1], vec![0, 2, 0])
     }
@@ -1695,7 +1849,8 @@ impl ShaderState {
     pub fn csr_vert_outputs(&mut self) {
         for c in 0..4 {
             if let Some((v, comp)) = self.outs.pos[c] {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_POS0 + c as u32 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST,
+                    srcs: vec![v], swz: vec![comp], imm: CSR_OUT_POS0 + c as u32 });
             }
         }
     }
@@ -1704,12 +1859,14 @@ impl ShaderState {
     pub fn csr_frag_outputs(&mut self) {
         for c in 0..4 {
             if let Some((v, comp)) = self.outs.frag[c] {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: CSR_OUT_C0 + c as u32 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST,
+                    srcs: vec![v], swz: vec![comp], imm: CSR_OUT_C0 + c as u32 });
             }
         }
         for (o, csr) in [(self.outs.depth, CSR_OUT_DEPTH), (self.outs.mask, CSR_SAMPLE_MASK)] {
             if let Some((v, comp)) = o {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST, srcs: vec![v], swz: vec![comp], imm: csr });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Csrrw.into(), dst: NO_DST,
+                    srcs: vec![v], swz: vec![comp], imm: csr });
             }
         }
     }
@@ -1720,17 +1877,20 @@ impl ShaderState {
         let mut seen = crate::HashSet::default();
         for c in 0..4 {
             let Some((v, comp)) = self.outs.frag[c] else { continue };
-            // A TEX result block (r20-r23) or FATTR block is not the output register: copy that too;
-            // so is a value that already is another channel's output.
-            if seen.insert(v) && self.prog.instrs.iter().any(|i| i.dst == v) && !self.prog.tex_dsts.contains(&v) && !self.prog.fattr_dsts.contains(&v) {
+            // A TEX result block (r20-r23) or FATTR block is not the output register: copy that
+            // too; so is a value that already is another channel's output.
+            if seen.insert(v) && self.prog.instrs.iter().any(|i| i.dst == v)
+                && !self.prog.tex_dsts.contains(&v) && !self.prog.fattr_dsts.contains(&v) {
                 continue;
             }
             let out = self.prog.next_vreg;
             self.prog.next_vreg += 1;
             if self.prog.tex_dsts.contains(&v) || self.prog.fattr_dsts.contains(&v) {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: out, srcs: vec![v, v], swz: vec![comp, comp], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: out, srcs: vec![v, v],
+                    swz: vec![comp, comp], imm: 0 });
             } else {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v], swz: vec![comp], imm: 0 });
+                self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: out, srcs: vec![v],
+                    swz: vec![comp], imm: 0 });
             }
             self.outs.frag[c] = Some((out, 0));
             self.prog.out_roots.push(out);
@@ -1764,11 +1924,14 @@ impl ShaderState {
         rest = not(self, rest);
         let outside = rest;
         let mask = self.prog.fresh();
-        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: mask, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_SAMPLE_MASK });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: mask, srcs: vec![],
+            swz: vec![], imm: crate::opcodes::CSR_SAMPLE_MASK });
         let bit1 = self.konst(1);
         let (mut ox, mut oy) = (None, None);
-        for (i, (x, y)) in [(-0.125f32, -0.375f32), (0.375, -0.125), (-0.375, 0.125), (0.125, 0.375)].into_iter().enumerate() {
-            let shifted = if i == 0 { mask } else { let k = self.konst(i as u32); self.prog.op0(Op::Srl, vec![mask, k]) };
+        for (i, (x, y)) in [(-0.125f32, -0.375f32), (0.375, -0.125), (-0.375, 0.125),
+            (0.125, 0.375)].into_iter().enumerate() {
+            let shifted = if i == 0 { mask }
+                else { let k = self.konst(i as u32); self.prog.op0(Op::Srl, vec![mask, k]) };
             let b = self.prog.op0(Op::And, vec![shifted, bit1]);
             let b = self.prog.op0(Op::FcvtSW, vec![b]);
             let w = self.prog.op0(Op::FmulS, vec![b, rest]);
@@ -1777,21 +1940,25 @@ impl ShaderState {
                 rest = self.prog.op0(Op::FmulS, vec![rest, nb]);
             }
             let (kx, ky) = (self.konst(x.to_bits()), self.konst(y.to_bits()));
-            ox = Some(match ox { None => self.prog.op0(Op::FmulS, vec![w, kx]), Some(o) => self.prog.op0(Op::FmaddS, vec![w, kx, o]) });
-            oy = Some(match oy { None => self.prog.op0(Op::FmulS, vec![w, ky]), Some(o) => self.prog.op0(Op::FmaddS, vec![w, ky, o]) });
+            ox = Some(match ox { None => self.prog.op0(Op::FmulS, vec![w, kx]),
+                Some(o) => self.prog.op0(Op::FmaddS, vec![w, kx, o]) });
+            oy = Some(match oy { None => self.prog.op0(Op::FmulS, vec![w, ky]),
+                Some(o) => self.prog.op0(Op::FmaddS, vec![w, ky, o]) });
         }
         // The planes at the sample, from the record as the raster ROM evaluates them.
         let (px, py) = (fixed(self, 30), fixed(self, 31));
         let x = self.prog.op0(Op::FaddS, vec![px, ox.unwrap()]);
         let y = self.prog.op0(Op::FaddS, vec![py, oy.unwrap()]);
         let es = [0u8, 1, 2].map(|k| {
-            let (a, b, c) = (self.record_word(3 * k), self.record_word(3 * k + 1), self.record_word(3 * k + 2));
+            let (a, b, c) = (self.record_word(3 * k), self.record_word(3 * k + 1),
+                self.record_word(3 * k + 2));
             let t = self.prog.op0(Op::FmaddS, vec![b, y, c]);
             self.prog.op0(Op::FmaddS, vec![a, x, t])
         });
         let s01 = self.prog.op0(Op::FaddS, vec![es[0], es[1]]);
         let sum = self.prog.op0(Op::FaddS, vec![s01, es[2]]);
-        // One Newton step, as the raster ROM's: 1 - l1 - l2 must not dip below 0 inside the triangle.
+        // One Newton step, as the raster ROM's:
+        // 1 - l1 - l2 must not dip below 0 inside the triangle.
         let r = self.prog.op0(Op::Frcp, vec![sum]);
         let ns = self.prog.op0(Op::Fneg, vec![sum]);
         let err = self.prog.op0(Op::FmaddS, vec![ns, r, one]);
@@ -1838,7 +2005,8 @@ impl ShaderState {
     /// A word of the triangle's record (u0-u19), through its CSR as the raster ROM reads it.
     fn record_word(&mut self, u: u8) -> u32 {
         let t = self.prog.fresh();
-        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![], imm: crate::opcodes::CSR_UNIFORM0 + u as u32 });
+        self.prog.instrs.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![],
+            imm: crate::opcodes::CSR_UNIFORM0 + u as u32 });
         t
     }
 }

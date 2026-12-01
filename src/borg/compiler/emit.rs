@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 //! The allocated program as words: physical operands, branch layout, then the blob.
 use crate::legal::{imm_form, operands};
-use crate::encode::{emit_blob, encode, encode_csrw, encode_fattr, encode_imm, encode_jal, encode_rv_branch, encode_sout};
+use crate::encode::{emit_blob, encode, encode_csrw, encode_fattr, encode_imm, encode_jal,
+    encode_rv_branch, encode_sout};
 use crate::state::{ShaderState, Stage};
 use crate::{BorgInstr, Loc};
 use crate::{HashMap, HashSet};
@@ -44,7 +45,8 @@ impl Emitter<'_> {
     }
 
     /// BNE rs, x0 to the LABEL named in imm; a target out of its reach is a BEQ over a JAL.
-    fn branch(&mut self, k: usize, i: &BorgInstr, labels: &HashMap<u32, usize>, far: &HashSet<usize>) {
+    fn branch(&mut self, k: usize, i: &BorgInstr, labels: &HashMap<u32, usize>,
+              far: &HashSet<usize>) {
         let t = labels[&i.imm] as i32;
         let (rs1, at) = (self.operand(i.srcs[0], i.swz[0]), self.words.len() as i32);
         if far.contains(&k) {
@@ -62,7 +64,8 @@ impl Emitter<'_> {
             (Some(op), _) => encode_imm(op, rd, o.r[0], o.r[1], i.imm),
             // DDX and DDY: imm 1 is the fine form.
             (None, Mnem::Op(op @ (Op::Ddx | Op::Ddy))) => {
-                Some(op.encode(&Fields { rd: rd as u32, rs1: o.r[0] as u32, fine: i.imm, ..Default::default() }))
+                Some(op.encode(&Fields { rd: rd as u32, rs1: o.r[0] as u32, fine: i.imm,
+                    ..Default::default() }))
             }
             (None, _) => encode(i.mnem, rd, o.r[0], o.r[1], o.r[2]),
         };
@@ -92,7 +95,8 @@ pub fn encode_program(cx: &ShaderState, alloc: &HashMap<u32, u8>) -> Encoded {
                     e.push(encode_rv_branch(Op::Beq, rs1, t - at));
                 }
             }
-            Mnem::Op(Op::Exelse | Op::Expop) if regions.values().any(|r| r.els == Some(k) || r.pop == k) => {
+            Mnem::Op(Op::Exelse | Op::Expop)
+                if regions.values().any(|r| r.els == Some(k) || r.pop == k) => {
                 if let Some(r) = regions.values().find(|r| r.els == Some(k) && r.jal(k)) {
                     e.push(encode_jal(addr[r.pop] as i32 - e.words.len() as i32));
                 }
@@ -137,7 +141,8 @@ pub(crate) fn emits(m: Mnem) -> bool {
 }
 
 fn uniform_regions(prog: &[BorgInstr]) -> HashMap<usize, Region> {
-    let (mut open, mut out): (Vec<(usize, Option<usize>)>, HashMap<usize, Region>) = (vec![], HashMap::default());
+    let (mut open, mut out): (Vec<(usize, Option<usize>)>, HashMap<usize, Region>) =
+        (vec![], HashMap::default());
     for (k, i) in prog.iter().enumerate() {
         match i.mnem {
             Mnem::Op(Op::Expush) => open.push((k, None)),
@@ -145,7 +150,8 @@ fn uniform_regions(prog: &[BorgInstr]) -> HashMap<usize, Region> {
             Mnem::Op(Op::Expop) => {
                 let (p, els) = open.pop().unwrap();
                 if prog[p].imm == 1 {
-                    let full_else = els.is_some_and(|x| prog[x + 1..k].iter().any(|i| emits(i.mnem)));
+                    let full_else = els.is_some_and(|x| prog[x + 1..k].iter()
+                        .any(|i| emits(i.mnem)));
                     out.insert(p, Region { els, pop: k, full_else });
                 }
             }
@@ -158,11 +164,14 @@ fn uniform_regions(prog: &[BorgInstr]) -> HashMap<usize, Region> {
 /// LABEL word addresses from the program's start, the branches out of a BEQ's reach (a BRNZ, or a
 /// uniform EXPUSH: one word longer as a branch over a JAL, so the layout repeats until it
 /// settles) and each instruction's word address.
-fn branch_layout(prog: &[BorgInstr], start: usize, regions: &HashMap<usize, Region>) -> (HashMap<u32, usize>, HashSet<usize>, Vec<usize>) {
+fn branch_layout(prog: &[BorgInstr], start: usize, regions: &HashMap<usize, Region>)
+    -> (HashMap<u32, usize>, HashSet<usize>, Vec<usize>) {
     let mut far = HashSet::default();
-    let skipped: HashSet<usize> = regions.values().flat_map(|r| [Some(r.pop), r.els.filter(|&x| !r.jal(x))]).flatten().collect();
+    let skipped: HashSet<usize> = regions.values()
+        .flat_map(|r| [Some(r.pop), r.els.filter(|&x| !r.jal(x))]).flatten().collect();
     loop {
-        let (mut a, mut labels, mut addr) = (start, HashMap::default(), Vec::with_capacity(prog.len()));
+        let (mut a, mut labels, mut addr) = (start, HashMap::default(),
+            Vec::with_capacity(prog.len()));
         for (k, i) in prog.iter().enumerate() {
             addr.push(a);
             match i.mnem {
@@ -209,7 +218,8 @@ pub fn build_blob(
         words.len() - n_body
     );
     if !cx.consts.cp.presets().is_empty() {
-        let cs: Vec<String> = cx.consts.cp.presets().iter().map(|(r, v)| format!("r{r}={v:#06x}")).collect();
+        let cs: Vec<String> =
+            cx.consts.cp.presets().iter().map(|(r, v)| format!("r{r}={v:#06x}")).collect();
         debug!("borgc: const regs (firmware-staged via MMIO): {}", cs.join(" "));
     }
     if crate::config::env().dump_isa {
@@ -224,7 +234,8 @@ pub fn build_blob(
         .max()
         .unwrap_or(0);
     let blob = emit_blob(words, num_varyings);
-    debug!("borgc: .borg blob = {} bytes ({} instr, {} varyings)", blob.len(), words.len(), num_varyings);
+    debug!("borgc: .borg blob = {} bytes ({} instr, {} varyings)", blob.len(), words.len(),
+        num_varyings);
     if let Some(prefix) = &crate::config::env().emit_blob {
         let path = format!("{prefix}.{}.borg", if is_vertex { "vert" } else { "frag" });
         match std::fs::write(&path, &blob) {
@@ -243,9 +254,12 @@ mod tests {
     use crate::{BorgInstr, Mnem, NO_DST};
 
     fn prog(body: usize) -> Vec<BorgInstr> {
-        let mut p = vec![BorgInstr { mnem: Mnem::Label, dst: NO_DST, srcs: vec![], swz: vec![], imm: 7 }];
-        p.extend((0..body).map(|k| BorgInstr { mnem: Op::Add.into(), dst: k as u32, srcs: vec![], swz: vec![], imm: 0 }));
-        p.push(BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![0], swz: vec![0], imm: 7 });
+        let mut p = vec![BorgInstr { mnem: Mnem::Label, dst: NO_DST, srcs: vec![], swz: vec![],
+            imm: 7 }];
+        p.extend((0..body).map(|k| BorgInstr { mnem: Op::Add.into(), dst: k as u32, srcs: vec![],
+            swz: vec![], imm: 0 }));
+        p.push(BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![0], swz: vec![0],
+            imm: 7 });
         p
     }
 
@@ -266,15 +280,18 @@ mod tests {
 
     #[test]
     fn a_uniform_if_takes_no_mask_level() {
-        let i = |m: Op, imm: u32| BorgInstr { mnem: m.into(), dst: NO_DST, srcs: vec![1], swz: vec![0], imm };
+        let i = |m: Op, imm: u32| BorgInstr { mnem: m.into(), dst: NO_DST, srcs: vec![1],
+            swz: vec![0], imm };
         // EXPUSH (uniform) 0, IADD 1, EXELSE as JAL 2, IADD 3, EXPOP nothing: 4.
-        let p = vec![i(Op::Expush, 1), i(Op::Add, 0), i(Op::Exelse, 0), i(Op::Add, 0), i(Op::Expop, 0)];
+        let p = vec![i(Op::Expush, 1), i(Op::Add, 0), i(Op::Exelse, 0), i(Op::Add, 0),
+            i(Op::Expop, 0)];
         let r = uniform_regions(&p);
         let (_, far, addr) = branch_layout(&p, 0, &r);
         assert!(far.is_empty() && r[&0].jal(2));
         assert_eq!((addr[2] + 1, addr[4]), (3, 4));
         // An empty else side: no JAL, the BEQ goes to the end.
-        let p = vec![i(Op::Expush, 1), i(Op::Add, 0), i(Op::Exelse, 0), i(Op::Expop, 0), i(Op::Add, 0)];
+        let p = vec![i(Op::Expush, 1), i(Op::Add, 0), i(Op::Exelse, 0), i(Op::Expop, 0),
+            i(Op::Add, 0)];
         let r = uniform_regions(&p);
         let (_, _, addr) = branch_layout(&p, 0, &r);
         assert!(!r[&0].jal(2));
