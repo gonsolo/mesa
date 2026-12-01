@@ -78,7 +78,8 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
     }
     if matches!(
         f,
-        VK_FORMAT_A2R10G10B10_SNORM_PACK32 | VK_FORMAT_A2B10G10R10_SNORM_PACK32 | VK_FORMAT_A2R10G10B10_SINT_PACK32 | VK_FORMAT_A2B10G10R10_SINT_PACK32
+        VK_FORMAT_A2R10G10B10_SNORM_PACK32 | VK_FORMAT_A2B10G10R10_SNORM_PACK32
+            | VK_FORMAT_A2R10G10B10_SINT_PACK32 | VK_FORMAT_A2B10G10R10_SINT_PACK32
     ) || (VK_FORMAT_R64_UINT..=VK_FORMAT_R64G64B64A64_SFLOAT).contains(&f)
     {
         return 0;
@@ -98,7 +99,8 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
     if is_depth_stencil(f) {
         return common | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
     }
-    let mut r = common | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    let mut r = common | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
+        | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
     // The tile path converts sRGB for RGBA8 and BGRA8 only.
     if fmt::is_srgb(fmt::pipe(f)) && srgb8888(f).is_none() {
         r &= !VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
@@ -153,8 +155,13 @@ fn texel_buffer_features(f: VkFormat) -> VkFormatFeatureFlags {
         | VK_FORMAT_R8G8B8A8_SNORM
         | VK_FORMAT_R8G8B8A8_UINT
         | VK_FORMAT_R8G8B8A8_UNORM => {
-            let atomic = if matches!(f, VK_FORMAT_R32_UINT | VK_FORMAT_R32_SINT) { VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT } else { 0 };
-            VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | atomic
+            let atomic = if matches!(f, VK_FORMAT_R32_UINT | VK_FORMAT_R32_SINT) {
+                VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT
+            } else {
+                0
+            };
+            VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT
+                | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | atomic
         }
         VK_FORMAT_A2B10G10R10_UINT_PACK32
         | VK_FORMAT_A2B10G10R10_UNORM_PACK32
@@ -182,54 +189,72 @@ fn texel_buffer_features(f: VkFormat) -> VkFormatFeatureFlags {
 pub fn format_properties(f: VkFormat) -> VkFormatProperties {
     let opt = optimal_features(f);
     let (ds, bc) = (is_depth_stencil(f), is_bc(f));
-    let mut lin = if opt != 0 && !bc { VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT } else { 0 };
+    let mut lin = if opt != 0 && !bc { VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
+        | VK_FORMAT_FEATURE_TRANSFER_DST_BIT } else { 0 };
     if opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT != 0 && !ds && !bc {
-        lin |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        lin |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+            | opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     }
     let vb = if fmt::is_srgb(fmt::pipe(f)) { 0 } else { VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT };
-    let buf = if (opt != 0 || is_scaled(f)) && !ds && !bc { vb | texel_buffer_features(f) } else { 0 };
-    VkFormatProperties { linearTilingFeatures: lin, optimalTilingFeatures: opt, bufferFeatures: buf }
+    let buf = if (opt != 0 || is_scaled(f)) && !ds
+        && !bc { vb | texel_buffer_features(f) } else { 0 };
+    VkFormatProperties { linearTilingFeatures: lin, optimalTilingFeatures: opt,
+        bufferFeatures: buf }
 }
 
-pointee!(VkFormatProperties2, VkPhysicalDeviceImageFormatInfo2, VkImageFormatProperties2, VkPhysicalDeviceExternalBufferInfo, VkExternalBufferProperties, VkQueueFamilyProperties2, VkPhysicalDeviceMemoryProperties2);
+pointee!(VkFormatProperties2, VkPhysicalDeviceImageFormatInfo2, VkImageFormatProperties2,
+    VkPhysicalDeviceExternalBufferInfo, VkExternalBufferProperties,
+    VkQueueFamilyProperties2, VkPhysicalDeviceMemoryProperties2);
 
 entrypoint! {
-    fn borgvk_GetPhysicalDeviceFormatProperties2(_pd: VkPhysicalDevice, format: VkFormat, props: &mut VkFormatProperties2) {
+    fn borgvk_GetPhysicalDeviceFormatProperties2(_pd: VkPhysicalDevice,
+        format: VkFormat, props: &mut VkFormatProperties2) {
         let p = format_properties(format);
         props.formatProperties = p;
-        if let Some(p3) = unsafe { find_out::<VkFormatProperties3>(props.pNext, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) } {
+        if let Some(p3) = unsafe { find_out::<VkFormatProperties3>(props.pNext,
+            VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) } {
             p3.linearTilingFeatures = p.linearTilingFeatures as u64;
             p3.optimalTilingFeatures = p.optimalTilingFeatures as u64;
             p3.bufferFeatures = p.bufferFeatures as u64;
-            if fmt::vk_has_depth(format) && p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT != 0 {
+            if fmt::vk_has_depth(format)
+                && p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT != 0 {
                 p3.optimalTilingFeatures |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT;
             }
         }
         let mods = crate::modifier::of(format, &p);
-        if let Some(l) = unsafe { find_out::<VkDrmFormatModifierPropertiesListEXT>(props.pNext, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT) } {
+        if let Some(l) = unsafe { find_out::<VkDrmFormatModifierPropertiesListEXT>(props.pNext,
+            VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT) } {
             let out = l.pDrmFormatModifierProperties;
-            let n = if out.is_null() { mods.len() } else { mods.len().min(l.drmFormatModifierCount as usize) };
+            let n = if out.is_null() { mods.len() }
+                else { mods.len().min(l.drmFormatModifierCount as usize) };
             for (i, &(m, f)) in mods.iter().take(n).enumerate().filter(|_| !out.is_null()) {
-                unsafe { *out.add(i) = VkDrmFormatModifierPropertiesEXT { drmFormatModifier: m, drmFormatModifierPlaneCount: 1, drmFormatModifierTilingFeatures: f } };
+                unsafe { *out.add(i) = VkDrmFormatModifierPropertiesEXT { drmFormatModifier: m,
+                    drmFormatModifierPlaneCount: 1, drmFormatModifierTilingFeatures: f } };
             }
             l.drmFormatModifierCount = n as u32;
         }
-        if let Some(l) = unsafe { find_out::<VkDrmFormatModifierPropertiesList2EXT>(props.pNext, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT) } {
+        if let Some(l) = unsafe { find_out::<VkDrmFormatModifierPropertiesList2EXT>(props.pNext,
+            VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT) } {
             let out = l.pDrmFormatModifierProperties;
-            let n = if out.is_null() { mods.len() } else { mods.len().min(l.drmFormatModifierCount as usize) };
+            let n = if out.is_null() { mods.len() }
+                else { mods.len().min(l.drmFormatModifierCount as usize) };
             for (i, &(m, f)) in mods.iter().take(n).enumerate().filter(|_| !out.is_null()) {
-                unsafe { *out.add(i) = VkDrmFormatModifierProperties2EXT { drmFormatModifier: m, drmFormatModifierPlaneCount: 1, drmFormatModifierTilingFeatures: f as u64 } };
+                unsafe { *out.add(i) = VkDrmFormatModifierProperties2EXT { drmFormatModifier: m,
+                    drmFormatModifierPlaneCount: 1, drmFormatModifierTilingFeatures: f as u64 } };
             }
             l.drmFormatModifierCount = n as u32;
         }
     }
 }
 
-fn image_format_properties(info: &VkPhysicalDeviceImageFormatInfo2) -> Result<VkImageFormatProperties, VkResult> {
+fn image_format_properties(info: &VkPhysicalDeviceImageFormatInfo2) ->
+    Result<VkImageFormatProperties, VkResult> {
     if info.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
         let stype = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT;
-        let m = unsafe { find_out::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>(info.pNext.cast_mut(), stype) }.map(|m| m.drmFormatModifier);
-        let known = m.filter(|&m| crate::modifier::of(info.format, &format_properties(info.format)).iter().any(|&(k, _)| k == m));
+        let m = unsafe { find_out::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>(
+            info.pNext.cast_mut(), stype) }.map(|m| m.drmFormatModifier);
+        let known = m.filter(|&m| crate::modifier::of(info.format,
+            &format_properties(info.format)).iter().any(|&(k, _)| k == m));
         let tiling = known.and_then(crate::modifier::tiling).ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
         let p = image_format_properties(&VkPhysicalDeviceImageFormatInfo2 { tiling, ..*info })?;
         if m != Some(crate::modifier::TILED) {
@@ -238,22 +263,26 @@ fn image_format_properties(info: &VkPhysicalDeviceImageFormatInfo2) -> Result<Vk
         if !crate::modifier::tiled_ok(info.usage, 1, 1, 1) {
             return Err(VK_ERROR_FORMAT_NOT_SUPPORTED);
         }
-        return Ok(VkImageFormatProperties { maxMipLevels: 1, maxArrayLayers: 1, sampleCounts: VK_SAMPLE_COUNT_1_BIT, ..p });
+        return Ok(VkImageFormatProperties { maxMipLevels: 1, maxArrayLayers: 1,
+            sampleCounts: VK_SAMPLE_COUNT_1_BIT, ..p });
     }
     let fp = format_properties(info.format);
-    let feats = if info.tiling == VK_IMAGE_TILING_LINEAR { fp.linearTilingFeatures } else { fp.optimalTilingFeatures };
+    let feats = if info.tiling == VK_IMAGE_TILING_LINEAR { fp.linearTilingFeatures }
+        else { fp.optimalTilingFeatures };
     let usage = info.usage;
     let need = [
         (VK_IMAGE_USAGE_SAMPLED_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT),
         (VK_IMAGE_USAGE_STORAGE_BIT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT),
         (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT),
-        (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT),
+        (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT),
         (VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT),
         (VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT),
         (VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_DST_BIT),
     ];
     let required = need.iter().filter(|(u, _)| usage & u != 0).fold(0, |r, (_, f)| r | f);
-    let attach = feats & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+    let attach = feats & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+        | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
     if feats & required != required
         || (info.type_ == VK_IMAGE_TYPE_3D && blocks(info.format).bd > 1)
         || (usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT != 0 && !attach)
@@ -263,7 +292,8 @@ fn image_format_properties(info: &VkPhysicalDeviceImageFormatInfo2) -> Result<Vk
     let cube = info.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT != 0;
     let mut samples = VK_SAMPLE_COUNT_1_BIT;
     if info.type_ == VK_IMAGE_TYPE_2D && info.tiling == VK_IMAGE_TILING_OPTIMAL && !cube && attach {
-        let sampled = if is_depth_stencil(info.format) || !fmt::vk_is_int(info.format) { SC_MSAA } else { SC_INTEGER };
+        let sampled = if is_depth_stencil(info.format)
+            || !fmt::vk_is_int(info.format) { SC_MSAA } else { SC_INTEGER };
         let narrow = [
             (VK_IMAGE_USAGE_STORAGE_BIT, SC_STORAGE),
             (VK_IMAGE_USAGE_SAMPLED_BIT, sampled),
@@ -276,7 +306,8 @@ fn image_format_properties(info: &VkPhysicalDeviceImageFormatInfo2) -> Result<Vk
     }
     let (d1, d3) = (info.type_ == VK_IMAGE_TYPE_1D, info.type_ == VK_IMAGE_TYPE_3D);
     Ok(VkImageFormatProperties {
-        maxExtent: VkExtent3D { width: 4096, height: if d1 { 1 } else { 4096 }, depth: if d3 { 2048 } else { 1 } },
+        maxExtent: VkExtent3D { width: 4096, height: if d1 { 1 } else { 4096 },
+            depth: if d3 { 2048 } else { 1 } },
         maxMipLevels: 13,
         maxArrayLayers: if d3 { 1 } else { 2048 }, // 3D images have one layer
         sampleCounts: samples,
@@ -285,7 +316,8 @@ fn image_format_properties(info: &VkPhysicalDeviceImageFormatInfo2) -> Result<Vk
 }
 
 entrypoint! {
-    fn borgvk_GetPhysicalDeviceImageFormatProperties2(_pd: VkPhysicalDevice, info: &VkPhysicalDeviceImageFormatInfo2, props: &mut VkImageFormatProperties2) -> VkResult {
+    fn borgvk_GetPhysicalDeviceImageFormatProperties2(_pd: VkPhysicalDevice,
+        info: &VkPhysicalDeviceImageFormatInfo2, props: &mut VkImageFormatProperties2) -> VkResult {
         let r = image_format_properties(info);
         props.imageFormatProperties = r.unwrap_or_default();
         r.map_or_else(|e| e, |_| VK_SUCCESS)
@@ -293,13 +325,16 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_GetPhysicalDeviceSparseImageFormatProperties2(_pd: VkPhysicalDevice, _info: *const VkPhysicalDeviceSparseImageFormatInfo2, count: &mut u32, _props: *mut VkSparseImageFormatProperties2) {
+    fn borgvk_GetPhysicalDeviceSparseImageFormatProperties2(_pd: VkPhysicalDevice,
+        _info: *const VkPhysicalDeviceSparseImageFormatInfo2, count: &mut u32,
+        _props: *mut VkSparseImageFormatProperties2) {
         *count = 0;
     }
 }
 
 entrypoint! {
-    fn borgvk_GetPhysicalDeviceExternalBufferProperties(pd: &PhysicalDevice, info: &VkPhysicalDeviceExternalBufferInfo, props: &mut VkExternalBufferProperties) {
+    fn borgvk_GetPhysicalDeviceExternalBufferProperties(pd: &PhysicalDevice,
+        info: &VkPhysicalDeviceExternalBufferInfo, props: &mut VkExternalBufferProperties) {
         // A dma-buf export, for the display WSI's blit buffers.
         let dma_buf = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
         props.externalMemoryProperties = if pd.display_fd >= 0 && info.handleType == dma_buf {
@@ -315,7 +350,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_GetPhysicalDeviceQueueFamilyProperties2(_pd: VkPhysicalDevice, count: &mut u32, props: Option<&mut VkQueueFamilyProperties2>) {
+    fn borgvk_GetPhysicalDeviceQueueFamilyProperties2(_pd: VkPhysicalDevice,
+        count: &mut u32, props: Option<&mut VkQueueFamilyProperties2>) {
         // One family: graphics, compute and transfer, a single queue.
         let Some(props) = props else {
             *count = 1;
@@ -335,7 +371,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_GetPhysicalDeviceMemoryProperties2(pd: &PhysicalDevice, props: &mut VkPhysicalDeviceMemoryProperties2) {
+    fn borgvk_GetPhysicalDeviceMemoryProperties2(pd: &PhysicalDevice,
+        props: &mut VkPhysicalDeviceMemoryProperties2) {
         props.memoryProperties = pd.memory;
     }
 }
@@ -354,51 +391,71 @@ fn properties() -> vk_properties {
     p.deviceID = 0xb049;
     p.deviceType = VK_PHYSICAL_DEVICE_TYPE_OTHER;
 
-    (p.maxImageDimension1D, p.maxImageDimension2D, p.maxImageDimension3D, p.maxImageDimensionCube) = (4096, 4096, 256, 4096);
-    (p.maxImageArrayLayers, p.maxTexelBufferElements, p.maxUniformBufferRange, p.maxStorageBufferRange) = (256, 65536, 65536, u32::MAX);
-    (p.maxPushConstantsSize, p.maxMemoryAllocationCount, p.maxSamplerAllocationCount) = (128, 4096, 4000);
+    (p.maxImageDimension1D, p.maxImageDimension2D, p.maxImageDimension3D, p.maxImageDimensionCube) =
+        (4096, 4096, 256, 4096);
+    (p.maxImageArrayLayers, p.maxTexelBufferElements, p.maxUniformBufferRange,
+        p.maxStorageBufferRange) = (256, 65536, 65536, u32::MAX);
+    (p.maxPushConstantsSize, p.maxMemoryAllocationCount, p.maxSamplerAllocationCount) =
+        (128, 4096, 4000);
     (p.bufferImageGranularity, p.maxBoundDescriptorSets, p.maxPerStageResources) = (1, 4, 128);
-    (p.maxVertexInputAttributes, p.maxVertexInputBindings, p.maxVertexInputAttributeOffset, p.maxVertexInputBindingStride) = (16, 16, 2047, 2048);
+    (p.maxVertexInputAttributes, p.maxVertexInputBindings, p.maxVertexInputAttributeOffset,
+        p.maxVertexInputBindingStride) = (16, 16, 2047, 2048);
     (p.maxVertexOutputComponents, p.maxFragmentInputComponents) = (64, 64);
-    (p.maxFragmentOutputAttachments, p.maxFragmentCombinedOutputResources, p.maxColorAttachments) = (4, 4, 4);
+    (p.maxFragmentOutputAttachments, p.maxFragmentCombinedOutputResources,
+        p.maxColorAttachments) = (4, 4, 4);
     (p.maxFramebufferWidth, p.maxFramebufferHeight, p.maxFramebufferLayers) = (4096, 4096, 256);
-    (p.maxViewports, p.maxViewportDimensions, p.viewportBoundsRange) = (1, [4096, 4096], [-8192.0, 8191.0]);
+    (p.maxViewports, p.maxViewportDimensions, p.viewportBoundsRange) =
+        (1, [4096, 4096], [-8192.0, 8191.0]);
 
     // Descriptor limits: the spec's minimums.
-    (p.maxPerStageDescriptorSamplers, p.maxPerStageDescriptorUniformBuffers, p.maxPerStageDescriptorStorageBuffers) = (16, 12, 4);
-    (p.maxPerStageDescriptorSampledImages, p.maxPerStageDescriptorStorageImages, p.maxPerStageDescriptorInputAttachments) = (16, 4, 4);
-    (p.maxDescriptorSetSamplers, p.maxDescriptorSetUniformBuffers, p.maxDescriptorSetUniformBuffersDynamic) = (96, 72, 8);
-    (p.maxDescriptorSetStorageBuffers, p.maxDescriptorSetStorageBuffersDynamic, p.maxDescriptorSetSampledImages) = (24, 4, 96);
+    (p.maxPerStageDescriptorSamplers, p.maxPerStageDescriptorUniformBuffers,
+        p.maxPerStageDescriptorStorageBuffers) = (16, 12, 4);
+    (p.maxPerStageDescriptorSampledImages, p.maxPerStageDescriptorStorageImages,
+        p.maxPerStageDescriptorInputAttachments) = (16, 4, 4);
+    (p.maxDescriptorSetSamplers, p.maxDescriptorSetUniformBuffers,
+        p.maxDescriptorSetUniformBuffersDynamic) = (96, 72, 8);
+    (p.maxDescriptorSetStorageBuffers, p.maxDescriptorSetStorageBuffersDynamic,
+        p.maxDescriptorSetSampledImages) = (24, 4, 96);
     (p.maxDescriptorSetStorageImages, p.maxDescriptorSetInputAttachments) = (24, 4);
 
     (p.maxComputeSharedMemorySize, p.maxComputeWorkGroupCount) = (16384, [65535; 3]);
     (p.maxComputeWorkGroupInvocations, p.maxComputeWorkGroupSize) = (128, [128, 128, 64]);
 
-    (p.maxSamplerLodBias, p.minTexelOffset, p.maxTexelOffset) = (15.0, -8, 7); // BorgSampler.MaxLodBias
+    // BorgSampler.MaxLodBias
+    (p.maxSamplerLodBias, p.minTexelOffset, p.maxTexelOffset) = (15.0, -8, 7);
 
     (p.minMemoryMapAlignment, p.minTexelBufferOffsetAlignment) = (64, 64);
-    (p.minUniformBufferOffsetAlignment, p.minStorageBufferOffsetAlignment, p.nonCoherentAtomSize) = (256, 256, 1);
-    (p.storageTexelBufferOffsetAlignmentBytes, p.uniformTexelBufferOffsetAlignmentBytes) = (256, 256);
-    (p.storageTexelBufferOffsetSingleTexelAlignment, p.uniformTexelBufferOffsetSingleTexelAlignment) = (VK_TRUE, VK_TRUE);
+    (p.minUniformBufferOffsetAlignment, p.minStorageBufferOffsetAlignment, p.nonCoherentAtomSize) =
+        (256, 256, 1);
+    (p.storageTexelBufferOffsetAlignmentBytes, p.uniformTexelBufferOffsetAlignmentBytes) =
+        (256, 256);
+    (p.storageTexelBufferOffsetSingleTexelAlignment,
+        p.uniformTexelBufferOffsetSingleTexelAlignment) = (VK_TRUE, VK_TRUE);
 
     (p.framebufferColorSampleCounts, p.framebufferDepthSampleCounts) = (SC_MSAA, SC_MSAA);
     (p.framebufferStencilSampleCounts, p.framebufferNoAttachmentsSampleCounts) = (SC_MSAA, SC_MSAA);
     (p.sampledImageColorSampleCounts, p.sampledImageIntegerSampleCounts) = (SC_MSAA, SC_INTEGER);
-    (p.sampledImageDepthSampleCounts, p.sampledImageStencilSampleCounts, p.storageImageSampleCounts) = (SC_MSAA, SC_MSAA, SC_STORAGE);
+    (p.sampledImageDepthSampleCounts, p.sampledImageStencilSampleCounts,
+        p.storageImageSampleCounts) = (SC_MSAA, SC_MSAA, SC_STORAGE);
     (p.maxSampleMaskWords, p.discreteQueuePriorities) = (1, 2);
 
-    (p.maxSamplerAnisotropy, p.maxDrawIndexedIndexValue, p.maxDrawIndirectCount) = (1.0, u32::MAX, u32::MAX);
-    (p.pointSizeRange, p.lineWidthRange, p.pointSizeGranularity, p.lineWidthGranularity) = ([1.0, 64.0], [1.0, 1.0], 0.125, 0.0);
+    (p.maxSamplerAnisotropy, p.maxDrawIndexedIndexValue, p.maxDrawIndirectCount) =
+        (1.0, u32::MAX, u32::MAX);
+    (p.pointSizeRange, p.lineWidthRange, p.pointSizeGranularity, p.lineWidthGranularity) =
+        ([1.0, 64.0], [1.0, 1.0], 0.125, 0.0);
     (p.optimalBufferCopyOffsetAlignment, p.optimalBufferCopyRowPitchAlignment) = (1, 1);
-    (p.subPixelPrecisionBits, p.subTexelPrecisionBits, p.mipmapPrecisionBits, p.subPixelInterpolationOffsetBits) = (8, 8, 8, 8);
+    (p.subPixelPrecisionBits, p.subTexelPrecisionBits, p.mipmapPrecisionBits,
+        p.subPixelInterpolationOffsetBits) = (8, 8, 8, 8);
 
-    (p.maxMultiviewViewCount, p.maxMultiviewInstanceIndex, p.maxPerSetDescriptors) = (6, (1 << 27) - 1, 1024);
+    (p.maxMultiviewViewCount, p.maxMultiviewInstanceIndex, p.maxPerSetDescriptors) =
+        (6, (1 << 27) - 1, 1024);
     p.maxMemoryAllocationSize = 1 << 30;
     p.framebufferIntegerColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     p.maxTimelineSemaphoreValueDifference = i64::MAX as u64;
     p.maxInlineUniformTotalSize = 256;
     p.driverID = 0x424F_5247; // "BORG", unregistered until Khronos assigns VK_DRIVER_ID_MESA_BORG
-    p.conformanceVersion = VkConformanceVersion { major: 0, minor: 0, subminor: 0, patch: 0 }; // no conformant run yet
+    // no conformant run yet
+    p.conformanceVersion = VkConformanceVersion { major: 0, minor: 0, subminor: 0, patch: 0 };
 
     set_name(&mut p.deviceName, "Borg");
     set_name(&mut p.driverName, "borgvk");
@@ -407,7 +464,8 @@ fn properties() -> vk_properties {
 }
 
 unsafe fn create(instance: &mut Instance, drm_fd: i32) -> VkResult {
-    let d = unsafe { allocate::<PhysicalDevice>(|n| vk_zalloc(&instance.vk.alloc, n, 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE)) };
+    let d = unsafe { allocate::<PhysicalDevice>(|n| vk_zalloc(&instance.vk.alloc,
+        n, 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE)) };
     let Some(d) = d else { return vk_error!(instance, VK_ERROR_OUT_OF_HOST_MEMORY).0 };
     let ialloc: *const VkAllocationCallbacks = &instance.vk.alloc;
     let mut d = Owned::new(d, |d| unsafe { vk_free(ialloc, std::ptr::from_mut(d).cast()) });
@@ -417,8 +475,10 @@ unsafe fn create(instance: &mut Instance, drm_fd: i32) -> VkResult {
     let mut extensions: vk_device_extension_table = unsafe { std::mem::zeroed() };
     let mut features: vk_features = unsafe { std::mem::zeroed() };
     unsafe {
-        vk_physical_device_dispatch_table_from_entrypoints(&mut dispatch, &borgvk_physical_device_entrypoints, true);
-        vk_physical_device_dispatch_table_from_entrypoints(&mut dispatch, &wsi_physical_device_entrypoints, false);
+        vk_physical_device_dispatch_table_from_entrypoints(&mut dispatch,
+            &borgvk_physical_device_entrypoints, true);
+        vk_physical_device_dispatch_table_from_entrypoints(&mut dispatch,
+            &wsi_physical_device_entrypoints, false);
         extensions.__bindgen_anon_1.__bindgen_anon_1.KHR_swapchain = true;
         if d.display_fd >= 0 {
             extensions.__bindgen_anon_1.__bindgen_anon_1.KHR_external_memory = true;
@@ -428,7 +488,8 @@ unsafe fn create(instance: &mut Instance, drm_fd: i32) -> VkResult {
         }
         borgvk_features(&mut features, &mut extensions);
     }
-    let r = unsafe { vk_physical_device_init(&mut d.vk, &mut instance.vk, &extensions, &features, &properties(), &dispatch) };
+    let r = unsafe { vk_physical_device_init(&mut d.vk, &mut instance.vk,
+        &extensions, &features, &properties(), &dispatch) };
     if r != VK_SUCCESS {
         return r;
     }
@@ -439,9 +500,11 @@ unsafe fn create(instance: &mut Instance, drm_fd: i32) -> VkResult {
     m.memoryHeaps[0].size = BORG_DEVICE_BYTES as u64;
     m.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
     m.memoryTypeCount = 1;
-    m.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    m.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     m.memoryTypes[0].heapIndex = 0;
-    // WSI gives acquired images' fences and semaphores dummy payloads, which the runtime then waits on.
+    // WSI gives acquired images' fences and semaphores dummy payloads, which the runtime then waits
+    // on.
     d.sync_types = [&SYNC_TYPE, unsafe { &vk_sync_dummy_type }, std::ptr::null()];
     d.vk.supported_sync_types = d.sync_types.as_ptr();
     let r = wsi_init(&mut d);
@@ -455,7 +518,8 @@ unsafe fn create(instance: &mut Instance, drm_fd: i32) -> VkResult {
 /// The first /dev/dri/`node`N of the borg driver, opened; -1 without one.
 fn find_borg_node(node: &str, n: std::ops::Range<u32>) -> i32 {
     for i in n {
-        let Ok(f) = OpenOptions::new().read(true).write(true).open(format!("/dev/dri/{node}{i}")) else { continue };
+        let Ok(f) = OpenOptions::new().read(true).write(true).open(format!("/dev/dri/{node}{i}"))
+            else { continue };
         let ver = unsafe { drmGetVersion(f.as_raw_fd()) };
         if ver.is_null() {
             continue;

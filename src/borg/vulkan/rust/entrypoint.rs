@@ -59,7 +59,8 @@ macro_rules! handle {
             }
 
             fn from_object(o: *mut $obj) -> Self {
-                // As Mesa's _to_handle: vk_log asserts that a logged object's instance reached the app.
+                // As Mesa's _to_handle: vk_log asserts that a logged object's instance reached the
+                // app.
                 if let Some(b) = unsafe { o.cast::<$crate::ffi::vk_object_base>().as_mut() } {
                     b.client_visible = true;
                 }
@@ -72,7 +73,8 @@ macro_rules! handle {
             type Raw = $h;
             unsafe fn ptr(raw: $h) -> *mut $obj {
                 let o: *mut $obj = raw.cast();
-                debug_assert!(o.is_null() || unsafe { (*o.cast::<$crate::ffi::vk_object_base>()).type_ } == $t);
+                debug_assert!(o.is_null()
+                    || unsafe { (*o.cast::<$crate::ffi::vk_object_base>()).type_ } == $t);
                 o
             }
         }
@@ -153,7 +155,8 @@ impl<T> Param for &[T] {
 impl<T> Param for &mut [T] {
     type Raw = *mut T;
     unsafe fn from_raw(raw: *mut T, len: &mut u32) -> Self {
-        if *len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(raw, *len as usize) } }
+        if *len == 0 { &mut [] }
+            else { unsafe { std::slice::from_raw_parts_mut(raw, *len as usize) } }
     }
 }
 
@@ -236,7 +239,8 @@ macro_rules! entrypoint {
         /// The arguments meet the Vulkan valid usage of the command.
         #[allow(unsafe_code)]
         #[no_mangle]
-        pub unsafe extern "C" fn $name($($p: <$t as $crate::entrypoint::Param>::Raw),*) -> $crate::ffi::VkResult {
+        pub unsafe extern "C" fn $name(
+            $($p: <$t as $crate::entrypoint::Param>::Raw),*) -> $crate::ffi::VkResult {
             fn body($($p: $t),*) -> Result<(), $crate::entrypoint::VkError> $body
             let mut len = 0u32;
             $(let $p = unsafe { <$t as $crate::entrypoint::Param>::from_raw($p, &mut len) };)*
@@ -248,7 +252,8 @@ macro_rules! entrypoint {
         /// The arguments meet the Vulkan valid usage of the command.
         #[allow(unsafe_code)]
         #[no_mangle]
-        pub unsafe extern "C" fn $name($($p: <$t as $crate::entrypoint::Param>::Raw),*) $(-> $ret)? {
+        pub unsafe extern "C" fn $name(
+            $($p: <$t as $crate::entrypoint::Param>::Raw),*) $(-> $ret)? {
             fn body($($p: $t),*) $(-> $ret)? $body
             let mut len = 0u32;
             $(let $p = unsafe { <$t as $crate::entrypoint::Param>::from_raw($p, &mut len) };)*
@@ -270,7 +275,8 @@ pub unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
 ///
 /// # Safety
 /// `p` is null or the head of a valid chain, and the struct of type `stype` is a `T`.
-pub unsafe fn find_out<'a, T>(p: *mut std::ffi::c_void, stype: VkStructureType) -> Option<&'a mut T> {
+pub unsafe fn find_out<'a, T>(p: *mut std::ffi::c_void,
+    stype: VkStructureType) -> Option<&'a mut T> {
     unsafe { chain(p).find(|&s| (*s).sType == stype).map(|s| &mut *s.cast::<T>()) }
 }
 
@@ -303,7 +309,8 @@ macro_rules! members {
     };
     (@ret $t:ty, $n:ident) => { &[$t] };
     (@ret $t:ty) => { Option<&$t> };
-    (@get $s:ident, $f:ident, $n:ident) => { if $s.$f.is_null() { &[] } else { unsafe { $crate::entrypoint::slice($s.$f, $s.$n) } } };
+    (@get $s:ident, $f:ident, $n:ident) =>
+        { if $s.$f.is_null() { &[] } else { unsafe { $crate::entrypoint::slice($s.$f, $s.$n) } } };
     (@get $s:ident, $f:ident) => { unsafe { $s.$f.as_ref() } };
 }
 pub(crate) use members;

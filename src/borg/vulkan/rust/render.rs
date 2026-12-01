@@ -37,8 +37,10 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
     let Some(v) = view else { return null_mut() };
     let view = std::ptr::from_ref(v).cast_mut();
     // A colour view of another format (VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) renders as that format.
-    let recast = |i: &Image| v.format != i.vk.format && !crate::fmt::is_depth_or_stencil(crate::fmt::pipe(v.format));
-    let Some(img) = v.image().filter(|i| v.base_mip_level != 0 || v.base_array_layer != 0 || recast(i)) else { return view };
+    let recast = |i: &Image| v.format != i.vk.format
+        && !crate::fmt::is_depth_or_stencil(crate::fmt::pipe(v.format));
+    let Some(img) = v.image().filter(|i| v.base_mip_level != 0 || v.base_array_layer != 0
+        || recast(i)) else { return view };
     if img.mem.is_null() {
         return view;
     }
@@ -56,26 +58,33 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
     let level = v.base_mip_level;
     let (off, plane1) = match crate::texels::Texels::of(img).and_then(|t| t.tiled()) {
         Some((t, _)) => {
-            let (layer, z) = if img.vk.image_type == VK_IMAGE_TYPE_3D { (0, v.base_array_layer) } else { (v.base_array_layer, 0) };
+            let (layer, z) = if img.vk.image_type == VK_IMAGE_TYPE_3D { (0, v.base_array_layer) }
+                else { (v.base_array_layer, 0) };
             let off = t.texel(0, level, layer, [0, 0, z], 0);
-            (off, if t.planes[1].bs != 0 { t.texel(1, level, layer, [0, 0, z], 0) - off } else { 0 })
+            (off, if t.planes[1].bs != 0 { t.texel(1, level, layer,
+                [0, 0, z], 0) - off } else { 0 })
         }
-        None => (shape(img).level_offset(level, v.base_array_layer, Blocks { bw: 1, bh: 1, bd: 1, ..b }).0, 0),
+        None => (shape(img).level_offset(level, v.base_array_layer,
+            Blocks { bw: 1, bh: 1, bd: 1, ..b }).0, 0),
     };
     let alloc = unsafe { &(*c.vk.pool).alloc };
-    let p = unsafe { vk_alloc(alloc, size_of::<Target>(), align_of::<Target>(), VK_SYSTEM_ALLOCATION_SCOPE_OBJECT) }.cast::<Target>();
+    let p = unsafe { vk_alloc(alloc, size_of::<Target>(), align_of::<Target>(),
+        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT) }.cast::<Target>();
     if p.is_null() {
-        unsafe { __vk_command_buffer_set_error(&mut c.vk, VK_ERROR_OUT_OF_HOST_MEMORY, c"render.rs".as_ptr(), line!() as i32) };
+        unsafe { __vk_command_buffer_set_error(&mut c.vk, VK_ERROR_OUT_OF_HOST_MEMORY,
+            c"render.rs".as_ptr(), line!() as i32) };
         return view;
     }
-    unsafe { p.write(Target { next: c.targets, orig: view, image: std::ptr::read(img), view: std::ptr::read(v) }) };
+    unsafe { p.write(Target { next: c.targets, orig: view, image: std::ptr::read(img),
+        view: std::ptr::read(v) }) };
     let t = unsafe { &mut *p };
     let i = &mut t.image;
     (i.offset, i.plane1) = (i.offset + off, plane1);
     i.size = img.size.saturating_sub(off);
     i.vk.extent.width = img.vk.extent.width.checked_shr(level).unwrap_or(0).max(1);
     i.vk.extent.height = img.vk.extent.height.checked_shr(level).unwrap_or(0).max(1);
-    (i.vk.mip_levels, i.vk.array_layers, i.vk.extent.depth, i.vk.image_type) = (1, 1, 1, VK_IMAGE_TYPE_2D);
+    (i.vk.mip_levels, i.vk.array_layers, i.vk.extent.depth, i.vk.image_type) =
+        (1, 1, 1, VK_IMAGE_TYPE_2D);
     i.vk.format = v.format;
     t.view.image = &mut t.image.vk;
     (t.view.base_mip_level, t.view.base_array_layer) = (0, 0);
@@ -85,14 +94,16 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
 
 /// The depth or stencil attachment's view, cleared on load.
 /// A load op's clear: on Borg where that pays, else on the CPU.
-fn load_clear(c: &CommandBuffer, view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearValue, layers: u32) {
+fn load_clear(c: &CommandBuffer, view: &vk_image_view, aspect: VkImageAspectFlags,
+    value: &VkClearValue, layers: u32) {
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
     if !crate::clear::on_gpu(view, aspect, value, c.render_area, 0, layers, alloc) {
         clear_rect(view, aspect, value, c.render_area, 0, layers);
     }
 }
 
-fn depth_stencil(c: &mut CommandBuffer, att: Option<&VkRenderingAttachmentInfo>, aspect: VkImageAspectFlags, layers: u32) -> *mut vk_image_view {
+fn depth_stencil(c: &mut CommandBuffer, att: Option<&VkRenderingAttachmentInfo>,
+    aspect: VkImageAspectFlags, layers: u32) -> *mut vk_image_view {
     let Some(att) = att else { return null_mut() };
     let view = unsafe { att.imageView.get_ref() };
     let target = target_view(c, view);
@@ -136,8 +147,10 @@ entrypoint! {
             }
         }
         c.depth_view = depth_stencil(c, ri.depth_attachment(), VK_IMAGE_ASPECT_DEPTH_BIT, layers);
-        c.stencil_view = depth_stencil(c, ri.stencil_attachment(), VK_IMAGE_ASPECT_STENCIL_BIT, layers);
-        let image = |v: *mut vk_image_view| unsafe { v.as_ref() }.map_or(null_mut(), |v| v.image.cast::<Image>());
+        c.stencil_view = depth_stencil(c, ri.stencil_attachment(),
+            VK_IMAGE_ASPECT_STENCIL_BIT, layers);
+        let image = |v: *mut vk_image_view| unsafe { v.as_ref() }.map_or(null_mut(),
+            |v| v.image.cast::<Image>());
         let ra = c.render_area;
         c.rendering = Rendering {
             color: std::array::from_fn(|i| image(c.color_views[i])),
@@ -150,7 +163,8 @@ entrypoint! {
 }
 
 fn layers(view: &vk_image_view, count: u32) -> Sub {
-    Sub { aspect: VK_IMAGE_ASPECT_COLOR_BIT, level: view.base_mip_level, layer: view.base_array_layer, layers: count }
+    Sub { aspect: VK_IMAGE_ASPECT_COLOR_BIT, level: view.base_mip_level,
+        layer: view.base_array_layer, layers: count }
 }
 
 entrypoint! {
@@ -163,7 +177,8 @@ entrypoint! {
         if c.recording() {
             let r = c.rec();
             if r.active {
-                let pass = crate::cmd_buffer::Pass { key: r.key, steps: std::mem::take(&mut r.steps), lives: std::mem::take(&mut r.lives) };
+                let pass = crate::cmd_buffer::Pass { key: r.key,
+                    steps: std::mem::take(&mut r.steps), lives: std::mem::take(&mut r.lives) };
                 r.passes.push(pass);
             }
             r.active = false;
@@ -201,10 +216,13 @@ fn end_pass(c: &mut CommandBuffer) {
 // By hand: bindgen leaves out vk_common_entrypoints.h's hidden declarations.
 extern "C" {
     fn vk_common_CmdEndRendering(cb: VkCommandBuffer);
-    fn vk_common_CmdBeginRenderPass(cb: VkCommandBuffer, info: *const VkRenderPassBeginInfo, contents: VkSubpassContents);
-    fn vk_common_CmdBeginRenderPass2(cb: VkCommandBuffer, info: *const VkRenderPassBeginInfo, subpass: *const VkSubpassBeginInfo);
+    fn vk_common_CmdBeginRenderPass(cb: VkCommandBuffer, info: *const VkRenderPassBeginInfo,
+        contents: VkSubpassContents);
+    fn vk_common_CmdBeginRenderPass2(cb: VkCommandBuffer, info: *const VkRenderPassBeginInfo,
+        subpass: *const VkSubpassBeginInfo);
     fn vk_common_CmdNextSubpass(cb: VkCommandBuffer, contents: VkSubpassContents);
-    fn vk_common_CmdNextSubpass2(cb: VkCommandBuffer, begin: *const VkSubpassBeginInfo, end: *const VkSubpassEndInfo);
+    fn vk_common_CmdNextSubpass2(cb: VkCommandBuffer, begin: *const VkSubpassBeginInfo,
+        end: *const VkSubpassEndInfo);
     fn vk_common_CmdEndRenderPass(cb: VkCommandBuffer);
     fn vk_common_CmdEndRenderPass2(cb: VkCommandBuffer, end: *const VkSubpassEndInfo);
 }
@@ -218,13 +236,15 @@ entrypoint! {
 }
 
 entrypoint! {
-    unsafe fn borgvk_CmdBeginRenderPass(command_buffer: VkCommandBuffer, info: *const VkRenderPassBeginInfo, contents: VkSubpassContents) {
+    unsafe fn borgvk_CmdBeginRenderPass(command_buffer: VkCommandBuffer,
+        info: *const VkRenderPassBeginInfo, contents: VkSubpassContents) {
         vk_common_CmdBeginRenderPass(command_buffer, info, contents);
     }
 }
 
 entrypoint! {
-    unsafe fn borgvk_CmdBeginRenderPass2(command_buffer: VkCommandBuffer, info: *const VkRenderPassBeginInfo, subpass: *const VkSubpassBeginInfo) {
+    unsafe fn borgvk_CmdBeginRenderPass2(command_buffer: VkCommandBuffer,
+        info: *const VkRenderPassBeginInfo, subpass: *const VkSubpassBeginInfo) {
         vk_common_CmdBeginRenderPass2(command_buffer, info, subpass);
     }
 }
@@ -236,7 +256,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    unsafe fn borgvk_CmdNextSubpass2(command_buffer: VkCommandBuffer, begin: *const VkSubpassBeginInfo, end: *const VkSubpassEndInfo) {
+    unsafe fn borgvk_CmdNextSubpass2(command_buffer: VkCommandBuffer,
+        begin: *const VkSubpassBeginInfo, end: *const VkSubpassEndInfo) {
         vk_common_CmdNextSubpass2(command_buffer, begin, end);
     }
 }
@@ -248,7 +269,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    unsafe fn borgvk_CmdEndRenderPass2(command_buffer: VkCommandBuffer, end: *const VkSubpassEndInfo) {
+    unsafe fn borgvk_CmdEndRenderPass2(command_buffer: VkCommandBuffer,
+        end: *const VkSubpassEndInfo) {
         vk_common_CmdEndRenderPass2(command_buffer, end);
     }
 }

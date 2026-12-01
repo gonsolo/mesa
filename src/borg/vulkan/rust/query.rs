@@ -43,7 +43,8 @@ unsafe impl Zeroed for QueryPool {}
 
 impl QueryPool {
     pub fn slots(&self) -> &[Slot] {
-        unsafe { std::slice::from_raw_parts(std::ptr::from_ref(self).add(1).cast(), self.count as usize) }
+        unsafe { std::slice::from_raw_parts(std::ptr::from_ref(self).add(1).cast(),
+            self.count as usize) }
     }
 
     pub fn slot(&self, q: u32) -> Option<&Slot> {
@@ -75,14 +76,17 @@ fn write_result(dst: &mut [u8], s: &Slot, flags: VkQueryResultFlags) {
             continue;
         }
         let b = &mut dst[k * sz..(k + 1) * sz];
-        if wide { b.copy_from_slice(&v.to_ne_bytes()) } else { b.copy_from_slice(&(v.min(u32::MAX as u64) as u32).to_ne_bytes()) }
+        if wide { b.copy_from_slice(&v.to_ne_bytes()) }
+            else { b.copy_from_slice(&(v.min(u32::MAX as u64) as u32).to_ne_bytes()) }
     }
 }
 
 entrypoint! {
-    fn borgvk_CreateQueryPool(device: &Device, info: &VkQueryPoolCreateInfo, alloc: *const VkAllocationCallbacks, out: &mut VkQueryPool) -> Result<(), VkError> {
+    fn borgvk_CreateQueryPool(device: &Device, info: &VkQueryPoolCreateInfo,
+        alloc: *const VkAllocationCallbacks, out: &mut VkQueryPool) -> Result<(), VkError> {
         let extra = info.queryCount as usize * size_of::<Slot>();
-        let p = unsafe { allocate::<QueryPool>(|n| vk_object_zalloc(device.vk_ptr(), alloc, n + extra, VK_OBJECT_TYPE_QUERY_POOL)) };
+        let p = unsafe { allocate::<QueryPool>(|n| vk_object_zalloc(device.vk_ptr(),
+            alloc, n + extra, VK_OBJECT_TYPE_QUERY_POOL)) };
         let p = p.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?;
         p.count = info.queryCount;
         *out = VkQueryPool::from_object(p);
@@ -91,7 +95,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_DestroyQueryPool(device: &Device, pool: Option<&mut QueryPool>, alloc: *const VkAllocationCallbacks) {
+    fn borgvk_DestroyQueryPool(device: &Device, pool: Option<&mut QueryPool>,
+        alloc: *const VkAllocationCallbacks) {
         if let Some(p) = pool {
             unsafe { vk_object_free(device.vk_ptr(), alloc, std::ptr::from_mut(p).cast()) };
         }
@@ -99,7 +104,9 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_GetQueryPoolResults(_device: VkDevice, pool: &QueryPool, first: u32, count: u32, size: usize, data: *mut c_void, stride: VkDeviceSize, flags: VkQueryResultFlags) -> VkResult {
+    fn borgvk_GetQueryPoolResults(_device: VkDevice, pool: &QueryPool,
+        first: u32, count: u32, size: usize, data: *mut c_void, stride: VkDeviceSize,
+        flags: VkQueryResultFlags) -> VkResult {
         if data.is_null() {
             return VK_SUCCESS;
         }
@@ -137,7 +144,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdBeginQuery(c: &mut CommandBuffer, pool: &QueryPool, query: u32, _flags: VkQueryControlFlags) {
+    fn borgvk_CmdBeginQuery(c: &mut CommandBuffer, pool: &QueryPool,
+        query: u32, _flags: VkQueryControlFlags) {
         // The next draw opens it in its batch (draw.rs).
         (c.occ_pool, c.occ_query, c.occ_open) = (std::ptr::from_ref(pool), query, false);
     }
@@ -150,7 +158,8 @@ entrypoint! {
         } else if c.recording() {
             if c.in_rendering {
                 let r = c.rec();
-                r.steps.push(crate::cmd_buffer::Placed { at: r.seq, first: r.seq, step: crate::cmd_buffer::Step::Avail(pool, query) });
+                r.steps.push(crate::cmd_buffer::Placed { at: r.seq,
+                    first: r.seq, step: crate::cmd_buffer::Step::Avail(pool, query) });
             }
         } else if c.skipping() {
             // The pass's steps make it available.
@@ -162,7 +171,9 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdCopyQueryPoolResults(c: &mut CommandBuffer, pool: &QueryPool, first: u32, count: u32, buffer: &Buffer, offset: VkDeviceSize, stride: VkDeviceSize, flags: VkQueryResultFlags) {
+    fn borgvk_CmdCopyQueryPoolResults(c: &mut CommandBuffer, pool: &QueryPool,
+        first: u32, count: u32, buffer: &Buffer, offset: VkDeviceSize,
+        stride: VkDeviceSize, flags: VkQueryResultFlags) {
         crate::draw::flush_draws(c);
         let Some(h) = buffer.host() else { return };
         for (i, s) in pool.range(first, count).iter().enumerate() {

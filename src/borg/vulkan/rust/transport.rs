@@ -12,7 +12,8 @@ struct Capture {
 }
 
 thread_local! {
-    static CAPTURE: RefCell<Capture> = const { RefCell::new(Capture { active: false, buf: Vec::new() }) };
+    static CAPTURE: RefCell<Capture> =
+        const { RefCell::new(Capture { active: false, buf: Vec::new() }) };
 }
 
 pub fn emit(c: Cmd) {

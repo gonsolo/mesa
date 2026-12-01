@@ -89,8 +89,8 @@ fn action(d: &mut Dev, module: u32, reg: u32) {
     d.reg(DLY_SEL, 0);
 }
 
-/// JEDEC DDR3 power-up: reset, CKE, MR2 (CWL 5), MR3, MR1 (RZQ/7 drive, RZQ/6 nominal ODT), MR0 (CL 6,
-/// BL 8, DLL reset), ZQ calibration.
+/// JEDEC DDR3 power-up: reset, CKE, MR2 (CWL 5), MR3, MR1 (RZQ/7 drive, RZQ/6 nominal ODT), MR0 (CL
+/// 6, BL 8, DLL reset), ZQ calibration.
 fn init_sequence(d: &mut Dev) {
     d.reg(CONTROL, CTL_ODT | CTL_RESET_N);
     settle(d, 1);
@@ -154,7 +154,8 @@ fn window(d: &mut Dev, module: u32) -> (u32, u32) {
     best
 }
 
-/// Read leveling of one byte group: the bitslip with the widest delay window, the delay at its centre.
+/// Read leveling of one byte group: the bitslip with the widest delay window, the delay at its
+/// centre.
 fn level(d: &mut Dev, module: u32) -> Option<(u32, u32)> {
     let mut best = (0, (0, 0));
     action(d, module, BITSLIP_RST);
@@ -177,7 +178,8 @@ fn level(d: &mut Dev, module: u32) -> Option<(u32, u32)> {
     Some((bitslip, delay))
 }
 
-/// Calibrates the board's DDR3 if it is LiteDRAM's and not calibrated yet. True when memory is usable.
+/// Calibrates the board's DDR3 if it is LiteDRAM's and not calibrated yet. True when memory is
+/// usable.
 pub fn calibrate(d: &mut Dev) -> bool {
     if d.read(WINDOW_ID) != ID || d.read(INIT_DONE) == 1 {
         return true;
@@ -224,9 +226,11 @@ fn memtest(d: &mut Dev) -> bool {
         d.mem_write(base, &bytes);
         let mut back = vec![0u8; bytes.len()];
         d.mem_read(base, &mut back);
-        let bad = back.chunks(4).zip(&words).filter(|(b, w)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != **w).count();
+        let bad = back.chunks(4).zip(&words)
+            .filter(|(b, w)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != **w).count();
         if bad != 0 {
-            eprintln!("borgvk: DDR3 memory test at {base:#x}: {bad} of {} words wrong", words.len());
+            eprintln!("borgvk: DDR3 memory test at {base:#x}: {bad} of {} words wrong",
+                words.len());
             return false;
         }
     }

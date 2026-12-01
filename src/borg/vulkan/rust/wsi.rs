@@ -27,7 +27,8 @@ pub fn wsi_init(p: &mut PhysicalDevice) -> VkResult {
     let opts = wsi_device_options { sw_device: p.display_fd < 0, ..unsafe { zeroed() } };
     let alloc = unsafe { &(*p.vk.instance).alloc };
     let fd = p.display_fd;
-    let r = unsafe { wsi_device_init(&mut p.wsi_device, VkPhysicalDevice::from_object(&mut *p), Some(proc_addr), alloc, fd, null(), &opts) };
+    let r = unsafe { wsi_device_init(&mut p.wsi_device, VkPhysicalDevice::from_object(&mut *p),
+        Some(proc_addr), alloc, fd, null(), &opts) };
     if r != VK_SUCCESS {
         return r;
     }

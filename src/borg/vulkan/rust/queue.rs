@@ -9,7 +9,8 @@ use crate::device::Device;
 
 unsafe fn work(q: &mut vk_queue, submit: &mut vk_queue_submit) -> VkResult {
     let device = unsafe { &*q.base.device.cast::<Device>() };
-    for &cb in unsafe { crate::entrypoint::slice(submit.command_buffers, submit.command_buffer_count) } {
+    for &cb in unsafe { crate::entrypoint::slice(submit.command_buffers,
+        submit.command_buffer_count) } {
         unsafe {
             crate::cmd_buffer::clear_state(&mut *cb.cast());
             vk_cmd_queue_execute(&mut (*cb).cmd_queue, cb.cast(), &device.cmd_dispatch);
@@ -21,7 +22,8 @@ unsafe fn work(q: &mut vk_queue, submit: &mut vk_queue_submit) -> VkResult {
 
 /// # Safety
 /// The runtime's queue and submit.
-pub unsafe extern "C" fn borgvk_queue_submit(q: *mut vk_queue, submit: *mut vk_queue_submit) -> VkResult {
+pub unsafe extern "C" fn borgvk_queue_submit(q: *mut vk_queue,
+    submit: *mut vk_queue_submit) -> VkResult {
     let (q, s) = unsafe { (&mut *q, &mut *submit) };
     let dev = q.base.device;
     for w in unsafe { crate::entrypoint::slice(s.waits, s.wait_count) } {

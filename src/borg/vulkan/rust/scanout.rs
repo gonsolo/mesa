@@ -23,7 +23,8 @@ static FRONT: AtomicU32 = AtomicU32::new(0);
 pub static KMS: AtomicBool = AtomicBool::new(false);
 
 /// A whole BGRA8 or RGBA8 image copied to a buffer: what a present shows, if one follows.
-pub fn copied(img: &Image, row_length: u32, extent: [u32; 3], bytes: impl FnOnce(usize) -> Option<Vec<u8>>) {
+pub fn copied(img: &Image, row_length: u32, extent: [u32; 3],
+    bytes: impl FnOnce(usize) -> Option<Vec<u8>>) {
     let bgra = matches!(img.vk.format, VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB);
     let rgba = matches!(img.vk.format, VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB);
     let e = img.vk.extent;
@@ -32,7 +33,8 @@ pub fn copied(img: &Image, row_length: u32, extent: [u32; 3], bytes: impl FnOnce
     }
     let pitch = row_length.max(e.width) * 4;
     if let Some(bytes) = bytes((pitch * e.height) as usize) {
-        *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(Frame { w: e.width, h: e.height, pitch, bgra, bytes });
+        *LAST.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(Frame { w: e.width, h: e.height, pitch, bgra, bytes });
     }
 }
 
@@ -54,9 +56,11 @@ fn in_place(queue: VkQueue, info: *const VkPresentInfoKHR) -> Option<[u32; 4]> {
     let rgba = matches!(img.vk.format, VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB);
     let (w, h) = (img.vk.extent.width, img.vk.extent.height);
     let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-    let tiled = crate::texels::Texels::of(img)?.tiled().is_some_and(|(_, p)| matches!(p, crate::texels::Planes::Color));
+    let tiled = crate::texels::Texels::of(img)?.tiled()
+        .is_some_and(|(_, p)| matches!(p, crate::texels::Planes::Color));
     ((bgra || rgba) && tiled && img.vk.samples <= 1 && w <= 640 && h <= 480)
-        .then(|| [gpu + img.offset as u32, w.div_ceil(4) * 64, w | h << 16, if bgra { 1 } else { 2 } | 4])
+        .then(|| [gpu + img.offset as u32, w.div_ceil(4) * 64, w | h << 16,
+            if bgra { 1 } else { 2 } | 4])
 }
 
 thread_local! {
@@ -82,7 +86,8 @@ pub fn present(in_place: Option<[u32; 4]>) {
         return;
     }
     if let Some(desc) = in_place {
-        crate::dev::with(|d| d.mem_write(BORG_SCANOUT_SPI, &desc.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()));
+        crate::dev::with(|d| d.mem_write(BORG_SCANOUT_SPI,
+            &desc.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()));
         return;
     }
     let Some(f) = last else { return };
@@ -92,21 +97,24 @@ pub fn present(in_place: Option<[u32; 4]>) {
     let mut out = vec![0u8; (pitch * h) as usize];
     for y in 0..h {
         let s = ((y0 + y) * f.pitch + x0 * 4) as usize;
-        out[(y * pitch) as usize..][..(w * 4) as usize].copy_from_slice(&f.bytes[s..s + (w * 4) as usize]);
+        out[(y * pitch) as usize..][..(w * 4) as usize]
+            .copy_from_slice(&f.bytes[s..s + (w * 4) as usize]);
     }
     let k = FRONT.fetch_xor(1, Ordering::Relaxed);
     let base = BORG_SCANOUT_FB + k * BORG_SCANOUT_FB_BYTES;
     let desc = [base, pitch, w | h << 16, if f.bgra { 1 } else { 2 }];
     crate::dev::with(|d| {
         d.mem_write(base, &out);
-        d.mem_write(BORG_SCANOUT_SPI, &desc.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+        d.mem_write(BORG_SCANOUT_SPI,
+            &desc.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
     });
 }
 
 #[allow(unsafe_code)]
 unsafe extern "C" {
     fn wsi_QueuePresentKHR(queue: VkQueue, info: *const std::ffi::c_void) -> VkResult;
-    fn wsi_GetSwapchainImagesKHR(device: VkDevice, sc: VkSwapchainKHR, n: *mut u32, images: *mut VkImage) -> VkResult;
+    fn wsi_GetSwapchainImagesKHR(device: VkDevice, sc: VkSwapchainKHR,
+        n: *mut u32, images: *mut VkImage) -> VkResult;
 }
 
 entrypoint! {
@@ -132,8 +140,10 @@ fn frame_time() {
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let (wait, n) = (crate::list::WAIT_US.swap(0, Relaxed), crate::list::WINDOWS.swap(0, Relaxed));
     if let Some(t) = last.replace(now) {
-        eprintln!("[frame] {} ms, waiting on Borg {} ms in {n} windows", (now - t).as_millis(), wait / 1000);
-        let parts: Vec<String> = crate::sim::PHASES.iter().zip(crate::sim::PHASE_NAMES).map(|(p, name)| {
+        eprintln!("[frame] {} ms, waiting on Borg {} ms in {n} windows",
+            (now - t).as_millis(), wait / 1000);
+        let parts: Vec<String> = crate::sim::PHASES.iter().zip(crate::sim::PHASE_NAMES)
+            .map(|(p, name)| {
             let [us, up, down] = [0, 1, 2].map(|i| p[i].swap(0, Relaxed));
             format!("{name} {} ms {} KB up {} KB down", us / 1000, up / 1024, down / 1024)
         }).collect();

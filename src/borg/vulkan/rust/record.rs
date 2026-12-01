@@ -32,7 +32,8 @@ fn go_live(c: &mut CommandBuffer, upto: u32) {
 
 /// Records the command, then runs it now on a primary command buffer when `now` holds.
 macro_rules! both {
-    ($($name:ident($($a:ident: $t:ty),*) $now:expr;)*) => {$(both!(@ $name($($a: $t),*) $now, |d: &Device| d.cmd_dispatch.$name.unwrap());)*};
+    ($($name:ident($($a:ident: $t:ty),*) $now:expr;)*) =>
+        {$(both!(@ $name($($a: $t),*) $now, |d: &Device| d.cmd_dispatch.$name.unwrap());)*};
     (@ $name:ident($($a:ident: $t:ty),*) $now:expr, $run:expr) => {
         unsafe extern "C" fn $name(cb: VkCommandBuffer, $($a: $t),*) {
             unsafe { (vk_cmd_enqueue_device_entrypoints.$name.unwrap())(cb, $($a),*) };
@@ -105,19 +106,24 @@ fn in_pass(c: &mut CommandBuffer) -> bool {
 fn begin(c: &mut CommandBuffer) -> bool {
     // The pass is known by its recorded VkRenderingInfo, which replay hands back.
     let last = c.vk.cmd_queue.cmds.prev.cast::<vk_cmd_queue_entry>();
-    let key = unsafe { last.as_ref() }.filter(|e| e.type_ == VK_CMD_BEGIN_RENDERING).map(|e| unsafe { e.u.begin_rendering.rendering_info });
+    let key = unsafe { last.as_ref() }.filter(|e| e.type_ == VK_CMD_BEGIN_RENDERING)
+        .map(|e| unsafe { e.u.begin_rendering.rendering_info });
     let r = c.rec();
-    (r.key, r.active, r.seq, r.cur, r.first, r.live) = (key.map_or(0, |k| k as usize), key.is_some(), 0, 0, 0, false);
+    (r.key, r.active, r.seq, r.cur, r.first, r.live) =
+        (key.map_or(0, |k| k as usize), key.is_some(), 0, 0, 0, false);
     (r.steps.clear(), r.lives.clear());
     key.is_some()
 }
 
 both! {
     CmdBindPipeline(bp: VkPipelineBindPoint, p: VkPipeline) always;
-    CmdBindVertexBuffers(first: u32, n: u32, bufs: *const VkBuffer, offs: *const VkDeviceSize) always;
+    CmdBindVertexBuffers(first: u32, n: u32, bufs: *const VkBuffer,
+        offs: *const VkDeviceSize) always;
     CmdBindIndexBuffer(b: VkBuffer, off: VkDeviceSize, ty: VkIndexType) always;
-    CmdBindDescriptorSets(bp: VkPipelineBindPoint, l: VkPipelineLayout, first: u32, n: u32, sets: *const VkDescriptorSet, nd: u32, dyn_offs: *const u32) always;
-    CmdPushConstants(l: VkPipelineLayout, st: VkShaderStageFlags, off: u32, size: u32, v: *const c_void) always;
+    CmdBindDescriptorSets(bp: VkPipelineBindPoint, l: VkPipelineLayout,
+        first: u32, n: u32, sets: *const VkDescriptorSet, nd: u32, dyn_offs: *const u32) always;
+    CmdPushConstants(l: VkPipelineLayout, st: VkShaderStageFlags,
+        off: u32, size: u32, v: *const c_void) always;
     CmdSetViewport(first: u32, n: u32, v: *const VkViewport) always;
     CmdSetScissor(first: u32, n: u32, r: *const VkRect2D) always;
     CmdSetLineWidth(w: f32) always;
@@ -147,14 +153,16 @@ both!(@ CmdBeginRendering(ri: *const VkRenderingInfo) begin, |_: &Device| borgvk
 both!(@ CmdEndRendering() in_pass, |_: &Device| borgvk_CmdEndRendering);
 
 /// Ends the batch before the clear: the clear is a step of its own, never live.
-unsafe extern "C" fn CmdClearAttachments(cb: VkCommandBuffer, na: u32, a: *const VkClearAttachment, nr: u32, r: *const VkClearRect) {
+unsafe extern "C" fn CmdClearAttachments(cb: VkCommandBuffer, na: u32,
+    a: *const VkClearAttachment, nr: u32, r: *const VkClearRect) {
     unsafe { (vk_cmd_enqueue_device_entrypoints.CmdClearAttachments.unwrap())(cb, na, a, nr, r) };
     let c = unsafe { cmd(cb.cast()) };
     if !primary(c) || !c.rec().active {
         return;
     }
     let s = next(c);
-    let run = unsafe { (*c.vk.base.device.cast::<Device>()).cmd_dispatch.CmdClearAttachments.unwrap() };
+    let run =
+        unsafe { (*c.vk.base.device.cast::<Device>()).cmd_dispatch.CmdClearAttachments.unwrap() };
     unsafe { run(cb, na, a, nr, r) };
     c.rec().first = s + 1;
 }
@@ -173,7 +181,8 @@ unsafe extern "C" fn CmdExecuteCommands(cb: VkCommandBuffer, n: u32, cbs: *const
 }
 
 /// Replay's CmdExecuteCommands: the secondaries' commands are part of this one.
-pub unsafe extern "C" fn replay_execute_commands(cb: VkCommandBuffer, n: u32, cbs: *const VkCommandBuffer) {
+pub unsafe extern "C" fn replay_execute_commands(cb: VkCommandBuffer,
+    n: u32, cbs: *const VkCommandBuffer) {
     let c = unsafe { cmd(cb.cast()) };
     if !gate(c) {
         return;
@@ -218,9 +227,11 @@ pub fn install(t: &mut vk_device_entrypoint_table) {
         ($($n:ident),*) => { $(t.$n = Some($n);)* };
     }
     set!(
-        CmdBindPipeline, CmdBindVertexBuffers, CmdBindIndexBuffer, CmdBindDescriptorSets, CmdPushConstants, CmdSetViewport,
-        CmdSetScissor, CmdSetLineWidth, CmdSetDepthBias, CmdSetBlendConstants, CmdSetDepthBounds, CmdSetStencilCompareMask,
-        CmdSetStencilWriteMask, CmdSetStencilReference, CmdBeginRendering, CmdEndRendering, CmdDraw, CmdDrawIndexed,
-        CmdDrawIndirect, CmdDrawIndexedIndirect, CmdClearAttachments, CmdExecuteCommands, CmdBeginQuery, CmdEndQuery
+        CmdBindPipeline, CmdBindVertexBuffers, CmdBindIndexBuffer, CmdBindDescriptorSets,
+        CmdPushConstants, CmdSetViewport, CmdSetScissor, CmdSetLineWidth, CmdSetDepthBias,
+        CmdSetBlendConstants, CmdSetDepthBounds, CmdSetStencilCompareMask, CmdSetStencilWriteMask,
+        CmdSetStencilReference, CmdBeginRendering, CmdEndRendering, CmdDraw, CmdDrawIndexed,
+        CmdDrawIndirect, CmdDrawIndexedIndirect, CmdClearAttachments, CmdExecuteCommands,
+        CmdBeginQuery, CmdEndQuery
     );
 }

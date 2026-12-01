@@ -30,14 +30,17 @@ enum Kind {
 
 /// Whether and how an image of format `f` is stored tiled. Storage images stay linear: shaders
 /// address them by rows.
-pub fn planes(f: VkFormat, tiling: VkImageTiling, usage: VkImageUsageFlags, flags: VkImageCreateFlags) -> Option<Planes> {
+pub fn planes(f: VkFormat, tiling: VkImageTiling, usage: VkImageUsageFlags,
+    flags: VkImageCreateFlags) -> Option<Planes> {
     let pf = fmt::pipe(f);
     let b = blocks(f);
-    // A storage image is tiled only where shaders address it in place (storage_layout): not a 16-byte
-    // texel, whose halves lie 128 bytes apart in a tile, nor views in other formats.
+    // A storage image is tiled only where shaders address it in place (storage_layout): not a
+    // 16-byte texel, whose halves lie 128 bytes apart in a tile, nor views in other formats.
     let linear_storage = usage & VK_IMAGE_USAGE_STORAGE_BIT != 0
-        && (b.bs == 16 || flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT != 0 || !unsafe { borg_lower_image_in_place(pf) });
-    if tiling != VK_IMAGE_TILING_OPTIMAL || linear_storage || fmt::is_compressed(pf) || b.bw * b.bh * b.bd != 1 {
+        && (b.bs == 16 || flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT != 0
+            || !unsafe { borg_lower_image_in_place(pf) });
+    if tiling != VK_IMAGE_TILING_OPTIMAL || linear_storage || fmt::is_compressed(pf)
+        || b.bw * b.bh * b.bd != 1 {
         return None;
     }
     let (z, s) = (fmt::vk_has_depth(f), fmt::vk_has_stencil(f));
@@ -74,8 +77,10 @@ impl<'a> Texels<'a> {
     pub fn of(img: &'a Image) -> Option<Self> {
         let shape = crate::image::shape(img);
         let tiling = crate::modifier::effective(img.vk.tiling, img.vk.drm_format_mod);
-        let kind = match planes(img.vk.format, tiling, img.vk.usage as VkImageUsageFlags, img.vk.create_flags as VkImageCreateFlags) {
-            Some(p) => Kind::Tiled(Tiled { plane1: img.plane1, ..tiled_layout(shape, img.vk.format, p) }, p),
+        let kind = match planes(img.vk.format, tiling, img.vk.usage as VkImageUsageFlags,
+            img.vk.create_flags as VkImageCreateFlags) {
+            Some(p) => Kind::Tiled(Tiled { plane1: img.plane1,
+                ..tiled_layout(shape, img.vk.format, p) }, p),
             None => Kind::Linear(shape, blocks(img.vk.format)),
         };
         let e = img.vk.extent;
@@ -102,19 +107,22 @@ impl<'a> Texels<'a> {
         }
     }
 
-    fn linear(&self, s: &Shape, b: Blocks, level: u32, layer: u32, [x, y, z]: [u32; 3], smp: u32) -> usize {
+    fn linear(&self, s: &Shape, b: Blocks, level: u32, layer: u32,
+        [x, y, z]: [u32; 3], smp: u32) -> usize {
         // A copy walks one level and layer texel by texel: its offsets are computed once.
         let key = (level as u64) << 32 | layer as u64;
         let mut c = self.lin.get();
         if c[0] != key {
             let (off, stride) = s.level_offset(level, if self.is3d { 0 } else { layer }, b);
-            let w = |e: u32, block: u32| e.checked_shr(level).unwrap_or(0).max(1).div_ceil(block) as u64;
+            let w = |e: u32, block: u32| e.checked_shr(level).unwrap_or(0)
+                .max(1).div_ceil(block) as u64;
             let row = stride as u64 * b.bs as u64;
             c = [key, off, row, row * w(self.extent[1], b.bh), s.sample_plane_size(b)];
             self.lin.set(c);
         }
         let [_, off, row, slice, plane] = c;
-        (off + z as u64 * slice + y as u64 * row + x as u64 * b.bs as u64 + smp as u64 * plane) as usize
+        (off + z as u64 * slice + y as u64 * row + x as u64 * b.bs as u64
+            + smp as u64 * plane) as usize
     }
 
     fn at(&self, t: &Tiled, p: usize, level: u32, layer: u32, xyz: [u32; 3], smp: u32) -> usize {
@@ -162,7 +170,9 @@ impl<'a> Texels<'a> {
                             out[..4].copy_from_slice(&zb);
                         } else {
                             let u = (z.clamp(0.0, 1.0) as f64 * Z24_MAX).round() as u32;
-                            out[..4].copy_from_slice(&(if pf == PIPE_FORMAT_X8Z24_UNORM || pf == PIPE_FORMAT_S8_UINT_Z24_UNORM { u << 8 } else { u }).to_le_bytes());
+                            out[..4].copy_from_slice(&(if pf == PIPE_FORMAT_X8Z24_UNORM
+                                || pf == PIPE_FORMAT_S8_UINT_Z24_UNORM { u << 8 } else { u })
+                                .to_le_bytes());
                         }
                         if *stencil {
                             fmt::pack_s(pf, out, s[0]);
@@ -177,7 +187,8 @@ impl<'a> Texels<'a> {
     /// A `w` x `h` region at `x0, y0` of a single-sample colour image between the image and linear
     /// rows of `pitch` bytes at `at` in `buf`, a tile row at a time; false where it does not apply.
     #[allow(clippy::too_many_arguments)]
-    pub fn copy_region(&self, level: u32, layer: u32, [x0, y0]: [u32; 2], [w, h]: [u32; 2], buf: &Host, at: usize, pitch: usize, to_buffer: bool) -> bool {
+    pub fn copy_region(&self, level: u32, layer: u32, [x0, y0]: [u32; 2],
+        [w, h]: [u32; 2], buf: &Host, at: usize, pitch: usize, to_buffer: bool) -> bool {
         let Kind::Tiled(t, Planes::Color) = &self.kind else { return false };
         if self.bs == 16 || t.shape.samples > 1 || self.is3d || w == 0 || h == 0 {
             return false;
@@ -191,7 +202,8 @@ impl<'a> Texels<'a> {
         }
         let tpr = lw.div_ceil(4);
         let base = t.level_base(0, level, layer) as usize;
-        let (Some(img), Some(lin)) = (self.host.span(base, tpr * lh.div_ceil(4) * 16 * bs), buf.span(at, (h - 1) * pitch + w * bs)) else { return false };
+        let (Some(img), Some(lin)) = (self.host.span(base, tpr * lh.div_ceil(4) * 16 * bs),
+            buf.span(at, (h - 1) * pitch + w * bs)) else { return false };
         for y in y0..y0 + h {
             let row = unsafe { lin.add((y - y0) * pitch) };
             let mut x = x0;
@@ -265,14 +277,17 @@ impl<'a> Texels<'a> {
                         let z = if pf == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT {
                             f32::from_bits(w)
                         } else {
-                            let u = if pf == PIPE_FORMAT_X8Z24_UNORM || pf == PIPE_FORMAT_S8_UINT_Z24_UNORM { w >> 8 } else { w & 0xFF_FFFF };
+                            let u = if pf == PIPE_FORMAT_X8Z24_UNORM
+                                || pf == PIPE_FORMAT_S8_UINT_Z24_UNORM { w >> 8 }
+                                else { w & 0xFF_FFFF };
                             (u as f64 / Z24_MAX) as f32
                         };
                         (z.to_le_bytes(), if *stencil { fmt::unpack_s(pf, data) } else { 0 })
                     }
                 };
                 let n = if *z16 { 2 } else { 4 };
-                h.write(self.at(t, 0, level, layer, xyz, smp), &zb[..n]) && (!*stencil || h.write(self.at(t, 1, level, layer, xyz, smp), &[s]))
+                h.write(self.at(t, 0, level, layer, xyz, smp), &zb[..n])
+                    && (!*stencil || h.write(self.at(t, 1, level, layer, xyz, smp), &[s]))
             }
         }
     }
@@ -280,14 +295,16 @@ impl<'a> Texels<'a> {
     /// Copies texel (x0, y0)'s stored bytes over the `w` x `h` rectangle from it, in the planes
     /// `aspects` selects: a clear packs one texel, not each. Tiled images only; a band of whole
     /// tiles is one write, else a tile's row of four texels.
-    pub fn fill_from_first(&self, level: u32, layer: u32, [x0, y0, z]: [u32; 3], [w, h]: [u32; 2], smp: u32, aspects: VkImageAspectFlags) -> bool {
+    pub fn fill_from_first(&self, level: u32, layer: u32, [x0, y0, z]: [u32; 3],
+        [w, h]: [u32; 2], smp: u32, aspects: VkImageAspectFlags) -> bool {
         let Kind::Tiled(t, planes) = &self.kind else { return false };
         let units = match *planes {
             Planes::Color if self.bs <= 8 => vec![(0, self.bs)],
             Planes::Color => return false,
             Planes::Stencil => vec![(0, 1)],
             Planes::Depth { z16, stencil } => {
-                let depth = (aspects & VK_IMAGE_ASPECT_DEPTH_BIT != 0).then_some((0, if z16 { 2 } else { 4 }));
+                let depth = (aspects & VK_IMAGE_ASPECT_DEPTH_BIT != 0)
+                    .then_some((0, if z16 { 2 } else { 4 }));
                 let s = (stencil && aspects & VK_IMAGE_ASPECT_STENCIL_BIT != 0).then_some((1, 1));
                 depth.into_iter().chain(s).collect()
             }
@@ -330,7 +347,8 @@ impl<'a> Texels<'a> {
 }
 
 /// Calls `f` with every texel of a tiled image and its offset in the linear layout.
-fn walk_linear(img: &Image, mut f: impl FnMut(&Texels, (u32, u32, [u32; 3], u32), usize)) -> Option<usize> {
+fn walk_linear(img: &Image, mut f: impl FnMut(&Texels, (u32, u32, [u32; 3], u32), usize)) ->
+    Option<usize> {
     let t = Texels::of(img).filter(|t| t.tiled().is_some())?;
     let (s, b) = (crate::image::shape(img), blocks(img.vk.format));
     let e = img.vk.extent;
@@ -344,7 +362,9 @@ fn walk_linear(img: &Image, mut f: impl FnMut(&Texels, (u32, u32, [u32; 3], u32)
                 for z in 0..dd {
                     for y in 0..h {
                         for x in 0..w {
-                            f(&t, (level, layer, [x, y, z], smp), off as usize + smp as usize * plane + ((z * h + y) * stride + x) as usize * t.bs);
+                            f(&t, (level, layer, [x, y, z], smp),
+                                off as usize + smp as usize * plane
+                                    + ((z * h + y) * stride + x) as usize * t.bs);
                         }
                     }
                 }
@@ -356,9 +376,9 @@ fn walk_linear(img: &Image, mut f: impl FnMut(&Texels, (u32, u32, [u32; 3], u32)
 
 /// A tiled image's texels in the linear layout, for code that reads linear images; None when
 /// the image is linear already.
-/// How a shader addresses level `lvl`, layer `l0` of a storage image in place (borgc: borg_image_addr):
-/// the offset of its first texel, the bytes per row of texels or of 4x4 tiles, per layer or 3D
-/// slice, per texel or tile along x, and the tile shift (0 linear, 2 tiled).
+/// How a shader addresses level `lvl`, layer `l0` of a storage image in place (borgc:
+/// borg_image_addr): the offset of its first texel, the bytes per row of texels or of 4x4 tiles,
+/// per layer or 3D slice, per texel or tile along x, and the tile shift (0 linear, 2 tiled).
 pub fn storage_layout(img: &Image, lvl: u32, l0: u32) -> Option<[u64; 5]> {
     let mip = |e: u32| (e >> lvl).max(1) as u64;
     let solid = img.vk.image_type == VK_IMAGE_TYPE_3D;
@@ -366,12 +386,14 @@ pub fn storage_layout(img: &Image, lvl: u32, l0: u32) -> Option<[u64; 5]> {
         Kind::Linear(sh, b) => {
             let (off, stride) = sh.level_offset(lvl, l0, b);
             let row = stride as u64 * b.bs as u64;
-            Some([off, row, if solid { row * mip(img.vk.extent.height) } else { sh.layer_size(b) }, b.bs as u64, 0])
+            Some([off, row, if solid { row * mip(img.vk.extent.height) } else { sh.layer_size(b) },
+                b.bs as u64, 0])
         }
         Kind::Tiled(t, Planes::Color) if t.planes[0].bs != 16 && t.shape.samples <= 1 => {
             let (tile, tpr) = (t.tile_bytes(0), mip(img.vk.extent.width).div_ceil(4));
             let row = tpr * tile;
-            let step = if solid { row * mip(img.vk.extent.height).div_ceil(4) } else { t.layer_size(0) };
+            let step = if solid { row * mip(img.vk.extent.height).div_ceil(4) }
+                else { t.layer_size(0) };
             Some([t.level_base(0, lvl, if solid { 0 } else { l0 }), row, step, tile, 2])
         }
         _ => None,
@@ -379,7 +401,8 @@ pub fn storage_layout(img: &Image, lvl: u32, l0: u32) -> Option<[u64; 5]> {
 }
 
 pub fn linear_copy(img: &Image) -> Option<Vec<u8>> {
-    let mut lin = vec![0u8; Texels::of(img).filter(|t| t.tiled().is_some()).map(|_| crate::image::shape(img).size(blocks(img.vk.format)))? as usize];
+    let mut lin = vec![0u8; Texels::of(img).filter(|t| t.tiled().is_some())
+        .map(|_| crate::image::shape(img).size(blocks(img.vk.format)))? as usize];
     let mut texel = [0u8; 16];
     walk_linear(img, |t, (level, layer, xyz, smp), o| {
         if t.read(level, layer, xyz, smp, &mut texel) {
@@ -406,11 +429,14 @@ mod tests {
         let (opt, u) = (VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT);
         assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, opt, u, 0), Some(Planes::Color));
         assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TILING_LINEAR, u, 0), None);
-        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, opt, VK_IMAGE_USAGE_STORAGE_BIT, 0), Some(Planes::Color));
+        assert_eq!(planes(VK_FORMAT_R8G8B8A8_UNORM, opt, VK_IMAGE_USAGE_STORAGE_BIT, 0),
+            Some(Planes::Color));
         assert_eq!(planes(VK_FORMAT_R32G32B32A32_SFLOAT, opt, VK_IMAGE_USAGE_STORAGE_BIT, 0), None);
         assert_eq!(planes(VK_FORMAT_R8G8B8_UNORM, opt, u, 0), None);
-        assert_eq!(planes(VK_FORMAT_D24_UNORM_S8_UINT, opt, u, 0), Some(Planes::Depth { z16: false, stencil: true }));
-        assert_eq!(planes(VK_FORMAT_D16_UNORM, opt, u, 0), Some(Planes::Depth { z16: true, stencil: false }));
+        assert_eq!(planes(VK_FORMAT_D24_UNORM_S8_UINT, opt, u, 0),
+            Some(Planes::Depth { z16: false, stencil: true }));
+        assert_eq!(planes(VK_FORMAT_D16_UNORM, opt, u, 0),
+            Some(Planes::Depth { z16: true, stencil: false }));
         assert_eq!(planes(VK_FORMAT_S8_UINT, opt, u, 0), Some(Planes::Stencil));
     }
 }

@@ -46,7 +46,8 @@ pub struct DescriptorSet {
     pub offsets: [VkDeviceSize; BINDINGS],
     pub ranges: [VkDeviceSize; BINDINGS],
     pub images: [*mut Image; BINDINGS],
-    pub views: [*mut vk_image_view; BINDINGS], // behind images[]: view type, format, mip/layer range, swizzle
+    // behind images[]: view type, format, mip/layer range, swizzle
+    pub views: [*mut vk_image_view; BINDINGS],
     pub sampler_hw: [[u32; 4]; BINDINGS], // sampler descriptors
     pub buffer_views: [*mut vk_buffer_view; BINDINGS], // texel buffers
     pub dyn_mask: u64,      // from the layout: dynamic-offset slots
@@ -96,7 +97,8 @@ fn bit(slot: u32) -> u64 {
 /// order, each array taking as many slots as it has elements.
 pub fn layout_map(bindings: &[VkDescriptorSetLayoutBinding]) -> (DescMap, u64) {
     let mut sorted: Vec<_> = bindings.iter().map(|b| {
-        let dynamic = matches!(b.descriptorType, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+        let dynamic = matches!(b.descriptorType,
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
         (b.binding, b.descriptorCount.max(1).min(MAX as u32), dynamic)
     }).collect();
     sorted.sort_by_key(|b| b.0);
@@ -122,12 +124,14 @@ pub fn layout_map(bindings: &[VkDescriptorSetLayoutBinding]) -> (DescMap, u64) {
 pub const NO_SET: u8 = u8::MAX;
 
 /// The bound sets the pipeline's layout has; one left bound from another layout is not.
-pub fn in_layout<'a>(sets: [Option<&'a DescriptorSet>; 4], base: &[u8; 4]) -> [Option<&'a DescriptorSet>; 4] {
+pub fn in_layout<'a>(sets: [Option<&'a DescriptorSet>; 4],
+    base: &[u8; 4]) -> [Option<&'a DescriptorSet>; 4] {
     std::array::from_fn(|i| sets[i].filter(|_| base[i] != NO_SET))
 }
 
 /// The bound set holding flat slot `flat` and the slot within it.
-pub fn find_flat<'a>(sets: &[Option<&'a DescriptorSet>; 4], base: &[u8; 4], flat: u8) -> Option<(&'a DescriptorSet, usize)> {
+pub fn find_flat<'a>(sets: &[Option<&'a DescriptorSet>; 4],
+    base: &[u8; 4], flat: u8) -> Option<(&'a DescriptorSet, usize)> {
     (0..4).rev().find_map(|si| {
         let s = sets[si].filter(|_| base[si] != NO_SET)?;
         let b = (flat as usize).checked_sub(base[si] as usize)?;
@@ -153,16 +157,21 @@ pub fn desc_slot(m: &DescMap, binding: u32, mut elem: u32) -> Option<u32> {
     Some(m.slot[j] as u32 + elem)
 }
 
-pointee!(VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayoutSupport, VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo);
+pointee!(VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayoutSupport,
+    VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo);
 
 entrypoint! {
-    fn borgvk_CreateDescriptorSetLayout(device: &Device, info: &VkDescriptorSetLayoutCreateInfo, _alloc: *const VkAllocationCallbacks, out: &mut VkDescriptorSetLayout) -> Result<(), VkError> {
-        let l = unsafe { allocate::<DescriptorSetLayout>(|n| vk_descriptor_set_layout_zalloc(device.vk_ptr(), n, info)) };
+    fn borgvk_CreateDescriptorSetLayout(device: &Device,
+        info: &VkDescriptorSetLayoutCreateInfo, _alloc: *const VkAllocationCallbacks,
+        out: &mut VkDescriptorSetLayout) -> Result<(), VkError> {
+        let l = unsafe { allocate::<DescriptorSetLayout>(
+            |n| vk_descriptor_set_layout_zalloc(device.vk_ptr(), n, info)) };
         let l = l.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?;
         l.binding_count = info.bindingCount;
         (l.map, l.dyn_mask) = layout_map(info.bindings());
         for b in info.bindings() {
-            let sampler = matches!(b.descriptorType, VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+            let sampler = matches!(b.descriptorType,
+                VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
             if !sampler || b.pImmutableSamplers.is_null() {
                 continue;
             }
@@ -183,14 +192,17 @@ entrypoint! {
 // DestroyDescriptorSetLayout is the common, refcounted entry point.
 
 entrypoint! {
-    fn borgvk_GetDescriptorSetLayoutSupport(_device: VkDevice, info: &VkDescriptorSetLayoutCreateInfo, support: &mut VkDescriptorSetLayoutSupport) {
+    fn borgvk_GetDescriptorSetLayoutSupport(_device: VkDevice,
+        info: &VkDescriptorSetLayoutCreateInfo, support: &mut VkDescriptorSetLayoutSupport) {
         support.supported = (info.bindingCount <= BORGVK_MAX_BINDINGS) as VkBool32;
     }
 }
 
 entrypoint! {
-    fn borgvk_CreateDescriptorPool(device: &Device, info: &VkDescriptorPoolCreateInfo, alloc: *const VkAllocationCallbacks, out: &mut VkDescriptorPool) -> Result<(), VkError> {
-        let p = unsafe { allocate::<DescriptorPool>(|n| vk_object_zalloc(device.vk_ptr(), alloc, n, VK_OBJECT_TYPE_DESCRIPTOR_POOL)) };
+    fn borgvk_CreateDescriptorPool(device: &Device, info: &VkDescriptorPoolCreateInfo,
+        alloc: *const VkAllocationCallbacks, out: &mut VkDescriptorPool) -> Result<(), VkError> {
+        let p = unsafe { allocate::<DescriptorPool>(|n| vk_object_zalloc(device.vk_ptr(),
+            alloc, n, VK_OBJECT_TYPE_DESCRIPTOR_POOL)) };
         let p = p.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?;
         unsafe { list_inithead(&mut p.sets) };
         p.max_sets = info.maxSets;
@@ -213,7 +225,8 @@ fn free_pool_sets(dev: &Device, pool: &mut DescriptorPool) {
     let mut p = pool.sets.next;
     while p != head {
         let next = unsafe { (*p).next };
-        let set = unsafe { p.byte_sub(std::mem::offset_of!(DescriptorSet, link)) }.cast::<DescriptorSet>();
+        let set = unsafe { p.byte_sub(
+            std::mem::offset_of!(DescriptorSet, link)) }.cast::<DescriptorSet>();
         unsafe { free_set(dev, set) };
         p = next;
     }
@@ -221,7 +234,8 @@ fn free_pool_sets(dev: &Device, pool: &mut DescriptorPool) {
 }
 
 entrypoint! {
-    fn borgvk_DestroyDescriptorPool(device: &Device, pool: Option<&mut DescriptorPool>, alloc: *const VkAllocationCallbacks) {
+    fn borgvk_DestroyDescriptorPool(device: &Device, pool: Option<&mut DescriptorPool>,
+        alloc: *const VkAllocationCallbacks) {
         if let Some(p) = pool {
             free_pool_sets(device, p);
             unsafe { vk_object_free(device.vk_ptr(), alloc, std::ptr::from_mut(p).cast()) };
@@ -230,14 +244,16 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_ResetDescriptorPool(device: &Device, pool: &mut DescriptorPool, _flags: VkDescriptorPoolResetFlags) -> VkResult {
+    fn borgvk_ResetDescriptorPool(device: &Device, pool: &mut DescriptorPool,
+        _flags: VkDescriptorPoolResetFlags) -> VkResult {
         free_pool_sets(device, pool);
         VK_SUCCESS
     }
 }
 
 entrypoint! {
-    fn borgvk_AllocateDescriptorSets(device: &Device, info: &VkDescriptorSetAllocateInfo, out: *mut VkDescriptorSet) -> Result<(), VkError> {
+    fn borgvk_AllocateDescriptorSets(device: &Device, info: &VkDescriptorSetAllocateInfo,
+        out: *mut VkDescriptorSet) -> Result<(), VkError> {
         let (dev, i) = (device, info);
         // The pool is externally synchronized.
         let pool = unsafe { i.descriptorPool.get() }.unwrap();
@@ -253,12 +269,14 @@ entrypoint! {
             }
         });
         for k in 0..out.len() {
-            let set = unsafe { allocate::<DescriptorSet>(|n| vk_object_zalloc(dev.vk_ptr(), null(), n, VK_OBJECT_TYPE_DESCRIPTOR_SET)) };
+            let set = unsafe { allocate::<DescriptorSet>(|n| vk_object_zalloc(dev.vk_ptr(),
+                null(), n, VK_OBJECT_TYPE_DESCRIPTOR_SET)) };
             let set = set.ok_or_else(|| vk_error!(dev, VK_ERROR_OUT_OF_HOST_MEMORY))?;
             set.sampler_hw = [DEFAULT_SAMPLER; BINDINGS];
             if !i.pSetLayouts.is_null() {
                 if let Some(l) = unsafe { (*i.pSetLayouts.add(k)).get_ref() } {
-                    (set.dyn_mask, set.map, set.immutable_mask) = (l.dyn_mask, l.map, l.immutable_mask);
+                    (set.dyn_mask, set.map, set.immutable_mask) =
+                        (l.dyn_mask, l.map, l.immutable_mask);
                     for b in (0..BINDINGS).filter(|&b| l.immutable_mask & bit(b as u32) != 0) {
                         set.sampler_hw[b] = l.immutable[b];
                     }
@@ -275,7 +293,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_FreeDescriptorSets(device: &Device, _pool: VkDescriptorPool, _count: u32, sets: &[VkDescriptorSet]) -> VkResult {
+    fn borgvk_FreeDescriptorSets(device: &Device, _pool: VkDescriptorPool,
+        _count: u32, sets: &[VkDescriptorSet]) -> VkResult {
         for s in sets.iter().filter(|s| !s.is_null()) {
             unsafe { free_set(device, s.ptr()) };
         }
@@ -291,7 +310,8 @@ fn set_bit(mask: &mut u64, slot: u32, on: bool) {
 unsafe fn copy_slot(dst: *mut DescriptorSet, d: usize, src: *const DescriptorSet, s: usize) {
     let from = unsafe { &*src };
     let v = (from.buffers[s], from.offsets[s], from.ranges[s], from.images[s], from.views[s]);
-    let (sampled, sampler, bview) = (from.sampled_mask & bit(s as u32) != 0, from.sampler_hw[s], from.buffer_views[s]);
+    let (sampled, sampler, bview) = (from.sampled_mask & bit(s as u32) != 0,
+        from.sampler_hw[s], from.buffer_views[s]);
     let storage = from.storage_mask & bit(s as u32) != 0;
     let to = unsafe { &mut *dst };
     (to.buffers[d], to.offsets[d], to.ranges[d], to.images[d], to.views[d]) = v;
@@ -322,21 +342,26 @@ unsafe fn write(w: &VkWriteDescriptorSet) {
         {
             let b = unsafe { &*w.pBufferInfo.add(k) };
             (set.buffers[s], set.offsets[s], set.ranges[s]) = (b.buffer.ptr(), b.offset, b.range);
-            let storage = matches!(ty, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+            let storage = matches!(ty, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
             set_bit(&mut set.storage_mask, slot, storage);
         }
         // Texel buffers: the view carries the buffer, format, offset and range.
         if !w.pTexelBufferView.is_null()
-            && matches!(ty, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+            && matches!(ty, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
+                | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
         {
             set.buffer_views[s] = unsafe { *w.pTexelBufferView.add(k) }.ptr().cast();
             set_bit(&mut set.storage_mask, slot, ty == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
         }
-        let image = if w.pImageInfo.is_null() { None } else { Some(unsafe { &*w.pImageInfo.add(k) }) };
+        let image = if w.pImageInfo.is_null() { None }
+            else { Some(unsafe { &*w.pImageInfo.add(k) }) };
         if let Some(info) = image {
             let sampler: *mut Sampler = info.sampler.ptr();
-            let typed = matches!(ty, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER | VK_DESCRIPTOR_TYPE_SAMPLER);
-            if let Some(smp) = unsafe { sampler.as_ref() }.filter(|_| typed && set.immutable_mask & bit(slot) == 0) {
+            let typed = matches!(ty, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                | VK_DESCRIPTOR_TYPE_SAMPLER);
+            if let Some(smp) = unsafe { sampler.as_ref() }.filter(|_| typed
+                && set.immutable_mask & bit(slot) == 0) {
                 set.sampler_hw[s] = smp.desc;
             }
             let is_image = matches!(
@@ -358,7 +383,8 @@ unsafe fn write(w: &VkWriteDescriptorSet) {
 }
 
 entrypoint! {
-    fn borgvk_UpdateDescriptorSets(_device: VkDevice, _nwrites: u32, writes: &[VkWriteDescriptorSet], _ncopies: u32, copies: &[VkCopyDescriptorSet]) {
+    fn borgvk_UpdateDescriptorSets(_device: VkDevice, _nwrites: u32,
+        writes: &[VkWriteDescriptorSet], _ncopies: u32, copies: &[VkCopyDescriptorSet]) {
         for w in writes {
             unsafe { write(w) };
         }
@@ -381,7 +407,8 @@ mod tests {
     use super::*;
 
     fn binding(binding: u32, count: u32, ty: VkDescriptorType) -> VkDescriptorSetLayoutBinding {
-        VkDescriptorSetLayoutBinding { binding, descriptorCount: count, descriptorType: ty, ..Default::default() }
+        VkDescriptorSetLayoutBinding { binding, descriptorCount: count,
+            descriptorType: ty, ..Default::default() }
     }
 
     #[test]
@@ -392,7 +419,8 @@ mod tests {
             binding(4, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
         ];
         let (m, dyn_mask) = layout_map(&b);
-        assert_eq!((m.n, &m.num[..3], &m.slot[..3], &m.count[..3]), (3, &[0, 1, 4][..], &[0, 1, 4][..], &[1, 3, 1][..]));
+        assert_eq!((m.n, &m.num[..3], &m.slot[..3], &m.count[..3]),
+            (3, &[0, 1, 4][..], &[0, 1, 4][..], &[1, 3, 1][..]));
         assert_eq!((m.total, m.arrays, dyn_mask), (5, true, 0b1110));
         assert_eq!(desc_slot(&m, 1, 2), Some(3));
         assert_eq!(desc_slot(&m, 1, 3), Some(4));
@@ -404,7 +432,8 @@ mod tests {
     fn large_binding_numbers_take_the_next_slots() {
         let ty = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         let (m, _) = layout_map(&[binding(65534, 1, ty), binding(2, 2, ty), binding(32766, 1, ty)]);
-        assert_eq!((m.n, &m.num[..3], &m.slot[..3], m.total), (3, &[2, 32766, 65534][..], &[0, 2, 3][..], 4));
+        assert_eq!((m.n, &m.num[..3], &m.slot[..3], m.total),
+            (3, &[2, 32766, 65534][..], &[0, 2, 3][..], 4));
         assert_eq!(desc_slot(&m, 65534, 0), Some(3));
     }
 
@@ -417,7 +446,8 @@ mod tests {
 
     #[test]
     fn slots_stop_at_the_limit() {
-        let (m, _) = layout_map(&[binding(0, 70, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE), binding(1, 1, VK_DESCRIPTOR_TYPE_SAMPLER)]);
+        let (m, _) = layout_map(&[binding(0, 70, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+            binding(1, 1, VK_DESCRIPTOR_TYPE_SAMPLER)]);
         assert_eq!((m.n, m.count[0], m.total), (1, 64, 64));
     }
 }

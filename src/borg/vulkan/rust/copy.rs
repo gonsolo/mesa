@@ -16,10 +16,12 @@ use crate::texels::Texels;
 use borg_layout::image::Blocks;
 use std::ffi::c_void;
 
-pointee!(VkCopyBufferInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2, VkCopyBufferToImageInfo2, VkBlitImageInfo2, VkResolveImageInfo2);
+pointee!(VkCopyBufferInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2,
+    VkCopyBufferToImageInfo2, VkBlitImageInfo2, VkResolveImageInfo2);
 
 entrypoint! {
-    fn borgvk_CmdFillBuffer(_cmd: VkCommandBuffer, buffer: &Buffer, offset: VkDeviceSize, size: VkDeviceSize, data: u32) {
+    fn borgvk_CmdFillBuffer(_cmd: VkCommandBuffer, buffer: &Buffer,
+        offset: VkDeviceSize, size: VkDeviceSize, data: u32) {
         let Some(h) = buffer.host() else { return };
         let size = if size == VK_WHOLE_SIZE as u64 { buffer.vk.size - offset } else { size };
         h.fill(offset as usize, &data.to_ne_bytes(), (size / 4) as usize);
@@ -27,10 +29,12 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdUpdateBuffer(_cmd: VkCommandBuffer, buffer: &Buffer, offset: VkDeviceSize, size: VkDeviceSize, data: *const c_void) {
+    fn borgvk_CmdUpdateBuffer(_cmd: VkCommandBuffer, buffer: &Buffer,
+        offset: VkDeviceSize, size: VkDeviceSize, data: *const c_void) {
         let Some(h) = buffer.host() else { return };
         if !data.is_null() {
-            h.write(offset as usize, unsafe { std::slice::from_raw_parts(data.cast(), size as usize) });
+            h.write(offset as usize,
+                unsafe { std::slice::from_raw_parts(data.cast(), size as usize) });
         }
     }
 }
@@ -43,14 +47,16 @@ fn copy_buffer(src: &Buffer, dst: &Buffer, regions: impl Iterator<Item = (u64, u
 }
 
 entrypoint! {
-    fn borgvk_CmdCopyBuffer(_cmd: VkCommandBuffer, src: &Buffer, dst: &Buffer, _count: u32, regions: &[VkBufferCopy]) {
+    fn borgvk_CmdCopyBuffer(_cmd: VkCommandBuffer, src: &Buffer, dst: &Buffer,
+        _count: u32, regions: &[VkBufferCopy]) {
         copy_buffer(src, dst, regions.iter().map(|r| (r.srcOffset, r.dstOffset, r.size)));
     }
 }
 
 entrypoint! {
     fn borgvk_CmdCopyBuffer2(_cmd: VkCommandBuffer, i: &VkCopyBufferInfo2) {
-        let (Some(s), Some(d)) = (unsafe { (i.srcBuffer.get_ref(), i.dstBuffer.get_ref()) }) else { return };
+        let (Some(s), Some(d)) = (unsafe { (i.srcBuffer.get_ref(), i.dstBuffer.get_ref()) })
+            else { return };
         copy_buffer(s, d, i.regions().iter().map(|r| (r.srcOffset, r.dstOffset, r.size)));
     }
 }
@@ -67,7 +73,8 @@ pub struct Sub {
 
 impl From<VkImageSubresourceLayers> for Sub {
     fn from(s: VkImageSubresourceLayers) -> Self {
-        Sub { aspect: s.aspectMask, level: s.mipLevel, layer: s.baseArrayLayer, layers: s.layerCount }
+        Sub { aspect: s.aspectMask, level: s.mipLevel, layer: s.baseArrayLayer,
+            layers: s.layerCount }
     }
 }
 
@@ -114,7 +121,8 @@ macro_rules! from_vk {
         impl From<&$t> for Region {
             fn from(r: &$t) -> Self {
                 let (src, dst) = (r.srcSubresource.into(), r.dstSubresource.into());
-                Region { src, src_offset: xyz(r.srcOffset), dst, dst_offset: xyz(r.dstOffset), extent: whd(r.extent) }
+                Region { src, src_offset: xyz(r.srcOffset), dst, dst_offset: xyz(r.dstOffset),
+                    extent: whd(r.extent) }
             }
         }
     };
@@ -136,7 +144,8 @@ macro_rules! from_vk {
         impl From<&$t> for BlitRegion {
             fn from(r: &$t) -> Self {
                 let (src, dst) = (r.srcSubresource.into(), r.dstSubresource.into());
-                BlitRegion { src, src_offsets: r.srcOffsets.map(xyz), dst, dst_offsets: r.dstOffsets.map(xyz) }
+                BlitRegion { src, src_offsets: r.srcOffsets.map(xyz),
+                    dst, dst_offsets: r.dstOffsets.map(xyz) }
             }
         }
     };
@@ -151,7 +160,8 @@ from_vk!(VkImageBlit, BlitRegion);
 from_vk!(VkImageBlit2, BlitRegion);
 
 fn layers(image: &vk_image, s: &Sub) -> u32 {
-    if s.layers == VK_REMAINING_ARRAY_LAYERS as u32 { image.array_layers.wrapping_sub(s.layer) } else { s.layers }
+    if s.layers == VK_REMAINING_ARRAY_LAYERS as u32 { image.array_layers.wrapping_sub(s.layer) }
+        else { s.layers }
 }
 
 /// One depth or stencil texel from one combined format to another; `d` holds the destination
@@ -182,12 +192,14 @@ fn copy_image(src: &Image, dst: &Image, reg: &Region) {
         return;
     }
     let (spf, dpf) = (fmt::pipe(src.vk.format), fmt::pipe(dst.vk.format));
-    let (se, de) = (aspect_blocks(src.vk.format, reg.src.aspect), aspect_blocks(dst.vk.format, reg.dst.aspect));
+    let (se, de) = (aspect_blocks(src.vk.format, reg.src.aspect),
+        aspect_blocks(dst.vk.format, reg.dst.aspect));
     let w_blocks = reg.extent[0].div_ceil(se.bw);
     let h_blocks = reg.extent[1].div_ceil(se.bh);
     let (s3d, d3d) = (src.vk.image_type == VK_IMAGE_TYPE_3D, dst.vk.image_type == VK_IMAGE_TYPE_3D);
     let slice_bd = if s3d { sb.bd } else if d3d { db.bd } else { 1 };
-    let slices = if s3d || d3d { reg.extent[2].div_ceil(slice_bd) } else { layers(&src.vk, &reg.src) };
+    let slices = if s3d || d3d { reg.extent[2].div_ceil(slice_bd) }
+        else { layers(&src.vk, &reg.src) };
     let ([sx, sy, sz0], [dx, dy, dz0]) = (reg.src_offset, reg.dst_offset);
     // One aspect of a combined depth/stencil format goes texel by texel into the other's.
     let whole = se.bs == sb.bs && de.bs == db.bs;
@@ -217,7 +229,8 @@ fn copy_image(src: &Image, dst: &Image, reg: &Region) {
 }
 
 entrypoint! {
-    fn borgvk_CmdCopyImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout, dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageCopy]) {
+    fn borgvk_CmdCopyImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout,
+        dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageCopy]) {
         for r in regions {
             copy_image(src, dst, &r.into());
         }
@@ -226,7 +239,8 @@ entrypoint! {
 
 entrypoint! {
     fn borgvk_CmdCopyImage2(_cmd: VkCommandBuffer, i: &VkCopyImageInfo2) {
-        let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) }) else { return };
+        let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) })
+            else { return };
         for r in i.regions() {
             copy_image(s, d, &r.into());
         }
@@ -241,8 +255,10 @@ fn buffer_image(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) 
     let w_blocks = reg.extent[0].div_ceil(a.bw);
     let h_blocks = reg.extent[1].div_ceil(a.bh);
     // 0 means tightly packed.
-    let row_len = if reg.row_length != 0 { reg.row_length.div_ceil(a.bw) } else { w_blocks } as usize;
-    let img_h = if reg.image_height != 0 { reg.image_height.div_ceil(a.bh) } else { h_blocks } as usize;
+    let row_len = if reg.row_length != 0 { reg.row_length.div_ceil(a.bw) }
+        else { w_blocks } as usize;
+    let img_h = if reg.image_height != 0 { reg.image_height.div_ceil(a.bh) }
+        else { h_blocks } as usize;
     let is3d = img.vk.image_type == VK_IMAGE_TYPE_3D;
     let slices = if is3d { reg.extent[2].max(1) } else { sub.layers.max(1) };
     let whole = a.bs == ib.bs && !is_partial_ds_aspect(img.vk.format, sub.aspect);
@@ -250,13 +266,15 @@ fn buffer_image(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) 
     let brow = row_len * abs;
     let stencil = sub.aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0;
     let aspect = if stencil { VK_IMAGE_ASPECT_STENCIL_BIT } else { VK_IMAGE_ASPECT_DEPTH_BIT };
-    let (ipf, bpf) = (fmt::pipe(img.vk.format), if whole { PIPE_FORMAT_NONE } else { fmt::pipe(fmt::aspect_format(img.vk.format, aspect)) });
+    let (ipf, bpf) = (fmt::pipe(img.vk.format), if whole { PIPE_FORMAT_NONE }
+        else { fmt::pipe(fmt::aspect_format(img.vk.format, aspect)) });
     let (mut t, mut b): (Texel, Texel) = ([0; 32], [0; 32]);
     let [ox, oy, oz] = reg.offset;
     for l in 0..slices {
         let (layer, z) = if is3d { (0, oz as u32 + l) } else { (sub.layer + l, 0) };
         let bt = reg.buffer_offset as usize + l as usize * img_h * brow;
-        if whole && ib.bw == 1 && ib.bh == 1 && it.copy_region(sub.level, layer, [ox as u32, oy as u32], [w_blocks, h_blocks], &bh, bt, brow, to_buffer) {
+        if whole && ib.bw == 1 && ib.bh == 1 && it.copy_region(sub.level,
+            layer, [ox as u32, oy as u32], [w_blocks, h_blocks], &bh, bt, brow, to_buffer) {
             continue;
         }
         for row in 0..h_blocks {
@@ -265,7 +283,8 @@ fn buffer_image(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) 
                 let xyz = [ox as u32 / ib.bw + col, oy as u32 / ib.bh + row, z];
                 let bo = bt + row as usize * brow + col as usize * abs;
                 if whole {
-                    let k = it.run(sub.level, layer, xyz, (w_blocks - col).min((t.len() / abs) as u32));
+                    let k = it.run(sub.level, layer, xyz,
+                        (w_blocks - col).min((t.len() / abs) as u32));
                     let n = k as usize * abs;
                     if to_buffer {
                         if it.read_run(sub.level, layer, xyz, &mut t[..n]) {
@@ -305,12 +324,15 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
     }
     if to_buffer && crate::hw::enabled() && regions.len() == 1 && regions[0].offset == [0; 3] {
         let r = &regions[0];
-        crate::scanout::copied(img, r.row_length, r.extent, |n| bh.with_bytes(r.buffer_offset as usize, n, |b| b.to_vec()));
+        crate::scanout::copied(img, r.row_length, r.extent,
+            |n| bh.with_bytes(r.buffer_offset as usize, n, |b| b.to_vec()));
     }
     if to_buffer && borgvk_corpus_on() {
         let key = hash(BORGVK_CORPUS_SEED, &img.vk.format.to_ne_bytes());
-        let key = hash(key, unsafe { std::slice::from_raw_parts(regions.as_ptr().cast(), size_of_val(regions)) });
-        let content = bh.with_bytes(0, buf.vk.size as usize, |b| hash(BORGVK_CORPUS_SEED, b)).unwrap_or(BORGVK_CORPUS_SEED);
+        let key = hash(key,
+            unsafe { std::slice::from_raw_parts(regions.as_ptr().cast(), size_of_val(regions)) });
+        let content = bh.with_bytes(0, buf.vk.size as usize,
+            |b| hash(BORGVK_CORPUS_SEED, b)).unwrap_or(BORGVK_CORPUS_SEED);
         borgvk_corpus_log(b'R' as _, key, content);
     }
 }
@@ -323,27 +345,31 @@ where
 }
 
 entrypoint! {
-    fn borgvk_CmdCopyImageToBuffer(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout, dst: &Buffer, _count: u32, regions: &[VkBufferImageCopy]) {
+    fn borgvk_CmdCopyImageToBuffer(_cmd: VkCommandBuffer, src: &Image,
+        _sl: VkImageLayout, dst: &Buffer, _count: u32, regions: &[VkBufferImageCopy]) {
         buffer_image_copies(src, dst, &buffer_regions(regions), true);
     }
 }
 
 entrypoint! {
-    fn borgvk_CmdCopyBufferToImage(_cmd: VkCommandBuffer, src: &Buffer, dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkBufferImageCopy]) {
+    fn borgvk_CmdCopyBufferToImage(_cmd: VkCommandBuffer, src: &Buffer,
+        dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkBufferImageCopy]) {
         buffer_image_copies(dst, src, &buffer_regions(regions), false);
     }
 }
 
 entrypoint! {
     fn borgvk_CmdCopyImageToBuffer2(_cmd: VkCommandBuffer, i: &VkCopyImageToBufferInfo2) {
-        let (Some(img), Some(buf)) = (unsafe { (i.srcImage.get_ref(), i.dstBuffer.get_ref()) }) else { return };
+        let (Some(img), Some(buf)) = (unsafe { (i.srcImage.get_ref(), i.dstBuffer.get_ref()) })
+            else { return };
         buffer_image_copies(img, buf, &buffer_regions(i.regions()), true);
     }
 }
 
 entrypoint! {
     fn borgvk_CmdCopyBufferToImage2(_cmd: VkCommandBuffer, i: &VkCopyBufferToImageInfo2) {
-        let (Some(img), Some(buf)) = (unsafe { (i.dstImage.get_ref(), i.srcBuffer.get_ref()) }) else { return };
+        let (Some(img), Some(buf)) = (unsafe { (i.dstImage.get_ref(), i.srcBuffer.get_ref()) })
+            else { return };
         buffer_image_copies(img, buf, &buffer_regions(i.regions()), false);
     }
 }
@@ -376,7 +402,8 @@ pub fn decode_compressed_image(s: &Image) -> Option<Decoded> {
     let shr = |e: u32, l: u32| e.checked_shr(l).unwrap_or(0).max(1);
     for layer in 0..layers {
         for l in 0..s.vk.mip_levels {
-            let (w, h, d) = (shr(s.vk.extent.width, l), shr(s.vk.extent.height, l), shr(s.vk.extent.depth, l));
+            let (w, h, d) = (shr(s.vk.extent.width, l), shr(s.vk.extent.height, l),
+                shr(s.vk.extent.depth, l));
             let (soff, wb) = shape(s).level_offset(l, layer, sb);
             let (doff, _) = shape(&o).level_offset(l, layer, rgba);
             let sslice = wb as u64 * h.div_ceil(sb.bh) as u64 * sb.bs as u64;
@@ -385,7 +412,8 @@ pub fn decode_compressed_image(s: &Image) -> Option<Decoded> {
             let (aw, ah) = (w.next_multiple_of(sb.bw) as usize, h.next_multiple_of(sb.bh) as usize);
             let mut tmp = vec![0u8; aw * ah * 16];
             for z in 0..d as u64 {
-                let Some(src) = sh.ptr((soff + z * sslice) as usize, sslice as usize) else { continue };
+                let Some(src) = sh.ptr((soff + z * sslice) as usize,
+                    sslice as usize) else { continue };
                 let at = (doff + z * dslice) as usize;
                 let Some(dst) = buf.get_mut(at..at + dslice as usize) else { continue };
                 unsafe {
@@ -457,21 +485,27 @@ fn blit(src: &Image, dst: &Image, regions: &[BlitRegion], nearest: bool) {
     let shr = |e: u32, l: u32| e.checked_shr(l).unwrap_or(0).max(1);
     for reg in regions {
         let aspect = reg.src.aspect;
-        let (depth, stencil) = (aspect & VK_IMAGE_ASPECT_DEPTH_BIT != 0, aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0);
+        let (depth, stencil) = (aspect & VK_IMAGE_ASPECT_DEPTH_BIT != 0,
+            aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0);
         let ([s0, s1], [d0, d1]) = (reg.src_offsets, reg.dst_offsets);
-        let (dex, dey, dez) = ((d1[0] - d0[0]) as f32, (d1[1] - d0[1]) as f32, (d1[2] - d0[2]) as f32);
-        let (sex, sey, sez) = ((s1[0] - s0[0]) as f32, (s1[1] - s0[1]) as f32, (s1[2] - s0[2]) as f32);
+        let (dex, dey, dez) = ((d1[0] - d0[0]) as f32, (d1[1] - d0[1]) as f32,
+            (d1[2] - d0[2]) as f32);
+        let (sex, sey, sez) = ((s1[0] - s0[0]) as f32, (s1[1] - s0[1]) as f32,
+            (s1[2] - s0[2]) as f32);
         let (sl, dl) = (reg.src.level, reg.dst.level);
         let nlayers = if s3d || d3d { 1 } else { layers(&src.vk, &reg.src) };
         for l in 0..nlayers {
             let (sw, sh_) = (shr(src.vk.extent.width, sl), shr(src.vk.extent.height, sl));
             let sd = if s3d { shr(src.vk.extent.depth, sl) } else { 1 };
-            let (slay, dlay) = (if s3d { 0 } else { reg.src.layer + l }, if d3d { 0 } else { reg.dst.layer + l });
+            let (slay, dlay) = (if s3d { 0 } else { reg.src.layer + l },
+                if d3d { 0 } else { reg.dst.layer + l });
             let rd = |x: i32, y: i32, z: i32| {
                 let mut t: Texel = [0; 32];
-                stx.read(sl, slay, [x as u32, y as u32, if s3d { z as u32 } else { 0 }], 0, &mut t).then_some(t)
+                stx.read(sl, slay, [x as u32, y as u32, if s3d { z as u32 } else { 0 }], 0, &mut t)
+                    .then_some(t)
             };
-            let w = |d: i32, o: i32, e: f32| if e != 0.0 { (d as f32 + 0.5 - o as f32) / e } else { 0.5 };
+            let w = |d: i32, o: i32, e: f32| if e != 0.0 { (d as f32 + 0.5 - o as f32) / e }
+                else { 0.5 };
             for dz in d0[2].min(d1[2])..d0[2].max(d1[2]) {
                 let sz = s0[2] as f32 + w(dz, d0[2], dez) * sez;
                 for dy in d0[1].min(d1[1])..d0[1].max(d1[1]) {
@@ -495,7 +529,8 @@ fn blit(src: &Image, dst: &Image, regions: &[BlitRegion], nearest: bool) {
                             (0..8).filter_map(move |i| {
                                 let (ix, iy, iz) = (i & 1, i >> 1 & 1, i >> 2);
                                 let weight = xw[ix] * yw[iy] * zw[iz];
-                                (weight != 0.0).then(|| (rd(xs[ix], ys[iy], zs[iz]).unwrap_or([0; 32]), weight))
+                                (weight != 0.0).then(
+                                    || (rd(xs[ix], ys[iy], zs[iz]).unwrap_or([0; 32]), weight))
                             })
                         };
                         let Some(n) = near() else { continue };
@@ -506,7 +541,8 @@ fn blit(src: &Image, dst: &Image, regions: &[BlitRegion], nearest: bool) {
                             if nearest {
                                 copy_depth_stencil(spf, &n, dpf, &mut d, false);
                             } else {
-                                let acc = linear().fold(0.0, |acc, (t, wt)| acc + read_z(spf, &t) * wt);
+                                let acc =
+                                    linear().fold(0.0, |acc, (t, wt)| acc + read_z(spf, &t) * wt);
                                 write_z(dpf, &mut d, acc);
                             }
                         }
@@ -543,7 +579,8 @@ fn blit(src: &Image, dst: &Image, regions: &[BlitRegion], nearest: bool) {
 }
 
 entrypoint! {
-    fn borgvk_CmdBlitImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout, dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageBlit], filter: VkFilter) {
+    fn borgvk_CmdBlitImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout,
+        dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageBlit], filter: VkFilter) {
         let regions: Vec<BlitRegion> = regions.iter().map(Into::into).collect();
         blit(src, dst, &regions, filter == VK_FILTER_NEAREST);
     }
@@ -551,7 +588,8 @@ entrypoint! {
 
 entrypoint! {
     fn borgvk_CmdBlitImage2(_cmd: VkCommandBuffer, i: &VkBlitImageInfo2) {
-        let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) }) else { return };
+        let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) })
+            else { return };
         let regions: Vec<BlitRegion> = i.regions().iter().map(Into::into).collect();
         blit(s, d, &regions, i.filter == VK_FILTER_NEAREST);
     }
@@ -596,7 +634,8 @@ pub fn resolve_region(src: &Image, dst: &Image, reg: &Region) {
 }
 
 entrypoint! {
-    fn borgvk_CmdResolveImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout, dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageResolve]) {
+    fn borgvk_CmdResolveImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout,
+        dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageResolve]) {
         for r in regions {
             resolve_region(src, dst, &r.into());
         }
@@ -605,7 +644,8 @@ entrypoint! {
 
 entrypoint! {
     fn borgvk_CmdResolveImage2(_cmd: VkCommandBuffer, i: &VkResolveImageInfo2) {
-        let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) }) else { return };
+        let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) })
+            else { return };
         for r in i.regions() {
             resolve_region(s, d, &r.into());
         }

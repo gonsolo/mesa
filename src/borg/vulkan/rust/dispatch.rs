@@ -65,7 +65,8 @@ fn size_header(addr: u32, size: [u32; 3]) -> CsBuf {
 }
 
 fn decoded(addr: u32, data: Vec<u8>, size: u32) -> CsBuf {
-    CsBuf { host: std::ptr::null_mut(), decoded: Some(data), wb: false, skip: 0, size, addr, texels: std::ptr::null_mut(), pf: PIPE_FORMAT_NONE, layer: (u32::MAX, 0), in_place: false }
+    CsBuf { host: std::ptr::null_mut(), decoded: Some(data), wb: false, skip: 0, size, addr,
+        texels: std::ptr::null_mut(), pf: PIPE_FORMAT_NONE, layer: (u32::MAX, 0), in_place: false }
 }
 
 fn mapped(mem: Option<&DeviceMemory>) -> Option<*mut u8> {
@@ -86,7 +87,8 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
     let mut bufs = Vec::new();
     let mut sizes = [0u32; WINDOWS as usize];
     // Each binding's base and offset limit (borgc's TABLE_BASE): its buffer, else its window.
-    let mut table: Vec<u32> = (0..WINDOWS).flat_map(|w| [BASE_BYTES + w * SLOT_BYTES, SLOT_BYTES - 4]).collect();
+    let mut table: Vec<u32> =
+        (0..WINDOWS).flat_map(|w| [BASE_BYTES + w * SLOT_BYTES, SLOT_BYTES - 4]).collect();
     for si in 0..4 {
         let Some(set) = c.cs_set(si).filter(|_| pl.set_base[si] != NO_SET) else { continue };
         let dyn_off = &c.cs_dyn_offs[si];
@@ -94,7 +96,8 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
         for b in 0..BORGVK_MAX_BINDINGS as usize {
             let flat = base + b as u32;
             let window = if pl.cs_compact {
-                pl.cs_windows[..pl.cs_nwindows as usize].iter().position(|&f| f as u32 == flat).map(|p| p as u32)
+                pl.cs_windows[..pl.cs_nwindows as usize].iter().position(|&f| f as u32 == flat)
+                    .map(|p| p as u32)
             } else {
                 Some(flat)
             };
@@ -109,12 +112,15 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                 let Some(tb) = bv.buffer() else { continue };
                 let pf = fmt::pipe(bv.format);
                 let bs = fmt::blocksize(pf);
-                let Some(map) = mapped(tb.memory()).filter(|_| pf != PIPE_FORMAT_NONE && bs != 0) else { continue };
-                // In place (borgc: borg_lower_image_in_place): the descriptor, base and element count.
+                let Some(map) = mapped(tb.memory()).filter(|_| pf != PIPE_FORMAT_NONE && bs != 0)
+                    else { continue };
+                // In place (borgc: borg_lower_image_in_place): the descriptor, base and element
+                // count.
                 if set.storage_mask >> b & 1 != 0 && unsafe { borg_lower_image_in_place(pf) } {
                     let gpu = tb.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
                     let n = (bv.range / bs as u64).min(u32::MAX as u64) as u32;
-                    let mut data: Vec<u8> = [gpu + (tb.offset + bv.offset) as u32, 0, 0, n, 1, 1].iter().flat_map(|v| v.to_ne_bytes()).collect();
+                    let mut data: Vec<u8> = [gpu + (tb.offset + bv.offset) as u32,
+                        0, 0, n, 1, 1].iter().flat_map(|v| v.to_ne_bytes()).collect();
                     data.resize(64, 0);
                     bufs.push(decoded(addr, data, 64));
                     continue;
@@ -137,7 +143,8 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                 // Storage images are linear; a sampled one is read from a linear copy.
                 let lin = crate::texels::linear_copy(img);
                 let (src, host) = match &lin {
-                    Some(l) => (l.as_ptr().cast_mut(), unsafe { Host::new(l.as_ptr().cast_mut(), l.len()) }),
+                    Some(l) => (l.as_ptr().cast_mut(),
+                        unsafe { Host::new(l.as_ptr().cast_mut(), l.len()) }),
                     None => (src, host),
                 };
                 let (w, h) = (img.vk.extent.width, img.vk.extent.height);
@@ -146,14 +153,16 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                 let vf = view.map_or(img.vk.format, |v| v.format);
                 let layered = view.is_some_and(|v| v.view_type != VK_IMAGE_VIEW_TYPE_2D);
                 // The view's mip level and layers.
-                let (lvl, l0, nl) = view.map_or((0, 0, img.vk.array_layers), |v| (v.base_mip_level, v.base_array_layer, v.layer_count));
+                let (lvl, l0, nl) = view.map_or((0, 0, img.vk.array_layers),
+                    |v| (v.base_mip_level, v.base_array_layer, v.layer_count));
                 let sh = crate::image::shape(img);
                 let blk = crate::image::blocks(img.vk.format);
                 let off0 = sh.level_offset(lvl, l0, blk).0;
                 let mip = |e: u32| (e >> lvl).max(1);
                 let (w, h, d) = (mip(w), mip(h), mip(img.vk.extent.depth));
                 if set.sampled_mask >> b & 1 != 0 && flat {
-                    // A sampled image: width and height, then every layer's RGBA32 texels, read as the view's format.
+                    // A sampled image: width and height, then every layer's RGBA32 texels, read as
+                    // the view's format.
                     let pf = fmt::pipe(vf);
                     let bs = fmt::blocksize(pf);
                     if pf == PIPE_FORMAT_NONE || bs == 0 || fmt::is_compressed(pf) {
@@ -174,32 +183,38 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                 if set.sampled_mask >> b & 1 != 0 {
                     continue;
                 }
-                // In place (borgc: borg_lower_image_in_place): the window holds the view's descriptor,
-                // base, row stride, slice or layer stride, width, height, depth or layers, x stride
-                // and tile shift (texels::storage_layout).
+                // In place (borgc: borg_lower_image_in_place): the window holds the view's
+                // descriptor, base, row stride, slice or layer stride, width, height, depth or
+                // layers, x stride and tile shift (texels::storage_layout).
                 let layout = crate::texels::storage_layout(img, lvl, l0);
-                if let Some([off, row, step, xs, shift]) = layout.filter(|_| unsafe { borg_lower_image_in_place(fmt::pipe(vf)) }) {
+                if let Some([off, row, step, xs, shift]) =
+                    layout.filter(|_| unsafe { borg_lower_image_in_place(fmt::pipe(vf)) }) {
                     let n = if img.vk.image_type == VK_IMAGE_TYPE_3D { d } else { nl };
                     let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-                    let words = [gpu + (img.offset + off) as u32, row as u32, step as u32, w, h, n, xs as u32, shift as u32];
+                    let words = [gpu + (img.offset + off) as u32,
+                        row as u32, step as u32, w, h, n, xs as u32, shift as u32];
                     let mut data: Vec<u8> = words.iter().flat_map(|v| v.to_ne_bytes()).collect();
                     data.resize(64, 0);
                     bufs.push(decoded(addr, data, 64));
                     continue;
                 }
                 let src = unsafe { src.add(off0 as usize) };
-                let words = [PIPE_FORMAT_R32_UINT, PIPE_FORMAT_R32_SINT, PIPE_FORMAT_R32_FLOAT, PIPE_FORMAT_R8G8B8A8_UNORM,
-                             PIPE_FORMAT_R8G8B8A8_UINT, PIPE_FORMAT_R8G8B8A8_SINT];
-                let solid = img.vk.image_type == VK_IMAGE_TYPE_3D && view.is_none_or(|v| v.view_type == VK_IMAGE_VIEW_TYPE_3D);
+                let words = [PIPE_FORMAT_R32_UINT, PIPE_FORMAT_R32_SINT, PIPE_FORMAT_R32_FLOAT,
+                             PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_FORMAT_R8G8B8A8_UINT,
+                             PIPE_FORMAT_R8G8B8A8_SINT];
+                let solid = img.vk.image_type == VK_IMAGE_TYPE_3D
+                    && view.is_none_or(|v| v.view_type == VK_IMAGE_VIEW_TYPE_3D);
                 if (flat && !layered || solid) && words.contains(&fmt::pipe(vf)) {
-                    // R32 or RGBA8 texels, packed by the shader (borg_image_words): the width, then the
-                    // texels, slice after slice.
+                    // R32 or RGBA8 texels, packed by the shader (borg_image_words): the width, then
+                    // the texels, slice after slice.
                     let d = if solid { d } else { 1 };
                     let n = (w * h * d).min(SLOT_BYTES / 4 - 5);
                     let mut dec = vec![0u8; (1 + n) as usize * 4];
                     dec[..4].copy_from_slice(&w.to_ne_bytes());
-                    dec[4..].copy_from_slice(unsafe { std::slice::from_raw_parts(src, n as usize * 4) });
-                    bufs.push(CsBuf { host: src, wb: true, skip: 4, ..decoded(addr, dec, (1 + n) * 4) });
+                    dec[4..].copy_from_slice(
+                        unsafe { std::slice::from_raw_parts(src, n as usize * 4) });
+                    bufs.push(CsBuf { host: src, wb: true, skip: 4,
+                        ..decoded(addr, dec, (1 + n) * 4) });
                     bufs.push(size_header(addr, [w, h, d]));
                     continue;
                 }
@@ -219,8 +234,10 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                     let at = off0 + (t / per) as u64 * lb + (t % per) as u64 * bs as u64;
                     unpack(pf, &mut dec[16 + 16 * t as usize..], &host, at as usize);
                 }
-                bufs.push(size_header(addr, [w, h, if img.vk.image_type == VK_IMAGE_TYPE_3D { d } else { nl }]));
-                bufs.push(CsBuf { texels: src, pf, skip: 16, layer: (per, lb), ..decoded(addr, dec, (1 + n) * 16) });
+                bufs.push(size_header(addr,
+                    [w, h, if img.vk.image_type == VK_IMAGE_TYPE_3D { d } else { nl }]));
+                bufs.push(CsBuf { texels: src, pf, skip: 16, layer: (per, lb),
+                    ..decoded(addr, dec, (1 + n) * 16) });
                 continue;
             }
             let Some(b_) = buf else { continue };
@@ -232,17 +249,22 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
             let host = unsafe { map.add((b_.offset + off) as usize) };
             // The shader reads and writes the buffer where it is.
             let gpu = b_.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-            let (addr, size) = (gpu + (b_.offset + off) as u32, whole.min(u32::MAX as u64 - 3) as u32);
+            let (addr, size) = (gpu + (b_.offset + off) as u32,
+                whole.min(u32::MAX as u64 - 3) as u32);
             sizes[window as usize] = size;
             table[2 * window as usize..][..2].copy_from_slice(&[addr, (size.max(1) - 1) & !3]);
-            bufs.push(CsBuf { host, decoded: None, wb: false, skip: 0, size, addr, texels: std::ptr::null_mut(), pf: PIPE_FORMAT_NONE, layer: (u32::MAX, 0), in_place: true });
+            bufs.push(CsBuf { host, decoded: None, wb: false, skip: 0,
+                size, addr, texels: std::ptr::null_mut(), pf: PIPE_FORMAT_NONE,
+                layer: (u32::MAX, 0), in_place: true });
         }
     }
 
-    let pc: Vec<u8> = c.pc.iter().chain(&sizes).chain(&table).flat_map(|w| w.to_ne_bytes()).collect();
+    let pc: Vec<u8> = c.pc.iter().chain(&sizes).chain(&table)
+        .flat_map(|w| w.to_ne_bytes()).collect();
     let n = pc.len() as u32;
     bufs.push(decoded(BASE_BYTES + WINDOWS * SLOT_BYTES, pc, n));
-    let root: Vec<u8> = [0, TEX_BYTES, TEX_BYTES + SAMPLERS, 0].iter().flat_map(|w: &u32| w.to_ne_bytes()).collect();
+    let root: Vec<u8> = [0, TEX_BYTES, TEX_BYTES + SAMPLERS, 0].iter()
+        .flat_map(|w: &u32| w.to_ne_bytes()).collect();
     bufs.push(decoded(ROOT_BYTES, root, 16));
     if pl.tex_npairs != 0 && bufs.len() < BORGVK_CS_MAX_BUFS as usize {
         let n = textures(c, pl);
@@ -252,15 +274,18 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
     Some(bufs)
 }
 
-/// The texture window: descriptor k at 64 k, sampler k at SAMPLERS + 16 k, then each texture's texels.
+/// The texture window: descriptor k at 64 k, sampler k at SAMPLERS + 16 k, then each texture's
+/// texels.
 fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<u8> {
     let sets: [Option<&DescriptorSet>; 4] = std::array::from_fn(|i| c.cs_set(i));
     let mut data = vec![0u8; TEXELS as usize];
     for (k, &[ft, fs]) in pl.tex_pairs[..pl.tex_npairs as usize].iter().enumerate() {
-        let sampler = find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER, |(s, b)| s.sampler(b));
+        let sampler = find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER,
+            |(s, b)| s.sampler(b));
         let tex = find_flat(&sets, &pl.set_base, ft).and_then(|(s, b)| s.view(b).zip(s.image(b)));
         for (w, v) in sampler.iter().enumerate() {
-            data[(SAMPLERS + 16 * k as u32) as usize + 4 * w..][..4].copy_from_slice(&v.to_ne_bytes());
+            data[(SAMPLERS + 16 * k as u32) as usize + 4 * w..][..4]
+                .copy_from_slice(&v.to_ne_bytes());
         }
         let put = |data: &mut Vec<u8>, words: &mut dyn Iterator<Item = u32>| {
             for (w, v) in words.enumerate() {
@@ -292,7 +317,8 @@ fn build_job(pl: &Pipeline, g: [u32; 3], bufs: &[CsBuf]) -> Vec<u8> {
     let tex = bufs.iter().any(|b| b.addr == TEX_BYTES);
     let nregs = pl.cs_nregs + if tex { 2 } else { 0 } + 1;
     let staged = bufs.iter().filter(|b| !b.in_place).count() as u32;
-    for v in [pl.cs_nwords, g[0], g[1], g[2], pl.cs_local[0], pl.cs_local[1], pl.cs_local[2], nregs, staged, 0, 0, 0] {
+    for v in [pl.cs_nwords, g[0], g[1], g[2], pl.cs_local[0], pl.cs_local[1],
+        pl.cs_local[2], nregs, staged, 0, 0, 0] {
         put(&mut job, v);
     }
     for &w in &pl.cs_words[..pl.cs_nwords as usize] {
@@ -329,7 +355,8 @@ fn build_job(pl: &Pipeline, g: [u32; 3], bufs: &[CsBuf]) -> Vec<u8> {
 fn part_headers(pl: &Pipeline, g: [u32; 3], job: &[u8]) -> Vec<[u32; HDR]> {
     let gx = g[0];
     let (px, rem) = if pl.cs_flags & 4 != 0 { (gx / 4, gx % 4) } else { (gx, 0) };
-    let head: [u32; HDR] = std::array::from_fn(|i| u32::from_ne_bytes(job[i * 4..i * 4 + 4].try_into().unwrap()));
+    let head: [u32; HDR] =
+        std::array::from_fn(|i| u32::from_ne_bytes(job[i * 4..i * 4 + 4].try_into().unwrap()));
     let mut hdrs = Vec::new();
     if px != 0 {
         let mut h = head;
@@ -346,7 +373,8 @@ fn part_headers(pl: &Pipeline, g: [u32; 3], job: &[u8]) -> Vec<[u32; HDR]> {
 
 /// Runs the parts one after the other, on a simulator or the device. Each answer is the buffers'
 /// bytes after the part, in job order.
-fn run_parts(direct: Option<&std::ffi::OsStr>, hdrs: &[[u32; HDR]], job: &[u8]) -> Vec<Option<Vec<u8>>> {
+fn run_parts(direct: Option<&std::ffi::OsStr>, hdrs: &[[u32; HDR]],
+    job: &[u8]) -> Vec<Option<Vec<u8>>> {
     let part = |hdr: &[u32; HDR]| {
         let mut p = job.to_vec();
         for (i, w) in hdr.iter().enumerate() {
@@ -356,7 +384,8 @@ fn run_parts(direct: Option<&std::ffi::OsStr>, hdrs: &[[u32; HDR]], job: &[u8]) 
     };
     hdrs.iter()
         .map(|h| match direct {
-            Some(d) => crate::dev::spawn(d).and_then(|mut dv| crate::hw::run_job(&mut dv, &part(h))),
+            Some(d) =>
+                crate::dev::spawn(d).and_then(|mut dv| crate::hw::run_job(&mut dv, &part(h))),
             None => crate::hw::compute(&part(h)),
         })
         .collect()
@@ -394,7 +423,8 @@ fn merge(bufs: &[CsBuf], outs: &[Option<Vec<u8>>], ran: &mut bool) -> Vec<Vec<u8
 fn apply(bufs: &[CsBuf], merged: &[Vec<u8>]) {
     for (b, m) in bufs.iter().zip(merged) {
         if b.wb {
-            unsafe { std::ptr::copy_nonoverlapping(m[b.skip as usize..].as_ptr(), b.host, (b.size - b.skip) as usize) };
+            unsafe { std::ptr::copy_nonoverlapping(m[b.skip as usize..].as_ptr(),
+                b.host, (b.size - b.skip) as usize) };
             crate::heap::get().inspect(|h| h.wrote(b.host, (b.size - b.skip) as usize));
         }
     }
@@ -407,8 +437,10 @@ fn apply(bufs: &[CsBuf], merged: &[Vec<u8>]) {
         for t in b.skip as usize / 16..b.size as usize / 16 {
             if m[t * 16..t * 16 + 16] != orig[t * 16..t * 16 + 16] {
                 let k = t - b.skip as usize / 16;
-                let texel = unsafe { std::slice::from_raw_parts_mut(b.texels.add(k / per * lb + k % per * bs), bs) };
-                fmt::pack_rgba(b.pf, texel, <&[u8; 16]>::try_from(&m[t * 16..t * 16 + 16]).unwrap());
+                let texel = unsafe { std::slice::from_raw_parts_mut(
+                    b.texels.add(k / per * lb + k % per * bs), bs) };
+                fmt::pack_rgba(b.pf, texel,
+                    <&[u8; 16]>::try_from(&m[t * 16..t * 16 + 16]).unwrap());
             }
         }
     }
@@ -421,7 +453,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdDispatchIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>, offset: VkDeviceSize) {
+    fn borgvk_CmdDispatchIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
+        offset: VkDeviceSize) {
         for d in crate::draw::indirect::<VkDispatchIndirectCommand>(buffer, offset, 1, 0) {
             dispatch(c, d.x, d.y, d.z);
         }
@@ -441,7 +474,8 @@ fn dispatch(c: &mut CommandBuffer, gx: u32, gy: u32, gz: u32) {
     let outs = run_parts(direct.as_deref(), &part_headers(pl, g, &job), &job);
     let merged = merge(&bufs, &outs, &mut ran);
     if borgvk_corpus_on() {
-        let out = merged.iter().zip(&bufs).fold(hash(BORGVK_CORPUS_SEED as u64, &[ran as u8]), |h, (m, b)| hash(h, &m[..b.size as usize]));
+        let out = merged.iter().zip(&bufs).fold(hash(BORGVK_CORPUS_SEED as u64, &[ran as u8]),
+            |h, (m, b)| hash(h, &m[..b.size as usize]));
         borgvk_corpus_log(b'D' as _, hash(BORGVK_CORPUS_SEED as u64, &job), out);
     }
     if ran {

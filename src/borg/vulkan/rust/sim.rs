@@ -92,14 +92,16 @@ impl Server {
             if fd < 0 || unsafe { ftruncate(fd, MEM_BYTES as _) } < 0 {
                 return false;
             }
-            let m = unsafe { mmap(std::ptr::null_mut(), MEM_BYTES as _, prot, MAP_SHARED as i32, fd, 0) };
+            let m = unsafe { mmap(std::ptr::null_mut(), MEM_BYTES as _,
+                prot, MAP_SHARED as i32, fd, 0) };
             if m as usize == usize::MAX {
                 unsafe { close(fd) };
                 return false;
             }
             (self.mem, self.memfd) = (m.cast(), fd);
         }
-        unsafe { signal(SIGPIPE as i32, std::mem::transmute::<usize, __sighandler_t>(1)) }; // SIG_IGN
+        // SIG_IGN
+        unsafe { signal(SIGPIPE as i32, std::mem::transmute::<usize, __sighandler_t>(1)) };
         let mut cmd = Command::new(bin);
         cmd.arg(self.memfd.to_string());
         if let Some(h) = crate::heap::get() {
@@ -122,7 +124,8 @@ impl Server {
         if (self.w, self.h) == (w, h) {
             return true;
         }
-        (self.fb, self.zb, self.sb, self.heap) = (DRAM_OUT_BASE_SPI, BORG_ZB_SPI, BORG_SB_SPI, BORG_HEAP_SPI);
+        (self.fb, self.zb, self.sb, self.heap) =
+            (DRAM_OUT_BASE_SPI, BORG_ZB_SPI, BORG_SB_SPI, BORG_HEAP_SPI);
         for a in 1..4u32 {
             self.att[a as usize] = BORG_ATT_SPI + (a - 1) * BORG_ATT_STRIDE;
         }
@@ -332,7 +335,8 @@ fn flush_bytes(fmt: u8) -> u32 {
 /// Where a pass renders when its attachments are tiled images in device memory that hold what
 /// the GPU stores: the addresses of colour, depth, stencil and attachments 1-3, and the pitch in
 /// tiles they share. None: the pass copies them in and out of the fixed planes.
-pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>, simg: Option<&Image>, area: [u32; 2]) -> Option<([u32; 6], u32)> {
+pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
+    simg: Option<&Image>, area: [u32; 2]) -> Option<([u32; 6], u32)> {
     let (w, h) = match color.or(zimg).or(simg) {
         _ if area[0] != 0 => (area[0], area[1]),
         Some(i) => (i.vk.extent.width, i.vk.extent.height),
@@ -346,14 +350,16 @@ pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>, 
         let gpu = img.memory()?.gpu;
         let (t, _) = Texels::of(img)?.tiled()?;
         let tiles = img.vk.extent.width.div_ceil(4);
-        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, w, h) || *pitch.get_or_insert(tiles) != tiles {
+        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, w, h)
+            || *pitch.get_or_insert(tiles) != tiles {
             return None;
         }
         Some(gpu + (img.offset + t.texel(p, 0, 0, [0, 0, 0], 0)) as u32)
     };
     let mut at = [0u32; 6];
     if let Some(c) = color {
-        let same = if fmt == 0 { c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16 } else { fmt != 7 && blocksize(c.vk.format) == flush_bytes(fmt) };
+        let same = if fmt == 0 { c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16 }
+            else { fmt != 7 && blocksize(c.vk.format) == flush_bytes(fmt) };
         at[0] = base(c, 0).filter(|_| same)?;
     }
     for (k, e) in extra.iter().enumerate() {
@@ -456,14 +462,16 @@ fn copy_out(s: &Server, l: &Layout, rows: Range<u32>, t: &Targets, b: &Before) -
                 let i = p as usize * npx + px_i;
                 let planes = |n: u32| if l.ms > 1 { p..p + 1 } else { 0..n };
                 let cur = px_get(&m, l.color(s, x, y, p), l.cpx);
-                if let Some(c) = t.color.as_ref().filter(|_| cur[..cpx] != b.c[i * 16..i * 16 + cpx]) {
+                if let Some(c) =
+                    t.color.as_ref().filter(|_| cur[..cpx] != b.c[i * 16..i * 16 + cpx]) {
                     changed += 1;
                     for q in planes(c.planes) {
                         if l.fmt != 0 {
                             c.put(q, x, y, &cur[..c.bs.min(l.cpx) as usize]);
                         } else {
                             let v = u16::from_ne_bytes([cur[0], cur[1]]) as u32;
-                            let f = [((v >> 11) & 31) as f32 / 31.0, ((v >> 5) & 63) as f32 / 63.0, (v & 31) as f32 / 31.0, 1.0];
+                            let f = [((v >> 11) & 31) as f32 / 31.0,
+                                ((v >> 5) & 63) as f32 / 63.0, (v & 31) as f32 / 31.0, 1.0];
                             c.update(q, x, y, |d| fmt::pack_rgba(c.pf, d, &f));
                         }
                     }
@@ -529,7 +537,8 @@ impl Raw<'_> {
     fn ask(&mut self, q: &[u8]) -> u32 {
         self.send();
         let mut r = [0u8; 4];
-        self.ok &= self.s.to.as_mut().is_some_and(|to| to.write_all(q).is_ok()) && self.s.from.as_mut().is_some_and(|f| f.read_exact(&mut r).is_ok());
+        self.ok &= self.s.to.as_mut().is_some_and(|to| to.write_all(q).is_ok())
+            && self.s.from.as_mut().is_some_and(|f| f.read_exact(&mut r).is_ok());
         u32::from_le_bytes(r)
     }
 }
@@ -580,12 +589,14 @@ fn run_sim(s: &mut Server, prog: &Prog) -> bool {
     prog.run(&mut g);
     g.send();
     let mut sync = [0u8];
-    g.ok && g.s.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok()) && g.s.from.as_mut().is_some_and(|f| f.read_exact(&mut sync).is_ok())
+    g.ok && g.s.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
+        && g.s.from.as_mut().is_some_and(|f| f.read_exact(&mut sync).is_ok())
 }
 
 /// The device: upload the attachments (unless the pass renders in place), run the lists,
 /// download them, the writebacks and the occlusion counters.
-fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets, prog: &Prog, wb: &[Writeback], occ: &[u32], placed: bool) {
+fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
+    prog: &Prog, wb: &[Writeback], occ: &[u32], placed: bool) {
     let tiles16 = (l.wp >> 2) * (l.h.next_multiple_of(4) >> 2) * 16 * l.ms;
     let mut ranges = Vec::new();
     if !placed {
@@ -621,8 +632,10 @@ fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets, prog: &Prog, 
 }
 
 /// Per phase of a board pass, for BORGVK_FRAMETIME: microseconds, bytes sent, bytes received.
-pub static PHASES: [[std::sync::atomic::AtomicU64; 3]; 6] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 6];
-pub const PHASE_NAMES: [&str; 6] = ["heap up", "attachments up", "lists and windows", "attachments down", "heap down", "write-backs"];
+pub static PHASES: [[std::sync::atomic::AtomicU64; 3]; 6] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 6];
+pub const PHASE_NAMES: [&str; 6] = ["heap up", "attachments up", "lists and windows",
+    "attachments down", "heap down", "write-backs"];
 
 struct Phase(std::time::Instant, u64, u64);
 
@@ -647,7 +660,8 @@ impl Phase {
 }
 
 /// A pass's size; depth only: no colour attachment, nothing of it goes in or comes back.
-pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>, area: [u32; 2]) -> Option<(u32, u32)> {
+pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
+    area: [u32; 2]) -> Option<(u32, u32)> {
     match color.or(zimg).or(simg) {
         _ if area[0] != 0 => Some((area[0], area[1])),
         Some(size) => Some((size.vk.extent.width, size.vk.extent.height)),
@@ -670,7 +684,8 @@ pub fn run_pass(
     let none = vec![0; occ.len()];
     let Some((w, h)) = extent(color, zimg, simg, area) else { return none };
     let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
-    if color.is_some_and(|c| !image_backed(c, w, h)) || extra.iter().any(|e| !image_backed(e, w, h)) {
+    if color.is_some_and(|c| !image_backed(c, w, h))
+        || extra.iter().any(|e| !image_backed(e, w, h)) {
         return none;
     }
     let zimg = zimg.filter(|z| image_backed(z, w, h));
@@ -692,7 +707,8 @@ pub fn run_pass(
     let n = npx * ms as usize;
     // In place, the GPU renders at the attachments: nothing goes in or comes back.
     let n = if placed { 0 } else { n };
-    let mut b = Before { c: vec![0; n * 16], z: vec![0; n * 4], s: vec![0; n], e: vec![0; if placed { 0 } else { npx * 3 }] };
+    let mut b = Before { c: vec![0; n * 16], z: vec![0; n * 4], s: vec![0; n],
+        e: vec![0; if placed { 0 } else { npx * 3 }] };
 
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
     let hw = direct.is_none();
@@ -735,9 +751,11 @@ pub fn run_pass(
         }
     }
     if std::env::var_os("BORGVK_DEBUG").is_some() {
-        log(MESA_LOG_INFO, format!("borgvk: pass changed {changed} of {npx} pixels (format {fmt})"));
+        log(MESA_LOG_INFO,
+            format!("borgvk: pass changed {changed} of {npx} pixels (format {fmt})"));
     }
-    occ.iter().map(|&o| unsafe { s.mem(s.heap + o).cast::<u32>().read_unaligned() } as u64).collect()
+    occ.iter().map(|&o| unsafe { s.mem(s.heap + o).cast::<u32>().read_unaligned() } as u64)
+        .collect()
 }
 
 /// BORGVK_SHADOW=<seconds>[:<passes>]: after that long on the board, the next passes (default 3)
@@ -774,11 +792,13 @@ fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed
         (m as usize != usize::MAX).then_some((fd, m.cast()))
     };
     let heap_bytes = BORG_DEVICE_BYTES as usize;
-    let (Some((lfd, low)), Some((hfd, hmem))) = (share(c"borg-shadow", MEM_BYTES), share(c"borg-shadow-heap", heap_bytes)) else {
+    let (Some((lfd, low)), Some((hfd, hmem))) =
+        (share(c"borg-shadow", MEM_BYTES), share(c"borg-shadow-heap", heap_bytes)) else {
         return;
     };
     let lowm = unsafe { std::slice::from_raw_parts_mut(low, MEM_BYTES) };
-    crate::dev::with(|d| lowm.chunks_mut(1 << 20).enumerate().for_each(|(k, c)| d.mem_read((k << 20) as u32, c)));
+    crate::dev::with(|d| lowm.chunks_mut(1 << 20).enumerate()
+        .for_each(|(k, c)| d.mem_read((k << 20) as u32, c)));
     unsafe { std::ptr::copy_nonoverlapping(heap_base, hmem, heap_bytes) };
     let read_s = t0.elapsed().as_secs_f32();
     let child = Command::new(&bin)
@@ -789,12 +809,14 @@ fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed
         .spawn();
     let mut ok = false;
     if let Ok(mut child) = child {
-        let mut sh = Server { to: child.stdin.take(), from: child.stdout.take(), mem: low, memfd: lfd, ..Server::new() };
+        let mut sh = Server { to: child.stdin.take(), from: child.stdout.take(),
+            mem: low, memfd: lfd, ..Server::new() };
         sh.child = Some(child);
         if sh.set_size(wp, hp) {
             if !placed {
                 let n = (l.w * l.h * l.ms) as usize;
-                let mut b = Before { c: vec![0; n * 16], z: vec![0; n * 4], s: vec![0; n], e: vec![0; (l.w * l.h) as usize * 3] };
+                let mut b = Before { c: vec![0; n * 16], z: vec![0; n * 4],
+                    s: vec![0; n], e: vec![0; (l.w * l.h) as usize * 3] };
                 copy_in(&sh, l, 0..l.h, t, &mut b);
             }
             ok = run_sim(&mut sh, prog);
@@ -807,7 +829,8 @@ fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed
         close(lfd);
         close(hfd);
     }
-    log(MESA_LOG_INFO, format!("borgvk: shadow pass {i} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
+    log(MESA_LOG_INFO, format!(
+        "borgvk: shadow pass {i} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
         bin.to_string_lossy(), if ok { "done" } else { "failed" }, t0.elapsed().as_secs_f32()));
 }
 

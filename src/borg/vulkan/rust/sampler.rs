@@ -39,8 +39,10 @@ pub fn desc(i: &VkSamplerCreateInfo) -> SamplerDesc {
 pointee!(VkSamplerCreateInfo);
 
 entrypoint! {
-    fn borgvk_CreateSampler(device: &Device, info: &VkSamplerCreateInfo, alloc: *const VkAllocationCallbacks, out: &mut VkSampler) -> Result<(), VkError> {
-        let s = unsafe { allocate::<Sampler>(|n| vk_sampler_create(device.vk_ptr(), info, alloc, n)) };
+    fn borgvk_CreateSampler(device: &Device, info: &VkSamplerCreateInfo,
+        alloc: *const VkAllocationCallbacks, out: &mut VkSampler) -> Result<(), VkError> {
+        let s = unsafe { allocate::<Sampler>(|n| vk_sampler_create(device.vk_ptr(),
+            info, alloc, n)) };
         let s = s.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?;
         s.desc = desc(info).pack();
         *out = VkSampler::from_object(s);
@@ -49,7 +51,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_DestroySampler(device: &Device, sampler: Option<&mut Sampler>, alloc: *const VkAllocationCallbacks) {
+    fn borgvk_DestroySampler(device: &Device, sampler: Option<&mut Sampler>,
+        alloc: *const VkAllocationCallbacks) {
         if let Some(s) = sampler {
             unsafe { vk_sampler_destroy(device.vk_ptr(), alloc, &mut s.vk) };
         }

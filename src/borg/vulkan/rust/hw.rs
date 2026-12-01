@@ -80,7 +80,8 @@ pub fn run_job(d: &mut crate::dev::Dev, job: &[u8]) -> Option<Vec<u8>> {
     if nprog >= IMEM_WORDS {
         let mut code = prog.clone();
         code.push(0);
-        d.mem_write(CODE_ADDR, unsafe { std::slice::from_raw_parts(code.as_ptr().cast(), code.len() * 4) });
+        d.mem_write(CODE_ADDR,
+            unsafe { std::slice::from_raw_parts(code.as_ptr().cast(), code.len() * 4) });
         d.reg(CODE_BASE, CODE_ADDR);
     }
     for (i, &w) in prog.iter().take(IMEM_WORDS as usize).enumerate() {

@@ -21,7 +21,8 @@ use crate::format::{depth_is_d32, flush_format, raw32, vertex_fetch, Fetch};
 use crate::hw::{enabled, serves_extent};
 use crate::image::blocks;
 use crate::list::Cmd;
-use crate::wire::{blend_const_pack, send_att, send_draw, send_mem, send_pass, send_place, send_target, send_texture_slot, send_vattr, Draw};
+use crate::wire::{blend_const_pack, send_att, send_draw, send_mem,
+    send_pass, send_place, send_target, send_texture_slot, send_vattr, Draw};
 use crate::sim::{extent, per_sample, run_pass};
 use crate::state_upload::{send_draw_state, send_shaders, DEFAULT_SAMPLER};
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
@@ -30,7 +31,8 @@ use crate::util::log;
 use std::ptr::{null, null_mut};
 
 entrypoint! {
-    fn borgvk_CmdBindPipeline(c: &mut CommandBuffer, bind_point: VkPipelineBindPoint, pipeline: VkPipeline) {
+    fn borgvk_CmdBindPipeline(c: &mut CommandBuffer, bind_point: VkPipelineBindPoint,
+        pipeline: VkPipeline) {
         match bind_point {
             VK_PIPELINE_BIND_POINT_GRAPHICS => c.gfx_pipeline = pipeline.ptr(),
             VK_PIPELINE_BIND_POINT_COMPUTE => c.cs_pipeline = pipeline.ptr(),
@@ -40,14 +42,16 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdBindVertexBuffers(c: &mut CommandBuffer, first: u32, _count: u32, buffers: &[VkBuffer], offsets: &[VkDeviceSize]) {
+    fn borgvk_CmdBindVertexBuffers(c: &mut CommandBuffer, first: u32,
+        _count: u32, buffers: &[VkBuffer], offsets: &[VkDeviceSize]) {
         for (i, (b, &off)) in buffers.iter().zip(offsets).enumerate() {
             let slot = first as usize + i;
             if slot >= BORGVK_MAX_VERTEX_BINDINGS as usize {
                 continue;
             }
             let buf = unsafe { b.get_ref() };
-            c.vb[slot] = buf.and_then(|b| b.host()?.ptr(0, 0)).map_or(null(), |p| p.wrapping_add(off as usize));
+            c.vb[slot] = buf.and_then(|b| b.host()?.ptr(0, 0)).map_or(null(),
+                |p| p.wrapping_add(off as usize));
             c.vb_avail[slot] = buf.filter(|b| b.vk.size > off).map_or(0, |b| b.vk.size - off);
             let gpu = buf.and_then(|b| Some((b.memory()?.gpu, b.offset))).filter(|&(g, _)| g != 0);
             c.vb_gpu[slot] = gpu.map_or(0, |(g, o)| g + (o + off) as u32);
@@ -56,7 +60,9 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdBindDescriptorSets(c: &mut CommandBuffer, bind_point: VkPipelineBindPoint, _layout: VkPipelineLayout, first_set: u32, _count: u32, sets: &[VkDescriptorSet], _dyn_count: u32, dyn_offsets: &[u32]) {
+    fn borgvk_CmdBindDescriptorSets(c: &mut CommandBuffer, bind_point: VkPipelineBindPoint,
+        _layout: VkPipelineLayout, first_set: u32, _count: u32, sets: &[VkDescriptorSet],
+        _dyn_count: u32, dyn_offsets: &[u32]) {
         let cs = bind_point == VK_PIPELINE_BIND_POINT_COMPUTE;
         let mut k = 0;
         for (i, &h) in sets.iter().enumerate() {
@@ -90,7 +96,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdBindIndexBuffer(c: &mut CommandBuffer, buffer: Option<&Buffer>, offset: VkDeviceSize, index_type: VkIndexType) {
+    fn borgvk_CmdBindIndexBuffer(c: &mut CommandBuffer, buffer: Option<&Buffer>,
+        offset: VkDeviceSize, index_type: VkIndexType) {
         (c.index_ptr, c.index_avail, c.index_gpu) = (null(), 0, 0);
         c.index_size = match index_type {
             VK_INDEX_TYPE_UINT16 => 2,
@@ -100,7 +107,8 @@ entrypoint! {
         let Some(b) = buffer else { return };
         if let Some(p) = b.host().and_then(|h| h.ptr(0, 0)).filter(|_| b.vk.size > offset) {
             (c.index_ptr, c.index_avail) = (p.wrapping_add(offset as usize), b.vk.size - offset);
-            c.index_gpu = b.memory().map(|m| m.gpu).filter(|&g| g != 0).map_or(0, |g| g + (b.offset + offset) as u32);
+            c.index_gpu = b.memory().map(|m| m.gpu).filter(|&g| g != 0).map_or(0,
+                |g| g + (b.offset + offset) as u32);
         }
     }
 }
@@ -150,10 +158,13 @@ fn bytes_of<T>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), size_of_val(v)) }
 }
 
-fn corpus_state(h: u64, img: Option<&Image>, extra: &[&Image], depth: Option<&Image>, stencil: Option<&Image>, wb: &[Writeback]) -> u64 {
-    let h = extra.iter().copied().chain(depth).chain(stencil).fold(hash_image(h, img), |h, e| hash_image(h, Some(e)));
+fn corpus_state(h: u64, img: Option<&Image>, extra: &[&Image], depth: Option<&Image>,
+    stencil: Option<&Image>, wb: &[Writeback]) -> u64 {
+    let h = extra.iter().copied().chain(depth).chain(stencil).fold(hash_image(h, img),
+        |h, e| hash_image(h, Some(e)));
     // A writeback's bytes are the app's mapped memory, alive until the submit ends.
-    wb.iter().fold(h, |h, w| if w.size == 0 { h } else { hash(h, unsafe { std::slice::from_raw_parts(w.host, w.host_size()) }) })
+    wb.iter().fold(h, |h, w| if w.size == 0 { h } else { hash(h,
+        unsafe { std::slice::from_raw_parts(w.host, w.host_size()) }) })
 }
 
 /// A batch of draws, taken at its end: its lists, attachments, writebacks and query runs.
@@ -177,7 +188,8 @@ pub fn flush_draws(c: &mut CommandBuffer) {
     if c.recording() {
         let rec = c.rec();
         if !rec.live {
-            rec.steps.push(crate::cmd_buffer::Placed { at: rec.cur, first: rec.first, step: crate::cmd_buffer::Step::Run(r) });
+            rec.steps.push(crate::cmd_buffer::Placed { at: rec.cur,
+                first: rec.first, step: crate::cmd_buffer::Step::Run(r) });
         }
         (rec.live, rec.first) = (false, rec.cur);
     } else {
@@ -215,8 +227,10 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
 
 /// The batch's commands so far into its lists.
 fn build(c: &mut CommandBuffer) {
-    let (img, depth, stencil) = unsafe { (c.batch_img.as_ref(), c.batch_depth.as_ref(), c.batch_stencil.as_ref()) };
-    let size = extent(img, depth, stencil, c.batch_area).filter(|_| c.batch_serve).map(|(w, h)| ((w + 3) & !3, (h + 3) & !3));
+    let (img, depth, stencil) =
+        unsafe { (c.batch_img.as_ref(), c.batch_depth.as_ref(), c.batch_stencil.as_ref()) };
+    let size = extent(img, depth, stencil, c.batch_area).filter(|_| c.batch_serve)
+        .map(|(w, h)| ((w + 3) & !3, (h + 3) & !3));
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
     if let Some(l) = c.list.as_mut() {
         l.build(size, alloc);
@@ -240,10 +254,12 @@ pub fn run(r: &Run) {
     let words: Vec<u32> = r.occ.iter().map(|o| o.off).collect();
     let counts = if r.serve {
         let n = match &r.prog {
-            Some(p) if p.ok => run_pass(p, img, &extra, depth, stencil, &r.wb, r.area, &words, r.placed),
+            Some(p) if p.ok => run_pass(p, img, &extra, depth, stencil,
+                &r.wb, r.area, &words, r.placed),
             _ => vec![0; r.occ.len()],
         };
-        if let (Some(path), Some(i)) = (std::env::var_os("BORGVK_DUMP_PPM").filter(|p| !p.is_empty()), img) {
+        if let (Some(path), Some(i)) =
+            (std::env::var_os("BORGVK_DUMP_PPM").filter(|p| !p.is_empty()), img) {
             dump_ppm(i, std::path::Path::new(&path));
         }
         n
@@ -371,8 +387,10 @@ impl Ctx<'_> {
     /// The pass's attachments in device memory, when it renders there.
     fn placement(&self) -> Option<([u32; 6], u32)> {
         let r = &self.c.rendering;
-        let extra: Vec<&Image> = self.extra[..self.nextra].iter().filter_map(|&e| unsafe { e.as_ref() }).collect();
-        unsafe { crate::sim::placement(self.color.as_ref(), &extra, r.depth.as_ref(), r.stencil.as_ref(), [self.w, self.h]) }
+        let extra: Vec<&Image> = self.extra[..self.nextra].iter()
+            .filter_map(|&e| unsafe { e.as_ref() }).collect();
+        unsafe { crate::sim::placement(self.color.as_ref(), &extra,
+            r.depth.as_ref(), r.stencil.as_ref(), [self.w, self.h]) }
     }
 
     /// Whether the simulator or the device renders the pass: depth and stencil in the fixed
@@ -399,7 +417,8 @@ impl Ctx<'_> {
             Topology::Triangles | Topology::Points | Topology::Lines | Topology::LineStrip => 0,
             Topology::Unsupported => return Err(Reject::Undrawable),
         };
-        if pl.blob[BORGVK_STAGE_VERT as usize].len == 0 || pl.blob[BORGVK_STAGE_FRAG as usize].len == 0 {
+        if pl.blob[BORGVK_STAGE_VERT as usize].len == 0
+            || pl.blob[BORGVK_STAGE_FRAG as usize].len == 0 {
             return Err(Reject::NoShader);
         }
         self.points = pl.topology == Topology::Points;
@@ -433,7 +452,8 @@ impl Ctx<'_> {
             let e = r.color[k + 1];
             self.extra[k] = e;
             match unsafe { e.as_ref() } {
-                Some(e) if e.host().is_some() && e.vk.extent.width >= self.w && e.vk.extent.height >= self.h => {}
+                Some(e) if e.host().is_some() && e.vk.extent.width >= self.w
+                    && e.vk.extent.height >= self.h => {}
                 _ => return Err(Reject::MrtExtent),
             }
         }
@@ -445,7 +465,8 @@ impl Ctx<'_> {
             return Err(Reject::MrtNotServed);
         }
         let c = &mut *self.c;
-        let same_extra = c.batch_nextra as usize == self.nextra && c.batch_extra[..self.nextra] == self.extra[..self.nextra];
+        let same_extra = c.batch_nextra as usize == self.nextra
+            && c.batch_extra[..self.nextra] == self.extra[..self.nextra];
         if c.batch_draws != 0
             && (!same_extra
                 || c.batch_img != self.color
@@ -465,7 +486,8 @@ impl Ctx<'_> {
                 return Err(Reject::NoIndexBuffer);
             }
             // The bound index buffer from its offset on, `index_avail` bytes.
-            self.idx = unsafe { Host::new(self.c.index_ptr.cast_mut(), self.c.index_avail as usize) };
+            self.idx =
+                unsafe { Host::new(self.c.index_ptr.cast_mut(), self.c.index_avail as usize) };
             self.idx_base = p.first as usize * p.index_size as usize;
             if p.first.wrapping_add(p.count) as u64 * p.index_size as u64 > self.c.index_avail {
                 return Err(Reject::NoIndexBuffer);
@@ -532,8 +554,10 @@ impl Ctx<'_> {
         // A draw reading a target it renders to (an input attachment) reads memory: the batch's
         // earlier draws must have stored there.
         let r = self.c.rendering;
-        let target = |i: *mut Image| !i.is_null() && (r.color.contains(&i) || i == r.depth || i == r.stencil);
-        let reads = (0..4).filter_map(|k| self.c.gfx_set(k)).any(|s| s.images.iter().any(|&i| target(i)));
+        let target = |i: *mut Image| !i.is_null()
+            && (r.color.contains(&i) || i == r.depth || i == r.stencil);
+        let reads = (0..4).filter_map(|k| self.c.gfx_set(k))
+            .any(|s| s.images.iter().any(|&i| target(i)));
         if reads && self.c.batch_draws != 0 {
             flush_draws(self.c);
         }
@@ -543,11 +567,14 @@ impl Ctx<'_> {
             if !pl.attrs[..pl.attr_count as usize].iter().any(|a| a.binding as usize == b) {
                 continue;
             }
-            let (r0, r1) = if pl.binding_instance[b] { (self.imin, self.imax) } else { (self.vmin, self.vmax) };
-            need = need.wrapping_add(((r1 - r0 + 1) as u64).wrapping_mul(x).wrapping_mul(pl.binding_stride[b] as u64) + 32);
+            let (r0, r1) = if pl.binding_instance[b] { (self.imin, self.imax) }
+                else { (self.vmin, self.vmax) };
+            need = need.wrapping_add(((r1 - r0 + 1) as u64).wrapping_mul(x)
+                .wrapping_mul(pl.binding_stride[b] as u64) + 32);
         }
         if self.points {
-            need = need.wrapping_add(((self.vmax - self.vmin + 1) as u64).wrapping_mul(x * 16) + 32);
+            need = need.wrapping_add(((self.vmax - self.vmin + 1) as u64)
+                .wrapping_mul(x * 16) + 32);
         }
         if self.lines {
             need = self.pairs.len() as u64 * 6 * (16 + 2 * 16 * pl.attr_count as u64) + 64;
@@ -564,7 +591,8 @@ impl Ctx<'_> {
         let mut d = self.device.scratch.lock().unwrap();
         borgvk_transport_capture_begin();
         d.shader_blob = pl.blob;
-        (d.blend_cfg, d.blend_const, d.state_reg, d.state_valid, d.vp) = (pl.blend_cfg, pl.blend_const, pl.state_reg, pl.state_valid, pl.vp);
+        (d.blend_cfg, d.blend_const, d.state_reg, d.state_valid, d.vp) =
+            (pl.blend_cfg, pl.blend_const, pl.state_reg, pl.state_valid, pl.vp);
         // Without a stencil attachment the stencil test always passes.
         if c.rendering.stencil.is_null() {
             d.state_reg[0] = 0;
@@ -586,7 +614,8 @@ impl Ctx<'_> {
             b => b.unwrap_or_default(),
         };
         // STENCIL_FRONT/BACK: compare mask, write mask and reference, a byte each.
-        let st = [MESA_VK_DYNAMIC_DS_STENCIL_COMPARE_MASK, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK, MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE];
+        let st = [MESA_VK_DYNAMIC_DS_STENCIL_COMPARE_MASK, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK,
+            MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE];
         for (k, s) in st.into_iter().enumerate() {
             if pl.st_dyn >> k & 1 == 0 || !c.dyn_set(s) {
                 continue;
@@ -599,7 +628,8 @@ impl Ctx<'_> {
         send_shaders(&d);
         send_draw_state(&d, c.push_range());
         self.state = capture_end();
-        self.state_same = !self.state.is_empty() && c.list.as_ref().is_some_and(|b| b.sent == self.state);
+        self.state_same = !self.state.is_empty()
+            && c.list.as_ref().is_some_and(|b| b.sent == self.state);
     }
 
     fn begin_pass(&mut self) {
@@ -618,15 +648,21 @@ impl Ctx<'_> {
             let (has_z, has_s) = (!r.depth.is_null(), !r.stencil.is_null());
             self.load = 1 | (has_z as u32) << 1 | (has_s as u32) << 2 | 8;
             if first {
-                let fmt = if self.nextra != 0 { 5 } else { color.map_or(0, |i| flush_format(i.vk.format)) };
+                let fmt = if self.nextra != 0 { 5 }
+                    else { color.map_or(0, |i| flush_format(i.vk.format)) };
                 let zf = has_z.then(|| unsafe { (*r.depth).vk.format });
                 let d32 = zf.is_some_and(depth_is_d32);
                 // D24 renders as FP32 and needs Vulkan's clamp to [0, 1].
-                let d24 = zf.is_some_and(|f| f == VK_FORMAT_X8_D24_UNORM_PACK32 || f == VK_FORMAT_D24_UNORM_S8_UINT);
+                let d24 = zf.is_some_and(|f| f == VK_FORMAT_X8_D24_UNORM_PACK32
+                    || f == VK_FORMAT_D24_UNORM_S8_UINT);
                 let zs = if has_z { r.depth } else { r.stencil };
-                let samples = color.map(|i| i.vk.samples).or_else(|| (has_z || has_s).then(|| unsafe { (*zs).vk.samples })).unwrap_or(1);
-                let ms = per_sample(samples, (self.w + 3) & !3, (self.h + 3) & !3, self.nextra != 0);
-                send_pass(fmt, has_z as u8 | (has_s as u8) << 1 | if color.is_none() { 8 } else { 0 } | if d32 { 4 } else { 0 } | (ms as u8) << 4 | (d24 as u8) << 5);
+                let samples = color.map(|i| i.vk.samples)
+                    .or_else(|| (has_z || has_s).then(|| unsafe { (*zs).vk.samples })).unwrap_or(1);
+                let ms = per_sample(samples, (self.w + 3) & !3, (self.h + 3) & !3,
+                    self.nextra != 0);
+                send_pass(fmt, has_z as u8 | (has_s as u8) << 1
+                    | if color.is_none() { 8 } else { 0 } | if d32 { 4 } else { 0 }
+                    | (ms as u8) << 4 | (d24 as u8) << 5);
                 send_att(self.nextra as u8 + 1, &[5, 5, 5]);
                 c.batch_in_place = place.is_some();
                 let (at, pitch) = place.unwrap_or(([0; 6], 0));
@@ -683,7 +719,8 @@ impl Ctx<'_> {
                 None
             } else if conv {
                 let pf = fmt::pipe(at.format);
-                let code = if fmt::is_pure_sint(pf) { 40 } else if fmt::is_pure_uint(pf) { 39 } else { 41 };
+                let code = if fmt::is_pure_sint(pf) { 40 } else if fmt::is_pure_uint(pf) { 39 }
+                    else { 41 };
                 Some(Fetch { code, swz: 0, read_bytes: 16 })
             } else {
                 vertex_fetch(at.format)
@@ -705,7 +742,8 @@ impl Ctx<'_> {
                 for other in 0..2 {
                     let mut tight = vec![0u8; nrows_lines as usize * rb];
                     for (r, dst) in tight.chunks_exact_mut(rb).enumerate() {
-                        copy(dst, self.pairs[r / 6][LINE_END[r % 6] ^ other] as u64 * stride + at.offset as u64);
+                        copy(dst, self.pairs[r / 6][LINE_END[r % 6] ^ other] as u64 * stride
+                            + at.offset as u64);
                     }
                     let off = self.heap.upload(&tight)?;
                     let slot = at.location + if other != 0 { BORGVK_LINE_OTHER } else { 0 };
@@ -715,7 +753,8 @@ impl Ctx<'_> {
             }
             let (row0, row1) = if inst { (self.imin, self.imax) } else { (self.vmin, self.vmax) };
             let expand = self.points && !inst;
-            let (e0, e1) = if expand { (row0 * x as i64, row1 * x as i64 + x as i64 - 1) } else { (row0, row1) };
+            let (e0, e1) = if expand { (row0 * x as i64, row1 * x as i64 + x as i64 - 1) }
+                else { (row0, row1) };
             if e1 + 1 > MAX_ROWS {
                 return Err(Reject::VertexRange);
             }
@@ -725,7 +764,8 @@ impl Ctx<'_> {
                 copy(dst, (row as u64).wrapping_mul(stride).wrapping_add(at.offset as u64));
             }
             let off = self.heap.upload(&tight)?;
-            send_vattr(at.location, f.code, off.wrapping_sub((e0 as u32).wrapping_mul(f.read_bytes)), e1 as u32 + 1, f.read_bytes, f.swz);
+            send_vattr(at.location, f.code, off.wrapping_sub((e0 as u32)
+                .wrapping_mul(f.read_bytes)), e1 as u32 + 1, f.read_bytes, f.swz);
         }
         Ok(())
     }
@@ -737,7 +777,8 @@ impl Ctx<'_> {
         let x = self.x as i64;
         // (dx, dy) in clip units, then the point coordinate (u, v) of the corner.
         let (e0, e1) = (self.vmin * x, self.vmax * x + x - 1);
-        let f = vertex_fetch(VK_FORMAT_R32G32B32A32_SFLOAT).filter(|_| e1 + 1 <= MAX_ROWS).ok_or(Reject::VertexRange)?;
+        let f = vertex_fetch(VK_FORMAT_R32G32B32A32_SFLOAT).filter(|_| e1 + 1 <= MAX_ROWS)
+            .ok_or(Reject::VertexRange)?;
         let c: Vec<f32> = (e0..=e1)
             .flat_map(|e| {
                 let k = CORNER[(e % x) as usize];
@@ -745,7 +786,8 @@ impl Ctx<'_> {
             })
             .collect();
         let off = self.heap.upload(bytes_of(&c))?;
-        send_vattr(POINT_SLOT, f.code, off.wrapping_sub((e0 as u32).wrapping_mul(f.read_bytes)), e1 as u32 + 1, f.read_bytes, f.swz);
+        send_vattr(POINT_SLOT, f.code, off.wrapping_sub((e0 as u32).wrapping_mul(f.read_bytes)),
+            e1 as u32 + 1, f.read_bytes, f.swz);
         Ok(())
     }
 
@@ -757,7 +799,8 @@ impl Ctx<'_> {
             words[..fb.ncdata as usize].copy_from_slice(&fb.cdata[..fb.ncdata as usize]);
             let off = self.heap.upload(bytes_of(&words))?;
             let f = fetch(VK_FORMAT_R32G32B32A32_UINT)?;
-            send_vattr(if vert { BORGVK_VCDATA_SLOT } else { BORGVK_CDATA_SLOT }, f.code, off, words.len() as u32 / 4, f.read_bytes, f.swz);
+            send_vattr(if vert { BORGVK_VCDATA_SLOT } else { BORGVK_CDATA_SLOT },
+                f.code, off, words.len() as u32 / 4, f.read_bytes, f.swz);
         }
         Ok(())
     }
@@ -769,7 +812,8 @@ impl Ctx<'_> {
         // The half-pixel step in clip units for x and y, then the target's size.
         let f = fetch(VK_FORMAT_R32G32B32A32_SFLOAT)?;
         let (w, h, n) = (self.w as f32, self.h as f32, self.pairs.len() as u32 * 6);
-        let c: Vec<f32> = (0..n as usize).flat_map(|r| [LINE_SIDE[r % 6] / w, LINE_SIDE[r % 6] / h, w, h]).collect();
+        let c: Vec<f32> = (0..n as usize)
+            .flat_map(|r| [LINE_SIDE[r % 6] / w, LINE_SIDE[r % 6] / h, w, h]).collect();
         let off = self.heap.upload(bytes_of(&c))?;
         send_vattr(BORGVK_LINE_SLOT, f.code, off, n, f.read_bytes, f.swz);
         Ok(())
@@ -777,7 +821,8 @@ impl Ctx<'_> {
 
     fn indices(&mut self) -> Result<(), Reject> {
         let p = self.p;
-        (self.idx_off, self.index_code, self.voff_out) = (0, if p.index_size == 2 { 1 } else { 2 }, p.vertex_offset as u32);
+        (self.idx_off, self.index_code, self.voff_out) =
+            (0, if p.index_size == 2 { 1 } else { 2 }, p.vertex_offset as u32);
         if !p.indexed || self.lines {
             return Ok(());
         }
@@ -824,7 +869,8 @@ impl Ctx<'_> {
             let Some(s) = s else { continue };
             any_dyn |= s.dyn_mask != 0;
             for b in 0..BINDINGS {
-                let buf = s.storage_mask >> b & 1 != 0 && s.buffer(b).is_some_and(|u| u.host().is_some());
+                let buf = s.storage_mask >> b & 1 != 0
+                    && s.buffer(b).is_some_and(|u| u.host().is_some());
                 if buf || storage_image(s, b).is_some() || storage_texels(s, b).is_some() {
                     smask |= 1 << (pl.set_base[si] as usize + b);
                 }
@@ -833,9 +879,11 @@ impl Ctx<'_> {
         let umask = pl.ubo_mask & !1 | pl.ubo_window_mask;
         if smask != 0 || umask != 0 || pl.push_window || pl.spills {
             let high = 128 - (smask | umask).leading_zeros();
-            let fixed = if pl.spills { SPILL_SLOT + 1 } else if pl.push_window { PUSH_WINDOW_SLOT + 1 } else { 1 };
+            let fixed = if pl.spills { SPILL_SLOT + 1 }
+                else if pl.push_window { PUSH_WINDOW_SLOT + 1 } else { 1 };
             let slots = fixed.max(if high > 0 { 1 + window_slot(high - 1) } else { 1 });
-            let reuse = c.region_set == set && c.batch_draws != 0 && umask == 0 && !any_dyn && sets[1].is_none() && !pl.spills && !pl.push_window && vbe.is_empty();
+            let reuse = c.region_set == set && c.batch_draws != 0 && umask == 0
+                && !any_dyn && sets[1].is_none() && !pl.spills && !pl.push_window && vbe.is_empty();
             let mut base = c.region_base;
             self.table = c.region_table;
             if !reuse {
@@ -863,7 +911,8 @@ impl Ctx<'_> {
                                 set_entry(&mut table, fb, e);
                                 continue;
                             }
-                            let n = (simg.vk.extent.width.wrapping_mul(simg.vk.extent.height)).min(SLOT_BYTES / 4 - 1);
+                            let n = (simg.vk.extent.width.wrapping_mul(simg.vk.extent.height))
+                                .min(SLOT_BYTES / 4 - 1);
                             let host = simg.host().unwrap();
                             let at = base + window_slot(fb) * SLOT_BYTES;
                             let mut win = simg.vk.extent.width.to_ne_bytes().to_vec();
@@ -883,18 +932,21 @@ impl Ctx<'_> {
                             continue;
                         }
                         let dyn_off = if si != 0 { &c.dyn_offs[si] } else { &c.dyn_off };
-                        let off = ds.offsets[b].wrapping_add(if ds.dyn_mask >> b & 1 != 0 { dyn_off[b] } else { 0 });
+                        let off = ds.offsets[b]
+                            .wrapping_add(if ds.dyn_mask >> b & 1 != 0 { dyn_off[b] } else { 0 });
                         let size = ub.vk.size;
                         if off >= size {
                             continue;
                         }
                         let range = ds.ranges[b];
-                        let len = if range == VK_WHOLE_SIZE as u64 || range == 0 { size - off } else { range };
+                        let len = if range == VK_WHOLE_SIZE as u64
+                            || range == 0 { size - off } else { range };
                         // The shader reads and writes the buffer where it is.
                         if mem.gpu == 0 {
                             return Err(Reject::NoGpuAddress);
                         }
-                        set_entry(&mut table, fb, entry(mem.gpu + (ub.offset + off) as u32, len.min(size - off)));
+                        set_entry(&mut table, fb,
+                            entry(mem.gpu + (ub.offset + off) as u32, len.min(size - off)));
                     }
                 }
                 if pl.push_window {
@@ -917,7 +969,8 @@ impl Ctx<'_> {
             if pl.ubo_mask != 0 && pl.ubo_mask >> b & 1 == 0 {
                 continue;
             }
-            let off = s.offsets[b].wrapping_add(if s.dyn_mask >> b & 1 != 0 { c.dyn_off[b] } else { 0 });
+            let off =
+                s.offsets[b].wrapping_add(if s.dyn_mask >> b & 1 != 0 { c.dyn_off[b] } else { 0 });
             let size = ub.vk.size;
             if off >= size {
                 break;
@@ -926,13 +979,15 @@ impl Ctx<'_> {
             let len = if range == VK_WHOLE_SIZE as u64 || range == 0 { size - off } else { range };
             let mut table = Vec::new();
             if let Some(gpu) = ub.memory().map(|m| m.gpu).filter(|&g| g != 0) {
-                set_entry(&mut table, b as u32, entry(gpu + (ub.offset + off) as u32, len.min(size - off)));
+                set_entry(&mut table, b as u32,
+                    entry(gpu + (ub.offset + off) as u32, len.min(size - off)));
                 vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
                 self.table = send_table(&mut self.heap, &table)?;
                 break;
             }
             let len = len.min((size - off).min(65536)) as usize;
-            let at = uhost.with_bytes(off as usize, len, |b| self.heap.upload(b)).ok_or(Reject::Upload)??;
+            let at = uhost.with_bytes(off as usize, len, |b| self.heap.upload(b))
+                .ok_or(Reject::Upload)??;
             self.ubo_base = at + 1;
             set_entry(&mut table, b as u32, entry(BORG_HEAP_SPI + at, len as u64));
             vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
@@ -982,7 +1037,8 @@ impl Ctx<'_> {
             if want >= 0 && b as i32 != want {
                 continue;
             }
-            if set.view(b).and_then(|v| send_generic_texture(v, set.image(b), set.sampler(b))).is_some() {
+            if set.view(b).and_then(|v| send_generic_texture(v, set.image(b), set.sampler(b)))
+                .is_some() {
                 break;
             }
             if set.buffer_view(b).and_then(send_buffer_texture).is_some() {
@@ -995,12 +1051,15 @@ impl Ctx<'_> {
         let (p, pl) = (self.p, self.pl);
         let bits = self.load << 1 | (pl.push_stage as u32) << 5 | (self.points as u32) << 7;
         let d = if self.lines {
-            let words = [self.pairs.len() as u32 * 6, p.instances, 0, p.first_instance, 0, 0, self.ubo_base, self.table];
+            let words = [self.pairs.len() as u32 * 6, p.instances,
+                0, p.first_instance, 0, 0, self.ubo_base, self.table];
             Draw { topology: 0, index_type: 0, restart: bits, words }
         } else {
             let first = if p.indexed { 0 } else { p.first.wrapping_mul(self.x) };
-            let words = [p.count.wrapping_mul(self.x), p.instances, first, p.first_instance, self.voff_out, self.idx_off, self.ubo_base, self.table];
-            Draw { topology: self.topo, index_type: if p.indexed { self.index_code } else { 0 }, restart: pl.restart as u32 | bits, words }
+            let words = [p.count.wrapping_mul(self.x), p.instances,
+                first, p.first_instance, self.voff_out, self.idx_off, self.ubo_base, self.table];
+            Draw { topology: self.topo, index_type: if p.indexed { self.index_code } else { 0 },
+                restart: pl.restart as u32 | bits, words }
         };
         send_draw(&d);
     }
@@ -1028,7 +1087,8 @@ impl Ctx<'_> {
         if !c.occ_pool.is_null() && !c.occ_open && (c.nocc as usize) < c.occ.len() {
             let off = self.heap.top;
             self.heap.top += 4;
-            c.occ[c.nocc as usize] = OccRun { off, pool: c.occ_pool, query: c.occ_query, end: false };
+            c.occ[c.nocc as usize] = OccRun { off, pool: c.occ_pool,
+                query: c.occ_query, end: false };
             (c.nocc, c.occ_open) = (c.nocc + 1, true);
             batch(c).pending.push(Cmd::Occ(true, off));
         }
@@ -1063,7 +1123,8 @@ fn push_writeback(c: &mut CommandBuffer, off: u32, size: u32, host: *mut u8, pf:
     }
 }
 
-/// Scaled, sRGB and the rest of the plain float-converted vertex formats are expanded to RGBA32F on upload.
+/// Scaled, sRGB and the rest of the plain float-converted vertex formats are expanded to RGBA32F on
+/// upload.
 fn converts(f: VkFormat) -> bool {
     if vertex_fetch(f).is_some() {
         return false;
@@ -1075,7 +1136,8 @@ fn converts(f: VkFormat) -> bool {
 fn vattr_copy(f: VkFormat, conv: bool, dst: &mut [u8], src: &Texel, asz: usize) {
     if conv {
         // sRGB: as UNORM; the 16 bytes of RGBA32
-        fmt::unpack_rgba(fmt::linear(fmt::pipe(f)), src, <&mut [u8; 16]>::try_from(&mut dst[..16]).unwrap());
+        fmt::unpack_rgba(fmt::linear(fmt::pipe(f)), src,
+            <&mut [u8; 16]>::try_from(&mut dst[..16]).unwrap());
     } else {
         let n = asz.min(dst.len());
         dst[..n].copy_from_slice(&src[..n]);
@@ -1109,7 +1171,8 @@ fn upload_storage_texels(c: &mut CommandBuffer, bv: &vk_buffer_view, at: u32) {
     let n = (bv.range / bs).min(SLOT_BYTES as u64 / 16) as usize;
     let mut win = vec![0u8; n * 16];
     for t in 0..n {
-        crate::dispatch::unpack(pf, &mut win[t * 16..], &host, bv.offset as usize + t * bs as usize);
+        crate::dispatch::unpack(pf, &mut win[t * 16..], &host,
+            bv.offset as usize + t * bs as usize);
     }
     for (i, chunk) in win.chunks(256).enumerate() {
         send_mem(at + i as u32 * 256, chunk);
@@ -1120,7 +1183,8 @@ fn upload_storage_texels(c: &mut CommandBuffer, bv: &vk_buffer_view, at: u32) {
 }
 
 fn storage_image(set: &DescriptorSet, b: usize) -> Option<&Image> {
-    if !set.buffers[b].is_null() || !set.buffer_views[b].is_null() || set.sampled_mask >> b & 1 != 0 {
+    if !set.buffers[b].is_null() || !set.buffer_views[b].is_null()
+        || set.sampled_mask >> b & 1 != 0 {
         return None;
     }
     let img = set.image(b).filter(|i| i.host().is_some())?;
@@ -1145,7 +1209,8 @@ fn image_in_place(set: &DescriptorSet, b: usize, img: &Image, at: u32) -> Option
     let mip = |e: u32| (e >> lvl).max(1);
     let (w, h) = (mip(img.vk.extent.width), mip(img.vk.extent.height));
     let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-    send_mem(at, bytes_of(&[gpu + (img.offset + off) as u32, row as u32, step as u32, w, h, 1, xs as u32, shift as u32]));
+    send_mem(at, bytes_of(&[gpu + (img.offset + off) as u32, row as u32,
+        step as u32, w, h, 1, xs as u32, shift as u32]));
     Some(entry(BORG_HEAP_SPI + at, 32))
 }
 
@@ -1168,7 +1233,8 @@ fn draw_one(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
 fn draw_split(device: &Device, c: &mut CommandBuffer, p: &Params) -> Option<bool> {
     let (a, b) = if p.instances > 1 {
         let n = p.instances / 2;
-        (Params { instances: n, ..*p }, Params { instances: p.instances - n, first_instance: p.first_instance + n, ..*p })
+        (Params { instances: n, ..*p },
+            Params { instances: p.instances - n, first_instance: p.first_instance + n, ..*p })
     } else {
         let per = match c.split_gfx_pipeline().0?.topology {
             Topology::Points => 1,
@@ -1244,7 +1310,8 @@ fn target_bytes(img: *mut Image) -> Option<(*mut Image, Vec<u8>)> {
 }
 
 /// Wide colour targets are one pipeline each, drawn in turn. Each pass runs from the same depth
-/// and stencil, or a later one would fail the test; the last one's stand, and only it counts queries.
+/// and stencil, or a later one would fail the test; the last one's stand, and only it counts
+/// queries.
 fn generic_draw(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
     let first = c.gfx_pipeline;
     let (fp, c) = c.split_gfx_pipeline();
@@ -1267,15 +1334,18 @@ fn generic_draw(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
     if has_ds {
         flush_draws(c);
     }
-    let snaps: Vec<_> = [depth, if stencil == depth { null_mut() } else { stencil }].into_iter().filter_map(target_bytes).collect();
+    let snaps: Vec<_> = [depth, if stencil == depth { null_mut() } else { stencil }]
+        .into_iter().filter_map(target_bytes).collect();
     let (colors, n, occ) = (c.rendering.color, fp.emul_n as usize, c.occ_pool);
     // Targets the draw also reads keep their old values until the last pass.
     let (sets, c) = c.split_sets();
-    let read = sets.iter().flatten().any(|s| (0..BINDINGS).any(|b| s.sampled_mask >> b & 1 != 0 && colors[..n].contains(&s.images[b])));
+    let read = sets.iter().flatten().any(|s| (0..BINDINGS).any(|b| s.sampled_mask >> b & 1 != 0
+        && colors[..n].contains(&s.images[b])));
     if read && !has_ds {
         flush_draws(c);
     }
-    let mut old: Vec<_> = colors[..n].iter().filter(|_| read).filter_map(|&i| target_bytes(i)).collect();
+    let mut old: Vec<_> = colors[..n].iter().filter(|_| read)
+        .filter_map(|&i| target_bytes(i)).collect();
     let mut ok = true;
     for k in 0..n {
         if !ok {
@@ -1335,7 +1405,8 @@ fn sim_draw(c: &mut CommandBuffer, mut p: Params) {
 }
 
 entrypoint! {
-    fn borgvk_CmdDraw(c: &mut CommandBuffer, count: u32, instances: u32, first: u32, first_instance: u32) {
+    fn borgvk_CmdDraw(c: &mut CommandBuffer, count: u32, instances: u32,
+        first: u32, first_instance: u32) {
         if !crate::record::gate(c) {
             return;
         }
@@ -1344,42 +1415,49 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdDrawIndexed(c: &mut CommandBuffer, count: u32, instances: u32, first: u32, vertex_offset: i32, first_instance: u32) {
+    fn borgvk_CmdDrawIndexed(c: &mut CommandBuffer, count: u32, instances: u32,
+        first: u32, vertex_offset: i32, first_instance: u32) {
         if !crate::record::gate(c) {
             return;
         }
-        sim_draw(c, Params { indexed: true, count, instances, first, vertex_offset, first_instance, ..Default::default() });
+        sim_draw(c, Params { indexed: true, count, instances, first,
+            vertex_offset, first_instance, ..Default::default() });
     }
 }
 
 /// The `count` commands of type `T` in `buffer`; zeros for one past the memory.
-pub(crate) fn indirect<T: Copy + Default>(buffer: Option<&Buffer>, offset: VkDeviceSize, count: u32, stride: u32) -> Vec<T> {
+pub(crate) fn indirect<T: Copy + Default>(buffer: Option<&Buffer>,
+    offset: VkDeviceSize, count: u32, stride: u32) -> Vec<T> {
     let Some(h) = buffer.and_then(|b| b.host()) else { return Vec::new() };
     let stride = if stride != 0 { stride as usize } else { size_of::<T>() };
     (0..count as usize)
         .map(|i| {
             let mut v = T::default();
             // T is a plain struct of integers: any bytes are a valid T.
-            h.read(offset as usize + i * stride, unsafe { std::slice::from_raw_parts_mut(std::ptr::from_mut(&mut v).cast(), size_of::<T>()) });
+            h.read(offset as usize + i * stride, unsafe { std::slice::from_raw_parts_mut(
+                std::ptr::from_mut(&mut v).cast(), size_of::<T>()) });
             v
         })
         .collect()
 }
 
 entrypoint! {
-    fn borgvk_CmdDrawIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>, offset: VkDeviceSize, count: u32, stride: u32) {
+    fn borgvk_CmdDrawIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
+        offset: VkDeviceSize, count: u32, stride: u32) {
         if !crate::record::gate(c) {
             return;
         }
         for d in indirect::<VkDrawIndirectCommand>(buffer, offset, count, stride) {
-            let p = Params { count: d.vertexCount, instances: d.instanceCount, first: d.firstVertex, first_instance: d.firstInstance, ..Default::default() };
+            let p = Params { count: d.vertexCount, instances: d.instanceCount,
+                first: d.firstVertex, first_instance: d.firstInstance, ..Default::default() };
             sim_draw(c, p);
         }
     }
 }
 
 entrypoint! {
-    fn borgvk_CmdDrawIndexedIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>, offset: VkDeviceSize, count: u32, stride: u32) {
+    fn borgvk_CmdDrawIndexedIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
+        offset: VkDeviceSize, count: u32, stride: u32) {
         if !crate::record::gate(c) {
             return;
         }

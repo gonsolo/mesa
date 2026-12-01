@@ -13,11 +13,19 @@ use crate::vk::{ClearColorValue, ClearValue};
 use crate::texel::{pack_clear_color, write_depth_stencil, Texel};
 
 fn level_count(image: &vk_image, r: &VkImageSubresourceRange) -> u32 {
-    if r.levelCount == VK_REMAINING_MIP_LEVELS as u32 { image.mip_levels.wrapping_sub(r.baseMipLevel) } else { r.levelCount }
+    if r.levelCount == VK_REMAINING_MIP_LEVELS as u32 {
+        image.mip_levels.wrapping_sub(r.baseMipLevel)
+    } else {
+        r.levelCount
+    }
 }
 
 fn layer_count(image: &vk_image, r: &VkImageSubresourceRange) -> u32 {
-    if r.layerCount == VK_REMAINING_ARRAY_LAYERS as u32 { image.array_layers.wrapping_sub(r.baseArrayLayer) } else { r.layerCount }
+    if r.layerCount == VK_REMAINING_ARRAY_LAYERS as u32 {
+        image.array_layers.wrapping_sub(r.baseArrayLayer)
+    } else {
+        r.layerCount
+    }
 }
 
 /// The image's texels and format, when it has memory and a block is one texel deep.
@@ -27,13 +35,16 @@ fn mapped(image: &Image) -> Option<(Texels<'_>, pipe_format)> {
 }
 
 /// Calls `f` with every texel (level, layer, block, sample) of the ranges.
-fn for_each_texel(image: &Image, ranges: &[VkImageSubresourceRange], mut f: impl FnMut(u32, u32, [u32; 3], u32)) {
+fn for_each_texel(image: &Image, ranges: &[VkImageSubresourceRange],
+    mut f: impl FnMut(u32, u32, [u32; 3], u32)) {
     let b = blocks(image.vk.format);
-    let dim = |e: u32, level: u32, block: u32| e.checked_shr(level).unwrap_or(0).max(1).div_ceil(block);
+    let dim = |e: u32, level: u32, block: u32| e.checked_shr(level)
+        .unwrap_or(0).max(1).div_ceil(block);
     for r in ranges {
         for level in (0..level_count(&image.vk, r)).map(|l| r.baseMipLevel + l) {
             let e = image.vk.extent;
-            let (w, h, d) = (dim(e.width, level, b.bw), dim(e.height, level, b.bh), dim(e.depth, level, b.bd));
+            let (w, h, d) = (dim(e.width, level, b.bw), dim(e.height, level, b.bh),
+                dim(e.depth, level, b.bd));
             for layer in (0..layer_count(&image.vk, r)).map(|l| r.baseArrayLayer + l) {
                 for s in 0..image.vk.samples.max(1) {
                     for z in 0..d {
@@ -52,7 +63,8 @@ fn for_each_texel(image: &Image, ranges: &[VkImageSubresourceRange], mut f: impl
 pointee!(VkClearColorValue, VkClearDepthStencilValue);
 
 entrypoint! {
-    fn borgvk_CmdClearColorImage(_cmd: VkCommandBuffer, image: &Image, _layout: VkImageLayout, color: &VkClearColorValue, _count: u32, ranges: &[VkImageSubresourceRange]) {
+    fn borgvk_CmdClearColorImage(_cmd: VkCommandBuffer, image: &Image, _layout: VkImageLayout,
+        color: &VkClearColorValue, _count: u32, ranges: &[VkImageSubresourceRange]) {
         let Some((t, pf)) = mapped(image) else { return };
         let mut pixel = [0u8; 16];
         pack_clear_color(image.vk.format, pf, &mut pixel, color);
@@ -63,7 +75,8 @@ entrypoint! {
 }
 
 /// Writes the depth and stencil in `aspect` of a texel, keeping the other aspect.
-fn write_ds(t: &Texels, at: (u32, u32, [u32; 3], u32), pf: pipe_format, aspect: VkImageAspectFlags, ds: &VkClearDepthStencilValue) {
+fn write_ds(t: &Texels, at: (u32, u32, [u32; 3], u32), pf: pipe_format,
+    aspect: VkImageAspectFlags, ds: &VkClearDepthStencilValue) {
     let mut v: Texel = [0; 32];
     if t.read(at.0, at.1, at.2, at.3, &mut v) {
         write_depth_stencil(pf, &mut v, aspect, ds.depth, ds.stencil as u8);
@@ -72,32 +85,42 @@ fn write_ds(t: &Texels, at: (u32, u32, [u32; 3], u32), pf: pipe_format, aspect: 
 }
 
 entrypoint! {
-    fn borgvk_CmdClearDepthStencilImage(_cmd: VkCommandBuffer, image: &Image, _layout: VkImageLayout, ds: &VkClearDepthStencilValue, _count: u32, ranges: &[VkImageSubresourceRange]) {
+    fn borgvk_CmdClearDepthStencilImage(_cmd: VkCommandBuffer, image: &Image,
+        _layout: VkImageLayout, ds: &VkClearDepthStencilValue, _count: u32,
+        ranges: &[VkImageSubresourceRange]) {
         let Some((t, pf)) = mapped(image) else { return };
         for r in ranges {
-            for_each_texel(image, std::slice::from_ref(r), |level, layer, xyz, s| write_ds(&t, (level, layer, xyz, s), pf, r.aspectMask, ds));
+            for_each_texel(image, std::slice::from_ref(r),
+                |level, layer, xyz, s| write_ds(&t, (level, layer, xyz, s), pf, r.aspectMask, ds));
         }
     }
 }
 
 /// Clears `rect` of the attachment `view` in `aspect`, in layers from `base_layer` on.
-/// A clear of whole levels of a tiled image: the planes' pages are not fetched from the board first.
-fn discard_cleared(image: &Image, view: &vk_image_view, aspect: VkImageAspectFlags, rect: VkRect2D, base_layer: u32, layers: u32) {
+/// A clear of whole levels of a tiled image: the planes' pages are not fetched from the board
+/// first.
+fn discard_cleared(image: &Image, view: &vk_image_view, aspect: VkImageAspectFlags,
+    rect: VkRect2D, base_layer: u32, layers: u32) {
     let tiling = crate::modifier::effective(image.vk.tiling, image.vk.drm_format_mod);
-    let Some(planes) = crate::texels::planes(image.vk.format, tiling, image.vk.usage as _, image.vk.create_flags as _) else { return };
+    let Some(planes) = crate::texels::planes(image.vk.format, tiling,
+        image.vk.usage as _, image.vk.create_flags as _) else { return };
     let (level, e) = (view.base_mip_level, image.vk.extent);
     let whole = rect.offset.x == 0 && rect.offset.y == 0
         && rect.extent.width == e.width.checked_shr(level).unwrap_or(0).max(1)
         && rect.extent.height == e.height.checked_shr(level).unwrap_or(0).max(1);
     let (Some(m), Some(heap)) = (image.memory(), crate::heap::get()) else { return };
     // As mapped(): the clear below writes every texel.
-    if !whole || image.vk.image_type == VK_IMAGE_TYPE_3D || m.gpu == 0 || m.map.is_null() || blocks(image.vk.format).bd > 1 {
+    if !whole || image.vk.image_type == VK_IMAGE_TYPE_3D || m.gpu == 0
+        || m.map.is_null() || blocks(image.vk.format).bd > 1 {
         return;
     }
-    let t = borg_layout::image::Tiled { plane1: image.plane1, ..crate::texels::tiled_layout(crate::image::shape(image), image.vk.format, planes) };
+    let t = borg_layout::image::Tiled { plane1: image.plane1,
+        ..crate::texels::tiled_layout(crate::image::shape(image), image.vk.format, planes) };
     let ps: &[usize] = match planes {
         crate::texels::Planes::Color | crate::texels::Planes::Stencil => &[0],
-        crate::texels::Planes::Depth { stencil, .. } => match (aspect & VK_IMAGE_ASPECT_DEPTH_BIT != 0, stencil && aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0) {
+        crate::texels::Planes::Depth { stencil, .. } => match (
+            aspect & VK_IMAGE_ASPECT_DEPTH_BIT != 0,
+            stencil && aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0) {
             (true, true) => &[0, 1],
             (true, false) => &[0],
             (false, true) => &[1],
@@ -113,7 +136,8 @@ fn discard_cleared(image: &Image, view: &vk_image_view, aspect: VkImageAspectFla
     }
 }
 
-pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
+pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags,
+    value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
     let Some(image) = view.image() else { return };
     discard_cleared(image, view, aspect, rect, base_layer, layers);
     let Some((t, pf)) = mapped(image) else { return };
@@ -123,7 +147,8 @@ pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkCl
         // In the view's format, which may differ from the image's (mutable formats).
         pack_clear_color(view.format, fmt::pipe(view.format), &mut pixel, value.color());
     }
-    let (x0, y0, w, h) = (rect.offset.x as u32, rect.offset.y as u32, rect.extent.width, rect.extent.height);
+    let (x0, y0, w, h) = (rect.offset.x as u32, rect.offset.y as u32,
+        rect.extent.width, rect.extent.height);
     let is3d = image.vk.image_type == VK_IMAGE_TYPE_3D;
     for l in 0..layers {
         // A layer of a 3D image's view is a slice.
@@ -154,7 +179,8 @@ pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkCl
 }
 
 entrypoint! {
-    fn borgvk_CmdClearAttachments(c: &mut CommandBuffer, _natt: u32, atts: &[VkClearAttachment], _nrects: u32, rects: &[VkClearRect]) {
+    fn borgvk_CmdClearAttachments(c: &mut CommandBuffer, _natt: u32,
+        atts: &[VkClearAttachment], _nrects: u32, rects: &[VkClearRect]) {
         if !crate::record::gate(c) {
             return;
         }
@@ -163,9 +189,11 @@ entrypoint! {
             return;
         }
         let rec = c.recording();
-        let clear = |c: &mut CommandBuffer, view: &vk_image_view, aspect, value: &VkClearValue, r: &VkClearRect| {
+        let clear = |c: &mut CommandBuffer, view: &vk_image_view, aspect, value: &VkClearValue,
+                     r: &VkClearRect| {
             if rec {
-                let step = Step::Clear { view, aspect, value: *value, rect: r.rect, layer: r.baseArrayLayer, layers: r.layerCount };
+                let step = Step::Clear { view, aspect, value: *value,
+                    rect: r.rect, layer: r.baseArrayLayer, layers: r.layerCount };
                 let r = c.rec();
                 r.steps.push(crate::cmd_buffer::Placed { at: r.cur, first: r.cur, step });
             } else {
@@ -175,7 +203,8 @@ entrypoint! {
         for att in atts {
             let has = |a| att.aspectMask & a != 0;
             if has(VK_IMAGE_ASPECT_COLOR_BIT) {
-                let view = (att.colorAttachment < c.color_attachment_count).then(|| c.color_view(att.colorAttachment as usize)).flatten();
+                let view = (att.colorAttachment < c.color_attachment_count)
+                    .then(|| c.color_view(att.colorAttachment as usize)).flatten();
                 if let Some(view) = view.map(std::ptr::from_ref) {
                     for r in rects {
                         clear(c, unsafe { &*view }, VK_IMAGE_ASPECT_COLOR_BIT, &att.clearValue, r);
@@ -184,10 +213,12 @@ entrypoint! {
                 continue;
             }
             for r in rects {
-                if let Some(view) = c.depth_view().filter(|_| has(VK_IMAGE_ASPECT_DEPTH_BIT)).map(std::ptr::from_ref) {
+                if let Some(view) = c.depth_view().filter(|_| has(VK_IMAGE_ASPECT_DEPTH_BIT))
+                    .map(std::ptr::from_ref) {
                     clear(c, unsafe { &*view }, VK_IMAGE_ASPECT_DEPTH_BIT, &att.clearValue, r);
                 }
-                if let Some(view) = c.stencil_view().filter(|_| has(VK_IMAGE_ASPECT_STENCIL_BIT)).map(std::ptr::from_ref) {
+                if let Some(view) = c.stencil_view().filter(|_| has(VK_IMAGE_ASPECT_STENCIL_BIT))
+                    .map(std::ptr::from_ref) {
                     clear(c, unsafe { &*view }, VK_IMAGE_ASPECT_STENCIL_BIT, &att.clearValue, r);
                 }
             }
@@ -220,13 +251,17 @@ fn quantize16(d: f32) -> u16 {
 /// Clears all of a large single-level, single-layer, single-sample attachment with a pass on Borg
 /// when that stores the bytes the CPU's clear would: there the CPU's clear (Linux on Hutt) or the
 /// upload of what it wrote (USB) costs more than the pass.
-pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32, alloc: *const VkAllocationCallbacks) -> bool {
+pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearValue,
+    rect: VkRect2D, base_layer: u32, layers: u32, alloc: *const VkAllocationCallbacks) -> bool {
     use crate::list::Cmd;
     let Some(img) = view.image() else { return false };
     let (w, h) = (img.vk.extent.width, img.vk.extent.height);
-    let whole = rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == w && rect.extent.height == h;
-    let single = img.vk.mip_levels == 1 && img.vk.array_layers == 1 && img.vk.samples <= 1 && layers == 1 && base_layer == 0;
-    if !whole || !single || w * h < 1 << 16 || view.format != img.vk.format || !crate::hw::serves_extent(w, h, false) {
+    let whole = rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == w
+        && rect.extent.height == h;
+    let single = img.vk.mip_levels == 1 && img.vk.array_layers == 1
+        && img.vk.samples <= 1 && layers == 1 && base_layer == 0;
+    if !whole || !single || w * h < 1 << 16 || view.format != img.vk.format
+        || !crate::hw::serves_extent(w, h, false) {
         return false;
     }
     let pf = fmt::pipe(img.vk.format);
@@ -242,7 +277,8 @@ pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearV
             let c = value.color().float32();
             let mut rgb = [0u8; 3];
             for (k, v) in rgb.iter_mut().enumerate() {
-                let Some(q) = quantize8(crate::list::f32_to_fp16(c[k].to_bits())) else { return false };
+                let Some(q) = quantize8(crate::list::f32_to_fp16(c[k].to_bits()))
+                    else { return false };
                 *v = q;
             }
             let stored = if bgra { [rgb[2], rgb[1], rgb[0]] } else { rgb };
@@ -250,7 +286,8 @@ pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearV
                 return false;
             }
             let f = crate::format::flush_format(img.vk.format);
-            (vec![Cmd::Pass(f, 0), Cmd::Target(f, c), Cmd::ClearPass(0xff00 & (px[3] as u32) << 8, 1f32.to_bits())], Some(img), None)
+            (vec![Cmd::Pass(f, 0), Cmd::Target(f, c),
+                Cmd::ClearPass(0xff00 & (px[3] as u32) << 8, 1f32.to_bits())], Some(img), None)
         }
         VK_IMAGE_ASPECT_DEPTH_BIT => {
             let d = value.depth_stencil().depth;
@@ -258,18 +295,21 @@ pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearV
             let mut t: Texel = [0; 32];
             write_depth_stencil(pf, &mut t, aspect, d, 0);
             let same = match img.vk.format {
-                VK_FORMAT_D16_UNORM | VK_FORMAT_D16_UNORM_S8_UINT => quantize16(d).to_le_bytes() == t[..2],
+                VK_FORMAT_D16_UNORM | VK_FORMAT_D16_UNORM_S8_UINT =>
+                    quantize16(d).to_le_bytes() == t[..2],
                 VK_FORMAT_D32_SFLOAT | VK_FORMAT_D32_SFLOAT_S8_UINT => d.to_le_bytes() == t[..4],
                 _ => false,
             };
             if !same {
                 return false;
             }
-            (vec![Cmd::Pass(0, 1 | (d32 as u8) << 2 | 8), Cmd::ClearPass(0xff00, d.to_bits())], None, Some(img))
+            (vec![Cmd::Pass(0, 1 | (d32 as u8) << 2 | 8), Cmd::ClearPass(0xff00, d.to_bits())],
+                None, Some(img))
         }
         _ => return false,
     };
-    let Some((at, pitch)) = crate::sim::placement(color, &[], zimg, None, [w, h]) else { return false };
+    let Some((at, pitch)) = crate::sim::placement(color, &[], zimg,
+        None, [w, h]) else { return false };
     let mut b = crate::list::Batch::new();
     b.pending = cmds;
     b.pending.insert(1, Cmd::Place(at, pitch));

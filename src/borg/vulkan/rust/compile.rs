@@ -21,7 +21,8 @@ const BLOB_MAX: u32 = BORGVK_SHADER_BLOB_MAX;
 fn to_nir(dev: &Device, si: &VkPipelineShaderStageCreateInfo) -> Result<*mut nir_shader, VkResult> {
     let mut nir = null_mut();
     let r = unsafe {
-        vk_pipeline_shader_stage_to_nir(dev.vk_ptr(), 0, si, &borg_spirv_options, &borg_nir_options, null_mut(), &mut nir)
+        vk_pipeline_shader_stage_to_nir(dev.vk_ptr(), 0, si, &borg_spirv_options,
+            &borg_nir_options, null_mut(), &mut nir)
     };
     if r != VK_SUCCESS || nir.is_null() { Err(r) } else { Ok(nir) }
 }
@@ -33,7 +34,8 @@ fn empty_info() -> BorgcInfo {
 /// A pipeline without a fragment stage (depth only): a shader that writes nothing.
 pub fn compile_empty_frag(sc: &mut Scratch, opt: u32) {
     let b = &mut sc.shader_blob[FRAG];
-    let nb = unsafe { nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, &borg_nir_options, c"borgvk_empty_fs".as_ptr()) };
+    let nb = unsafe { nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
+        &borg_nir_options, c"borgvk_empty_fs".as_ptr()) };
     let mut len = 0;
     unsafe {
         borg_lower_nir_for_borgc(nb.shader);
@@ -52,8 +54,10 @@ pub fn compile_empty_frag(sc: &mut Scratch, opt: u32) {
 }
 
 /// The blob from the shader cache, which does not know the blend state.
-fn from_cache(sc: &mut Scratch, si: &VkPipelineShaderStageCreateInfo, vfetch: u32, slot: usize) -> bool {
-    let Some(pntc) = shader_cache::get(si, vfetch, &mut sc.shader_blob[slot]).filter(|_| !sc.pull) else {
+fn from_cache(sc: &mut Scratch, si: &VkPipelineShaderStageCreateInfo,
+    vfetch: u32, slot: usize) -> bool {
+    let Some(pntc) = shader_cache::get(si, vfetch, &mut sc.shader_blob[slot])
+        .filter(|_| !sc.pull) else {
         return false;
     };
     let fs = slot == FRAG;
@@ -72,16 +76,20 @@ fn from_cache(sc: &mut Scratch, si: &VkPipelineShaderStageCreateInfo, vfetch: u3
     if fs {
         sc.frag_sample_mask = false;
     }
-    log(MESA_LOG_INFO, format!("borgvk: shader blob from the cache ({} bytes)", sc.shader_blob[slot].len));
+    log(MESA_LOG_INFO, format!("borgvk: shader blob from the cache ({} bytes)",
+        sc.shader_blob[slot].len));
     true
 }
 
-pub fn compile_stage(dev: &Device, sc: &mut Scratch, vfetch: u32, si: &VkPipelineShaderStageCreateInfo) {
-    let (vs, fs) = (si.stage == VK_SHADER_STAGE_VERTEX_BIT, si.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
+pub fn compile_stage(dev: &Device, sc: &mut Scratch, vfetch: u32,
+    si: &VkPipelineShaderStageCreateInfo) {
+    let (vs, fs) = (si.stage == VK_SHADER_STAGE_VERTEX_BIT,
+        si.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
     let slot = if vs { Some(VERT) } else if fs { Some(FRAG) } else { None };
     let blend = if fs { sc.blend_lower } else { null() };
     // A per-sample or discarding variant is not the SPIR-V's blob: no cache.
-    if let Some(slot) = slot.filter(|_| blend.is_null() && !(fs && (sc.frag_sample >= 0 || sc.frag_a2c_discard))) {
+    if let Some(slot) =
+        slot.filter(|_| blend.is_null() && !(fs && (sc.frag_sample >= 0 || sc.frag_a2c_discard))) {
         if from_cache(sc, si, vfetch, slot) {
             return;
         }
@@ -89,7 +97,8 @@ pub fn compile_stage(dev: &Device, sc: &mut Scratch, vfetch: u32, si: &VkPipelin
     let nir = match to_nir(dev, si) {
         Ok(nir) => nir,
         Err(r) => {
-            log(MESA_LOG_WARN, format!("borgvk: SPIR-V→NIR failed for stage 0x{:x} ({r})", si.stage));
+            log(MESA_LOG_WARN,
+                format!("borgvk: SPIR-V→NIR failed for stage 0x{:x} ({r})", si.stage));
             return;
         }
     };
@@ -135,7 +144,8 @@ pub fn compile_stage(dev: &Device, sc: &mut Scratch, vfetch: u32, si: &VkPipelin
     match slot {
         Some(slot) => compile_blob(sc, si, vfetch, slot, nir, retry, blend),
         None => unsafe {
-            borgc_compile_nir(nir, null_mut(), 0, null_mut(), 0, -1, null_mut()); // diagnostics only
+            // diagnostics only
+            borgc_compile_nir(nir, null_mut(), 0, null_mut(), 0, -1, null_mut());
         },
     }
     unsafe {
@@ -169,7 +179,8 @@ fn compile_blob(
     let fs = slot == FRAG;
     let out_select = if fs { sc.frag_select as i32 - 1 } else { -1 };
     let (mut len, mut info) = (0, empty_info());
-    unsafe { borgc_compile_nir(nir, sc.shader_blob[slot].data.as_mut_ptr(), BLOB_MAX, &mut len, vfetch, out_select, &mut info) };
+    unsafe { borgc_compile_nir(nir, sc.shader_blob[slot].data.as_mut_ptr(),
+        BLOB_MAX, &mut len, vfetch, out_select, &mut info) };
     let mut used = nir;
     if (len == 0 || len > BLOB_MAX) && !retry.is_null() {
         used = retry;
@@ -188,7 +199,8 @@ fn compile_blob(
             let mut pairs = std::mem::take(&mut sc.tex_pairs);
             lower_tex_slots(sc, retry, &mut pairs);
             sc.tex_pairs = pairs;
-            borgc_compile_nir(retry, sc.shader_blob[slot].data.as_mut_ptr(), BLOB_MAX, &mut len, vfetch, out_select, &mut info);
+            borgc_compile_nir(retry, sc.shader_blob[slot].data.as_mut_ptr(),
+                BLOB_MAX, &mut len, vfetch, out_select, &mut info);
         }
     }
     let b = &mut sc.shader_blob[slot];
@@ -196,12 +208,14 @@ fn compile_blob(
     if len > 0 && len <= BLOB_MAX {
         b.len = len;
         let cdata = match unsafe { ((*used).constant_data as *const u8).as_ref() } {
-            Some(d) => borgc_rs::words(unsafe { std::slice::from_raw_parts(d, (*used).constant_data_size as usize) }),
+            Some(d) => borgc_rs::words(unsafe { std::slice::from_raw_parts(d,
+                (*used).constant_data_size as usize) }),
             None => Vec::new(),
         };
         if cdata.len() > BORGVK_CDATA_MAX as usize {
             b.len = 0;
-            log(MESA_LOG_WARN, format!("borgvk: {kind} shader constant data of {} words not captured", cdata.len()));
+            log(MESA_LOG_WARN, format!(
+                "borgvk: {kind} shader constant data of {} words not captured", cdata.len()));
             return;
         }
         b.ncdata = cdata.len() as u32;
@@ -214,7 +228,8 @@ fn compile_blob(
         log(MESA_LOG_INFO, format!("borgvk: captured {kind} shader blob ({len} bytes) for upload"));
     } else {
         b.len = 0;
-        log(MESA_LOG_WARN, format!("borgvk: {kind} shader blob not captured (size {len}, max {BLOB_MAX})"));
+        log(MESA_LOG_WARN,
+            format!("borgvk: {kind} shader blob not captured (size {len}, max {BLOB_MAX})"));
     }
     sc.stage_pwin[fs as usize] = info.push_window != 0;
     sc.stage_spill[fs as usize] = info.spill_slots > 0;
@@ -224,7 +239,8 @@ fn compile_blob(
 }
 
 /// Compute pipeline: SPIR-V to NIR to borgc's compute backend.
-pub fn compile_compute_stage(dev: &Device, sc: &mut Scratch, si: &VkPipelineShaderStageCreateInfo, p: &mut Pipeline) {
+pub fn compile_compute_stage(dev: &Device, sc: &mut Scratch, si: &VkPipelineShaderStageCreateInfo,
+    p: &mut Pipeline) {
     let nir = match to_nir(dev, si) {
         Ok(nir) => nir,
         Err(r) => {
@@ -237,7 +253,8 @@ pub fn compile_compute_stage(dev: &Device, sc: &mut Scratch, si: &VkPipelineShad
     remap_array_bindings(sc, unsafe { &*nir });
     if let Some(w) = compact_windows(unsafe { &*nir }) {
         if w.len() > p.cs_windows.len() {
-            log(MESA_LOG_WARN, format!("borgvk: compute shader uses {} descriptors, the last are unbound", w.len()));
+            log(MESA_LOG_WARN, format!(
+                "borgvk: compute shader uses {} descriptors, the last are unbound", w.len()));
         }
         let n = w.len().min(p.cs_windows.len());
         p.cs_windows[..n].copy_from_slice(&w[..n]);
@@ -258,6 +275,7 @@ pub fn compile_compute_stage(dev: &Device, sc: &mut Scratch, si: &VkPipelineShad
     p.cs_ok = rc == 0;
     p.set_base = set_base(sc);
     let what = if rc == 0 { "compiled" } else { "REFUSED" };
-    log(MESA_LOG_INFO, format!("borgvk: compute shader {what} ({} words, {} presets)", p.cs_nwords, p.cs_nregs));
+    log(MESA_LOG_INFO, format!("borgvk: compute shader {what} ({} words, {} presets)",
+        p.cs_nwords, p.cs_nregs));
     unsafe { ralloc_free(nir.cast()) };
 }

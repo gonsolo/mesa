@@ -32,7 +32,8 @@ pub struct Device {
 }
 
 /// The lowering options of a compile with none set.
-pub const NO_LOWER_OPTS: borg_lower_opts = borg_lower_opts { vertex_pull: null(), front_always: false, vertex_remat: false, no_flatten: false };
+pub const NO_LOWER_OPTS: borg_lower_opts = borg_lower_opts { vertex_pull: null(),
+    front_always: false, vertex_remat: false, no_flatten: false };
 
 /// What pipeline creation compiles into, and draws and submits upload from.
 pub struct Scratch {
@@ -49,7 +50,8 @@ pub struct Scratch {
     pub frag_sample_mask: bool, // the fragment shader writes gl_SampleMask
     pub frag_tex_binding: i32,
     pub vert_tex_binding: i32,
-    pub tex_pairs: Vec<[u8; 2]>, // the pipeline's descriptor indices: texture and sampler flat slots
+    // the pipeline's descriptor indices: texture and sampler flat slots
+    pub tex_pairs: Vec<[u8; 2]>,
     pub frag_select: u32, // 1 + the colour output the fragment shader keeps; 0 keeps all
     pub frag_sample: i32, // a per-sample pipeline's gl_SampleID; -1 otherwise
     pub frag_reads_sample_id: bool,
@@ -118,7 +120,8 @@ extern "C" {
 }
 
 fn error(r: VkResult) -> VkResult {
-    unsafe { __vk_errorf(null(), r, concat!(file!(), "\0").as_ptr().cast(), line!() as i32, null()) }
+    unsafe { __vk_errorf(null(), r, concat!(file!(), "\0").as_ptr().cast(),
+        line!() as i32, null()) }
 }
 
 // The runtime keeps a pointer to it.
@@ -158,7 +161,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    unsafe fn borgvk_EnumerateInstanceExtensionProperties(layer: *const c_char, count: *mut u32, props: *mut VkExtensionProperties) -> VkResult {
+    unsafe fn borgvk_EnumerateInstanceExtensionProperties(layer: *const c_char,
+        count: *mut u32, props: *mut VkExtensionProperties) -> VkResult {
         if !layer.is_null() {
             return error(VK_ERROR_LAYER_NOT_PRESENT);
         }
@@ -167,7 +171,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_EnumerateInstanceLayerProperties(count: &mut u32, props: *mut VkLayerProperties) -> VkResult {
+    fn borgvk_EnumerateInstanceLayerProperties(count: &mut u32,
+        props: *mut VkLayerProperties) -> VkResult {
         if props.is_null() {
             *count = 0;
             return VK_SUCCESS;
@@ -177,23 +182,28 @@ entrypoint! {
 }
 
 entrypoint! {
-    unsafe fn borgvk_CreateInstance(info: *const VkInstanceCreateInfo, alloc: *const VkAllocationCallbacks, out: *mut VkInstance) -> VkResult {
+    unsafe fn borgvk_CreateInstance(info: *const VkInstanceCreateInfo,
+        alloc: *const VkAllocationCallbacks, out: *mut VkInstance) -> VkResult {
         // A Vulkan 1.0 implementation rejects a newer requested version.
         if let Some(app) = (*info).pApplicationInfo.as_ref().filter(|a| a.apiVersion != 0) {
             let major = |v: u32| v >> 22 & 0x7f;
             let minor = |v: u32| v >> 12 & 0x3ff;
-            if major(app.apiVersion) != major(API_VERSION) || minor(app.apiVersion) > minor(API_VERSION) {
+            if major(app.apiVersion) != major(API_VERSION)
+                || minor(app.apiVersion) > minor(API_VERSION) {
                 return error(VK_ERROR_INCOMPATIBLE_DRIVER);
             }
         }
         let alloc = if alloc.is_null() { vk_default_allocator() } else { alloc };
-        let Some(inst) = allocate::<Instance>(|n| vk_zalloc(alloc, n, 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE)) else {
+        let Some(inst) = allocate::<Instance>(|n| vk_zalloc(alloc,
+            n, 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE)) else {
             return error(VK_ERROR_OUT_OF_HOST_MEMORY);
         };
         let mut inst = Owned::new(inst, |i| vk_free(alloc, std::ptr::from_mut(i).cast()));
         let mut dispatch: vk_instance_dispatch_table = std::mem::zeroed();
-        vk_instance_dispatch_table_from_entrypoints(&mut dispatch, &borgvk_instance_entrypoints, true);
-        vk_instance_dispatch_table_from_entrypoints(&mut dispatch, &wsi_instance_entrypoints, false);
+        vk_instance_dispatch_table_from_entrypoints(&mut dispatch,
+            &borgvk_instance_entrypoints, true);
+        vk_instance_dispatch_table_from_entrypoints(&mut dispatch,
+            &wsi_instance_entrypoints, false);
         let r = vk_instance_init(&mut inst.vk, &*INSTANCE_EXTENSIONS, &dispatch, info, alloc);
         if r != VK_SUCCESS {
             return error(r);
@@ -206,7 +216,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_DestroyInstance(instance: Option<&mut Instance>, _alloc: *const VkAllocationCallbacks) {
+    fn borgvk_DestroyInstance(instance: Option<&mut Instance>,
+        _alloc: *const VkAllocationCallbacks) {
         let Some(i) = instance else { return };
         unsafe {
             vk_instance_finish(&mut i.vk);
@@ -218,8 +229,10 @@ entrypoint! {
 /// The body of the vkCmd* entries borgvk does not implement, for replay.
 unsafe extern "C" fn noop_cmd() {}
 
-// The common CmdSetDepthBias goes through the device's table, which records: replay calls 2EXT itself.
-unsafe extern "C" fn replay_set_depth_bias(cb: VkCommandBuffer, constant: f32, clamp: f32, slope: f32) {
+// The common CmdSetDepthBias goes through the device's table, which records: replay calls 2EXT
+// itself.
+unsafe extern "C" fn replay_set_depth_bias(cb: VkCommandBuffer, constant: f32,
+    clamp: f32, slope: f32) {
     let i = VkDepthBiasInfoEXT {
         sType: VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT,
         pNext: null(),
@@ -231,12 +244,17 @@ unsafe extern "C" fn replay_set_depth_bias(cb: VkCommandBuffer, constant: f32, c
 }
 
 entrypoint! {
-    unsafe fn borgvk_CreateDevice(physical_device: VkPhysicalDevice, info: *const VkDeviceCreateInfo, alloc: *const VkAllocationCallbacks, out: *mut VkDevice) -> VkResult {
+    unsafe fn borgvk_CreateDevice(physical_device: VkPhysicalDevice,
+        info: *const VkDeviceCreateInfo, alloc: *const VkAllocationCallbacks,
+        out: *mut VkDevice) -> VkResult {
         let pdev = physical_device.get().unwrap();
         for s in chain((*info).pNext.cast_mut()) {
             let unsupported = match (*s).sType {
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES => (*s.cast::<VkPhysicalDeviceProtectedMemoryFeatures>()).protectedMemory != 0,
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES => (*s.cast::<VkPhysicalDeviceShaderDrawParametersFeatures>()).shaderDrawParameters != 0,
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES =>
+                    (*s.cast::<VkPhysicalDeviceProtectedMemoryFeatures>()).protectedMemory != 0,
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES =>
+                    (*s.cast::<VkPhysicalDeviceShaderDrawParametersFeatures>())
+                        .shaderDrawParameters != 0,
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES => {
                     let v = &*s.cast::<VkPhysicalDeviceVulkan11Features>();
                     v.protectedMemory != 0 || v.shaderDrawParameters != 0
@@ -248,7 +266,8 @@ entrypoint! {
             }
         }
         let ialloc = &(*pdev.vk.instance).alloc;
-        let d = vk_zalloc2(ialloc, alloc, size_of::<Device>(), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE).cast::<Device>();
+        let d = vk_zalloc2(ialloc, alloc, size_of::<Device>(), 8,
+            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE).cast::<Device>();
         if d.is_null() {
             return vk_error!(pdev, VK_ERROR_OUT_OF_HOST_MEMORY).0;
         }
@@ -265,12 +284,14 @@ entrypoint! {
             ($($n:ident),*) => { $(rec.$n = e.$n;)* };
         }
         record!(
-            CmdPushConstants, CmdBeginRendering, CmdEndRendering, CmdClearAttachments, CmdClearColorImage,
-            CmdClearDepthStencilImage, CmdBlitImage, CmdBlitImage2, CmdCopyBuffer, CmdCopyBuffer2, CmdCopyBufferToImage,
-            CmdCopyBufferToImage2, CmdCopyImage, CmdCopyImage2, CmdCopyImageToBuffer, CmdCopyImageToBuffer2,
-            CmdResolveImage, CmdResolveImage2, CmdFillBuffer, CmdUpdateBuffer, CmdSetEvent, CmdResetEvent, CmdSetEvent2,
-            CmdResetEvent2, CmdBindPipeline, CmdBindVertexBuffers, CmdBindDescriptorSets, CmdDraw, CmdDrawIndexed,
-            CmdBindIndexBuffer, CmdDispatch, CmdDispatchIndirect, CmdDrawIndirect, CmdDrawIndexedIndirect, CmdBeginQuery,
+            CmdPushConstants, CmdBeginRendering, CmdEndRendering, CmdClearAttachments,
+            CmdClearColorImage, CmdClearDepthStencilImage, CmdBlitImage, CmdBlitImage2,
+            CmdCopyBuffer, CmdCopyBuffer2, CmdCopyBufferToImage, CmdCopyBufferToImage2,
+            CmdCopyImage, CmdCopyImage2, CmdCopyImageToBuffer, CmdCopyImageToBuffer2,
+            CmdResolveImage, CmdResolveImage2, CmdFillBuffer, CmdUpdateBuffer, CmdSetEvent,
+            CmdResetEvent, CmdSetEvent2, CmdResetEvent2, CmdBindPipeline, CmdBindVertexBuffers,
+            CmdBindDescriptorSets, CmdDraw, CmdDrawIndexed, CmdBindIndexBuffer, CmdDispatch,
+            CmdDispatchIndirect, CmdDrawIndirect, CmdDrawIndexedIndirect, CmdBeginQuery,
             CmdEndQuery, CmdResetQueryPool, CmdCopyQueryPoolResults
         );
         crate::record::install(&mut rec);
@@ -282,7 +303,8 @@ entrypoint! {
         vk_device_dispatch_table_from_entrypoints(&mut dt, &vk_common_device_entrypoints, false);
 
         // Replay of a recorded queue: borgvk's own entry points, no-ops for the rest.
-        vk_device_dispatch_table_from_entrypoints(&mut d.cmd_dispatch, &borgvk_device_entrypoints, true);
+        vk_device_dispatch_table_from_entrypoints(&mut d.cmd_dispatch,
+            &borgvk_device_entrypoints, true);
         let cd = &mut d.cmd_dispatch;
         cd.CmdExecuteCommands = Some(crate::record::replay_execute_commands);
         // Dynamic state goes to the command buffer's vk_dynamic_graphics_state, which draws read.
@@ -290,10 +312,13 @@ entrypoint! {
         (cd.CmdSetViewport, cd.CmdSetScissor, cd.CmdSetLineWidth, cd.CmdSetBlendConstants) =
             (vc.CmdSetViewport, vc.CmdSetScissor, vc.CmdSetLineWidth, vc.CmdSetBlendConstants);
         cd.CmdSetDepthBias = Some(replay_set_depth_bias);
-        (cd.CmdSetDepthBounds, cd.CmdSetStencilCompareMask, cd.CmdSetStencilWriteMask, cd.CmdSetStencilReference) =
-            (vc.CmdSetDepthBounds, vc.CmdSetStencilCompareMask, vc.CmdSetStencilWriteMask, vc.CmdSetStencilReference);
+        (cd.CmdSetDepthBounds, cd.CmdSetStencilCompareMask, cd.CmdSetStencilWriteMask,
+            cd.CmdSetStencilReference) =
+            (vc.CmdSetDepthBounds, vc.CmdSetStencilCompareMask, vc.CmdSetStencilWriteMask,
+                vc.CmdSetStencilReference);
         let n = size_of::<vk_device_dispatch_table>() / size_of::<*const c_void>();
-        let slots = std::slice::from_raw_parts_mut(std::ptr::from_mut(&mut d.cmd_dispatch).cast::<*const c_void>(), n);
+        let slots = std::slice::from_raw_parts_mut(std::ptr::from_mut(&mut d.cmd_dispatch)
+            .cast::<*const c_void>(), n);
         for s in slots.iter_mut().filter(|s| s.is_null()) {
             *s = noop_cmd as *const c_void;
         }
@@ -335,7 +360,8 @@ entrypoint! {
 /// # Safety
 /// `name` is a C string; `instance` is null or a borgvk instance.
 #[no_mangle]
-pub unsafe extern "C" fn borgvk_GetInstanceProcAddr(instance: VkInstance, name: *const c_char) -> PFN_vkVoidFunction {
+pub unsafe extern "C" fn borgvk_GetInstanceProcAddr(instance: VkInstance,
+    name: *const c_char) -> PFN_vkVoidFunction {
     let vk = unsafe { instance.get() }.map_or(std::ptr::null_mut(), |i| &mut i.vk);
     unsafe { vk_instance_get_proc_addr(vk, &borgvk_instance_entrypoints, name) }
 }
@@ -343,6 +369,7 @@ pub unsafe extern "C" fn borgvk_GetInstanceProcAddr(instance: VkInstance, name: 
 /// # Safety
 /// As `borgvk_GetInstanceProcAddr`.
 #[no_mangle]
-pub unsafe extern "C" fn vk_icdGetInstanceProcAddr(instance: VkInstance, name: *const c_char) -> PFN_vkVoidFunction {
+pub unsafe extern "C" fn vk_icdGetInstanceProcAddr(instance: VkInstance,
+    name: *const c_char) -> PFN_vkVoidFunction {
     unsafe { borgvk_GetInstanceProcAddr(instance, name) }
 }

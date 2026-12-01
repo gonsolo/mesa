@@ -40,7 +40,8 @@ pub fn hash_image(h: u64, img: Option<&Image>) -> u64 {
 
 pub fn borgvk_corpus_log(kind: std::ffi::c_char, key: u64, content: u64) {
     if let Some(mut f) = file() {
-        let _ = f.write_all(format!("{} {key:016x} {content:016x}\n", kind as u8 as char).as_bytes());
+        let _ = f.write_all(format!("{} {key:016x} {content:016x}\n",
+            kind as u8 as char).as_bytes());
     }
 }
 

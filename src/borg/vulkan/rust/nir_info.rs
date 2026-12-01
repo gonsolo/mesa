@@ -43,7 +43,8 @@ fn mask_of(nir: &nir_shader, want: impl Fn(&nir_intrinsic_instr) -> bool) -> u12
                     mask |= 1u128.wrapping_shl(r.get_const_index(NIR_INTRINSIC_BINDING));
                     break;
                 }
-                d = (r.intrinsic == nir_intrinsic_load_vulkan_descriptor).then(|| r.get_src(0).as_def());
+                d = (r.intrinsic == nir_intrinsic_load_vulkan_descriptor)
+                    .then(|| r.get_src(0).as_def());
             } else {
                 break;
             }
@@ -66,7 +67,9 @@ fn slots(var: &nir_variable) -> u64 {
 /// The varying slots a fragment shader reads flat.
 pub fn flat_inputs(nir: &nir_shader) -> u64 {
     nir.iter_variables()
-        .filter(|v| v.data.mode() == nir_var_shader_in && v.data.location >= VARYING_SLOT_VAR0 as i32 && v.data.interpolation() == INTERP_MODE_FLAT)
+        .filter(|v| v.data.mode() == nir_var_shader_in
+            && v.data.location >= VARYING_SLOT_VAR0 as i32
+            && v.data.interpolation() == INTERP_MODE_FLAT)
         .fold(0, |m, v| m | slots(v))
 }
 

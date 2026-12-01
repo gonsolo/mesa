@@ -56,7 +56,8 @@ def structs(root):
     out = {}
     for t in root.iter('type'):
         if t.get('category') in ('struct', 'union') and t.get('api', 'vulkan') != 'vulkansc':
-            out[t.get('name')] = {m.findtext('name'): m for m in t.findall('member') if m.get('api', 'vulkan') != 'vulkansc'}
+            out[t.get('name')] = {m.findtext('name'): m for m in t.findall('member')
+                                  if m.get('api', 'vulkan') != 'vulkansc'}
     return out
 
 
@@ -91,7 +92,8 @@ def signatures(paths):
 
 def check(rust, p, last_u32):
     if re.match(r'&(mut )?\[', rust):
-        return None if p['len'] == last_u32 else f'its length is {p["len"]}, the last u32 before it {last_u32}'
+        return None if p['len'] == last_u32 else \
+            f'its length is {p["len"]}, the last u32 before it {last_u32}'
     mut = re.match(r'(Option<)?&mut ', rust)
     ref = re.match(r'(Option<)?&', rust)
     if mut and p['pointer'] and p['const']:

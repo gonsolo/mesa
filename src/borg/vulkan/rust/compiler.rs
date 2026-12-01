@@ -37,7 +37,8 @@ pub fn set_map(pl: &vk_pipeline_layout, s: usize) -> Option<&DescMap> {
     Some(unsafe { &(*l.cast::<DescriptorSetLayout>()).map })
 }
 
-/// The first flat descriptor slot of each of the first four sets; NO_SET for a set the layout lacks.
+/// The first flat descriptor slot of each of the first four sets; NO_SET for a set the layout
+/// lacks.
 #[cfg(borgc)]
 pub fn set_base(sc: &Scratch) -> [u8; 4] {
     let Some(pl) = compile_layout(sc) else {
@@ -61,7 +62,8 @@ pub fn set_base(_sc: &Scratch) -> [u8; 4] {
 }
 
 #[cfg(not(borgc))]
-pub fn compile_stage(_dev: &Device, sc: &mut Scratch, vfetch: u32, si: &VkPipelineShaderStageCreateInfo) {
+pub fn compile_stage(_dev: &Device, sc: &mut Scratch, vfetch: u32,
+    si: &VkPipelineShaderStageCreateInfo) {
     let slot = match si.stage {
         VK_SHADER_STAGE_VERTEX_BIT => BORGVK_STAGE_VERT,
         VK_SHADER_STAGE_FRAGMENT_BIT => BORGVK_STAGE_FRAG,
@@ -74,11 +76,13 @@ pub fn compile_stage(_dev: &Device, sc: &mut Scratch, vfetch: u32, si: &VkPipeli
         return;
     }
     sc.shader_blob[slot].len = 0;
-    crate::util::log(crate::util::MESA_LOG_WARN, "borgvk: shader not in the cache and no compiler in this build".into());
+    crate::util::log(crate::util::MESA_LOG_WARN,
+        "borgvk: shader not in the cache and no compiler in this build".into());
 }
 
 #[cfg(not(borgc))]
-pub fn compile_compute_stage(_dev: &Device, _sc: &mut Scratch, _si: &VkPipelineShaderStageCreateInfo, pipeline: &mut Pipeline) {
+pub fn compile_compute_stage(_dev: &Device, _sc: &mut Scratch,
+    _si: &VkPipelineShaderStageCreateInfo, pipeline: &mut Pipeline) {
     pipeline.cs_ok = false;
 }
 

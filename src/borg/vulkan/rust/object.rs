@@ -19,7 +19,8 @@ pub unsafe trait Zeroed: Sized {}
 ///
 /// # Safety
 /// `alloc` returns null or zeroed memory of the size it is given, aligned for `T`.
-pub unsafe fn allocate<'a, T: Zeroed>(alloc: impl FnOnce(usize) -> *mut c_void) -> Option<&'a mut T> {
+pub unsafe fn allocate<'a, T: Zeroed>(alloc: impl FnOnce(usize) -> *mut c_void) ->
+    Option<&'a mut T> {
     unsafe { alloc(size_of::<T>()).cast::<T>().as_mut() }
 }
 
@@ -86,7 +87,8 @@ impl VkBuf {
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        if self.ptr.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
+        if self.ptr.is_null() { &[] }
+            else { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
     }
 
     /// Appends `data`; false if the allocator fails.
@@ -96,7 +98,8 @@ impl VkBuf {
         }
         if self.len + data.len() > self.cap {
             let cap = (self.cap * 2).max(self.len + data.len()).max(4096);
-            let p = unsafe { vk_realloc(self.callbacks(), self.ptr.cast(), cap, 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT) };
+            let p = unsafe { vk_realloc(self.callbacks(), self.ptr.cast(),
+                cap, 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT) };
             if p.is_null() {
                 return false;
             }

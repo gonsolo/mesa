@@ -27,15 +27,19 @@ impl Event {
 unsafe impl Zeroed for Event {}
 
 entrypoint! {
-    fn borgvk_CreateEvent(device: &Device, _info: *const VkEventCreateInfo, alloc: *const VkAllocationCallbacks, out: &mut VkEvent) -> Result<(), VkError> {
-        let e = unsafe { allocate::<Event>(|n| vk_object_zalloc(device.vk_ptr(), alloc, n, VK_OBJECT_TYPE_EVENT)) };
-        *out = VkEvent::from_object(e.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?);
+    fn borgvk_CreateEvent(device: &Device, _info: *const VkEventCreateInfo,
+        alloc: *const VkAllocationCallbacks, out: &mut VkEvent) -> Result<(), VkError> {
+        let e = unsafe { allocate::<Event>(|n| vk_object_zalloc(device.vk_ptr(),
+            alloc, n, VK_OBJECT_TYPE_EVENT)) };
+        *out = VkEvent::from_object(e.ok_or_else(|| vk_error!(device,
+            VK_ERROR_OUT_OF_HOST_MEMORY))?);
         Ok(())
     }
 }
 
 entrypoint! {
-    fn borgvk_DestroyEvent(device: &Device, event: Option<&mut Event>, alloc: *const VkAllocationCallbacks) {
+    fn borgvk_DestroyEvent(device: &Device, event: Option<&mut Event>,
+        alloc: *const VkAllocationCallbacks) {
         if let Some(e) = event {
             unsafe { vk_object_free(device.vk_ptr(), alloc, std::ptr::from_mut(e).cast()) };
         }
@@ -64,7 +68,8 @@ entrypoint! {
 
 // Commands set events when they are recorded.
 entrypoint! {
-    fn borgvk_CmdSetEvent(_cmd: VkCommandBuffer, event: Option<&Event>, _stages: VkPipelineStageFlags) {
+    fn borgvk_CmdSetEvent(_cmd: VkCommandBuffer, event: Option<&Event>,
+        _stages: VkPipelineStageFlags) {
         if let Some(e) = event {
             e.store(true);
         }
@@ -72,7 +77,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdResetEvent(_cmd: VkCommandBuffer, event: Option<&Event>, _stages: VkPipelineStageFlags) {
+    fn borgvk_CmdResetEvent(_cmd: VkCommandBuffer, event: Option<&Event>,
+        _stages: VkPipelineStageFlags) {
         if let Some(e) = event {
             e.store(false);
         }
@@ -80,7 +86,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdSetEvent2(_cmd: VkCommandBuffer, event: Option<&Event>, _dep: *const VkDependencyInfo) {
+    fn borgvk_CmdSetEvent2(_cmd: VkCommandBuffer, event: Option<&Event>,
+        _dep: *const VkDependencyInfo) {
         if let Some(e) = event {
             e.store(true);
         }
@@ -88,7 +95,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CmdResetEvent2(_cmd: VkCommandBuffer, event: Option<&Event>, _stages: VkPipelineStageFlags2) {
+    fn borgvk_CmdResetEvent2(_cmd: VkCommandBuffer, event: Option<&Event>,
+        _stages: VkPipelineStageFlags2) {
         if let Some(e) = event {
             e.store(false);
         }

@@ -9,10 +9,16 @@ use crate::ffi::*;
 members! {
     trait CopyBufferInfo for VkCopyBufferInfo2 { regions: pRegions[regionCount] -> VkBufferCopy2 }
     trait CopyImageInfo for VkCopyImageInfo2 { regions: pRegions[regionCount] -> VkImageCopy2 }
-    trait CopyBufferToImageInfo for VkCopyBufferToImageInfo2 { regions: pRegions[regionCount] -> VkBufferImageCopy2 }
-    trait CopyImageToBufferInfo for VkCopyImageToBufferInfo2 { regions: pRegions[regionCount] -> VkBufferImageCopy2 }
+    trait CopyBufferToImageInfo for VkCopyBufferToImageInfo2 {
+        regions: pRegions[regionCount] -> VkBufferImageCopy2
+    }
+    trait CopyImageToBufferInfo for VkCopyImageToBufferInfo2 {
+        regions: pRegions[regionCount] -> VkBufferImageCopy2
+    }
     trait BlitImageInfo for VkBlitImageInfo2 { regions: pRegions[regionCount] -> VkImageBlit2 }
-    trait ResolveImageInfo for VkResolveImageInfo2 { regions: pRegions[regionCount] -> VkImageResolve2 }
+    trait ResolveImageInfo for VkResolveImageInfo2 {
+        regions: pRegions[regionCount] -> VkImageResolve2
+    }
 
     trait RenderingInfo for VkRenderingInfo {
         color_attachments: pColorAttachments[colorAttachmentCount] -> VkRenderingAttachmentInfo,
@@ -21,16 +27,24 @@ members! {
     }
 
     trait VertexInputState for VkPipelineVertexInputStateCreateInfo {
-        bindings: pVertexBindingDescriptions[vertexBindingDescriptionCount] -> VkVertexInputBindingDescription,
-        attributes: pVertexAttributeDescriptions[vertexAttributeDescriptionCount] -> VkVertexInputAttributeDescription,
+        bindings: pVertexBindingDescriptions[vertexBindingDescriptionCount] ->
+            VkVertexInputBindingDescription,
+        attributes: pVertexAttributeDescriptions[vertexAttributeDescriptionCount] ->
+            VkVertexInputAttributeDescription,
     }
     trait ColorBlendState for VkPipelineColorBlendStateCreateInfo {
         attachments: pAttachments[attachmentCount] -> VkPipelineColorBlendAttachmentState,
     }
-    trait DynamicState for VkPipelineDynamicStateCreateInfo { dynamic_states: pDynamicStates[dynamicStateCount] -> VkDynamicState }
-    trait GraphicsPipelineCreateInfo for VkGraphicsPipelineCreateInfo { dynamic_state: pDynamicState -> VkPipelineDynamicStateCreateInfo }
+    trait DynamicState for VkPipelineDynamicStateCreateInfo {
+        dynamic_states: pDynamicStates[dynamicStateCount] -> VkDynamicState
+    }
+    trait GraphicsPipelineCreateInfo for VkGraphicsPipelineCreateInfo {
+        dynamic_state: pDynamicState -> VkPipelineDynamicStateCreateInfo
+    }
 
-    trait DescriptorSetLayoutCreateInfo for VkDescriptorSetLayoutCreateInfo { bindings: pBindings[bindingCount] -> VkDescriptorSetLayoutBinding }
+    trait DescriptorSetLayoutCreateInfo for VkDescriptorSetLayoutCreateInfo {
+        bindings: pBindings[bindingCount] -> VkDescriptorSetLayoutBinding
+    }
 }
 
 // The clear unions: every member is plain data of the union's size, so any of them may be read.

@@ -16,12 +16,14 @@ pub fn remap_array_bindings(sc: &Scratch, nir: &nir_shader) {
         return;
     };
     let base = set_base(sc);
-    let intrs = nir.iter_functions().filter_map(|f| f.get_impl()).flat_map(|i| i.iter_blocks()).flat_map(|b| b.iter_instr_list());
+    let intrs = nir.iter_functions().filter_map(|f| f.get_impl())
+        .flat_map(|i| i.iter_blocks()).flat_map(|b| b.iter_instr_list());
     for intr in intrs.filter_map(|i| i.as_intrinsic()) {
         if intr.intrinsic != nir_intrinsic_vulkan_resource_index {
             continue;
         }
-        let (set, binding) = (intr.get_const_index(NIR_INTRINSIC_DESC_SET), intr.get_const_index(NIR_INTRINSIC_BINDING));
+        let (set, binding) = (intr.get_const_index(NIR_INTRINSIC_DESC_SET),
+            intr.get_const_index(NIR_INTRINSIC_BINDING));
         let src = *intr.get_src(0);
         let is_const = unsafe { nir_src_is_const(src) };
         let elem = if is_const { (unsafe { nir_src_as_uint(src) }) as u32 } else { 0 };
@@ -39,13 +41,15 @@ pub fn remap_array_bindings(sc: &Scratch, nir: &nir_shader) {
 /// Numbers a compute shader's windows by use, so that unused descriptors take none: the flat
 /// slots in window order, or None when a run-time array index needs them in sequence.
 pub fn compact_windows(nir: &nir_shader) -> Option<Vec<u8>> {
-    let res: Vec<_> = nir.iter_functions().filter_map(|f| f.get_impl()).flat_map(|i| i.iter_blocks())
+    let res: Vec<_> = nir.iter_functions().filter_map(|f| f.get_impl())
+        .flat_map(|i| i.iter_blocks())
         .flat_map(|b| b.iter_instr_list()).filter_map(|i| i.as_intrinsic())
         .filter(|i| i.intrinsic == nir_intrinsic_vulkan_resource_index).collect();
     if !res.iter().all(|i| unsafe { nir_src_is_const(*i.get_src(0)) }) {
         return None;
     }
-    let mut used: Vec<u8> = res.iter().map(|i| i.get_const_index(NIR_INTRINSIC_BINDING) as u8).collect();
+    let mut used: Vec<u8> =
+        res.iter().map(|i| i.get_const_index(NIR_INTRINSIC_BINDING) as u8).collect();
     used.sort_unstable();
     used.dedup();
     for i in &res {
@@ -55,7 +59,8 @@ pub fn compact_windows(nir: &nir_shader) -> Option<Vec<u8>> {
     Some(used)
 }
 
-fn flat_slot(pl: &vk_pipeline_layout, base: &[u8; 4], set: u32, binding: u32, elem: u32) -> Option<u32> {
+fn flat_slot(pl: &vk_pipeline_layout, base: &[u8; 4], set: u32,
+    binding: u32, elem: u32) -> Option<u32> {
     if set >= pl.set_count || set >= 4 {
         return None;
     }
@@ -68,7 +73,8 @@ fn flat_slot(pl: &vk_pipeline_layout, base: &[u8; 4], set: u32, binding: u32, el
 
 /// The flat slot of a texture or sampler deref, the run-time element of an array and the slots it
 /// may reach.
-fn deref_slot(pl: &vk_pipeline_layout, base: &[u8; 4], src: nir_src) -> Option<(u32, Option<*mut nir_def>, u32)> {
+fn deref_slot(pl: &vk_pipeline_layout, base: &[u8; 4],
+    src: nir_src) -> Option<(u32, Option<*mut nir_def>, u32)> {
     let d = unsafe { &*nir_src_as_deref(src) };
     let (elem, dynamic) = if d.deref_type == nir_deref_type_var {
         (0, None)
@@ -115,7 +121,8 @@ pub fn lower_tex_slots(sc: &Scratch, nir: *mut nir_shader, pairs: &mut Vec<[u8; 
             i if i < 0 => None,
             i => Some(tex.get_src(i as usize).src),
         };
-        let Some((ft, tdyn, tn)) = src(nir_tex_src_texture_deref).and_then(|s| deref_slot(pl, &base, s)) else {
+        let Some((ft, tdyn, tn)) = src(nir_tex_src_texture_deref)
+            .and_then(|s| deref_slot(pl, &base, s)) else {
             continue;
         };
         let (fs, sdyn, sn) = match src(nir_tex_src_sampler_deref) {
@@ -125,7 +132,8 @@ pub fn lower_tex_slots(sc: &Scratch, nir: *mut nir_shader, pairs: &mut Vec<[u8; 
             },
             None => (ft, tdyn, tn),
         };
-        let want: Vec<[u8; 2]> = (0..tn.max(sn)).map(|k| [(ft + k.min(tn - 1)) as u8, (fs + k.min(sn - 1)) as u8]).collect();
+        let want: Vec<[u8; 2]> = (0..tn.max(sn))
+            .map(|k| [(ft + k.min(tn - 1)) as u8, (fs + k.min(sn - 1)) as u8]).collect();
         let k = match pairs.windows(want.len()).position(|w| w == &want[..]) {
             Some(k) => k,
             None if pairs.len() + want.len() <= BORGVK_TEX_PAIRS => {
@@ -154,9 +162,10 @@ pub fn lower_tex_slots(sc: &Scratch, nir: *mut nir_shader, pairs: &mut Vec<[u8; 
 /// units. Inputs of per-vertex attributes come from BORGVK_LINE_OTHER slots in the copy.
 pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
     use crate::ffi::{
-        nir_after_impl, nir_bcsel, nir_before_impl, nir_build_call, nir_builder_at, nir_channel, nir_channels,
-        nir_fabs, nir_fadd, nir_fdiv, nir_fge, nir_fmul, nir_fsub, nir_function_set_impl, nir_imm_float,
-        nir_load_var, nir_progress, nir_store_var, nir_trim_vector, nir_vec4, BORGVK_LINE_OTHER, BORGVK_LINE_SLOT,
+        nir_after_impl, nir_bcsel, nir_before_impl, nir_build_call, nir_builder_at, nir_channel,
+        nir_channels, nir_fabs, nir_fadd, nir_fdiv, nir_fge, nir_fmul, nir_fsub,
+        nir_function_set_impl, nir_imm_float, nir_load_var, nir_progress, nir_store_var,
+        nir_trim_vector, nir_vec4, BORGVK_LINE_OTHER, BORGVK_LINE_SLOT,
     };
     unsafe {
         let pos = nir_find_variable_with_location(nir, nir_var_shader_out, VARYING_SLOT_POS);
@@ -194,7 +203,9 @@ pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
                 continue;
             }
             (*d).__bindgen_anon_1.var = *remap.entry(v).or_insert_with(|| {
-                let n = nir_variable_create(nir, if is_in { nir_var_shader_in } else { nir_var_shader_temp }, (*v).type_, c"line_end".as_ptr());
+                let n = nir_variable_create(nir,
+                    if is_in { nir_var_shader_in } else { nir_var_shader_temp },
+                    (*v).type_, c"line_end".as_ptr());
                 if is_in {
                     (*n).data = (*v).data;
                     (*n).data.location = (*v).data.location + BORGVK_LINE_OTHER as i32;
@@ -211,7 +222,8 @@ pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
         let mut b = nir_builder_at(nir_before_impl(imp));
         nir_build_call(&mut b, f, 0, std::ptr::null_mut());
         b.cursor = nir_after_impl(imp);
-        let (a, o, l) = (nir_load_var(&mut b, own), nir_load_var(&mut b, other), nir_load_var(&mut b, line));
+        let (a, o, l) = (nir_load_var(&mut b, own), nir_load_var(&mut b, other),
+            nir_load_var(&mut b, line));
         // The builder calls in the order GCC emitted the C version's nested arguments: right to
         // left, so the instructions come out in the same order.
         let aw = nir_channel(&mut b, a, 3);

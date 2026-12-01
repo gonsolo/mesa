@@ -79,7 +79,8 @@ unsafe extern "C" fn wait_many(
         if now >= abs_timeout {
             return VK_TIMEOUT;
         }
-        g = COND.wait_timeout(g, Duration::from_nanos(abs_timeout - now)).unwrap_or_else(|e| e.into_inner()).0;
+        g = COND.wait_timeout(g, Duration::from_nanos(abs_timeout - now))
+            .unwrap_or_else(|e| e.into_inner()).0;
     }
 }
 

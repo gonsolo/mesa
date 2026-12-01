@@ -72,7 +72,8 @@ impl<'a> Host<'a> {
         let m = mem.filter(|m| !m.map.is_null())?;
         driver_access(m);
         let off = offset as usize;
-        Some(Host { base: m.map.cast::<u8>().wrapping_add(off), len: m.size.saturating_sub(off), mem: PhantomData })
+        Some(Host { base: m.map.cast::<u8>().wrapping_add(off), len: m.size.saturating_sub(off),
+            mem: PhantomData })
     }
 
     pub const fn empty() -> Self {
@@ -121,7 +122,8 @@ impl<'a> Host<'a> {
         let Some(p) = self.ptr(off, pattern.len().saturating_mul(count)) else { return false };
         touch();
         for i in 0..count {
-            unsafe { std::ptr::copy_nonoverlapping(pattern.as_ptr(), p.add(i * pattern.len()), pattern.len()) };
+            unsafe { std::ptr::copy_nonoverlapping(pattern.as_ptr(),
+                p.add(i * pattern.len()), pattern.len()) };
         }
         true
     }
@@ -205,7 +207,8 @@ fn back(dev: &Device, size: usize, export: bool) -> Result<(*mut c_void, u32, u3
         gem_close(fd, create.handle);
         return Err(VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
-    let map = unsafe { mmap(null_mut(), size, (PROT_READ | PROT_WRITE) as i32, MAP_SHARED as i32, fd, m.offset as i64) };
+    let map = unsafe { mmap(null_mut(), size, (PROT_READ | PROT_WRITE) as i32,
+        MAP_SHARED as i32, fd, m.offset as i64) };
     if map as isize == -1 {
         gem_close(fd, create.handle);
         return Err(VK_ERROR_OUT_OF_HOST_MEMORY);
@@ -213,17 +216,23 @@ fn back(dev: &Device, size: usize, export: bool) -> Result<(*mut c_void, u32, u3
     Ok((map, create.handle, create.gpu))
 }
 
-pointee!(VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryFdPropertiesKHR, VkMemoryMapInfo, VkBufferCreateInfo, VkBufferViewCreateInfo, VkDeviceBufferMemoryRequirements, VkMemoryRequirements2, *mut c_void);
+pointee!(VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryFdPropertiesKHR,
+    VkMemoryMapInfo, VkBufferCreateInfo, VkBufferViewCreateInfo, VkDeviceBufferMemoryRequirements,
+    VkMemoryRequirements2, *mut c_void);
 
 entrypoint! {
-    fn borgvk_AllocateMemory(device: &Device, info: &VkMemoryAllocateInfo, alloc: *const VkAllocationCallbacks, out: &mut VkDeviceMemory) -> Result<(), VkError> {
-        let mem = unsafe { allocate::<DeviceMemory>(|n| vk_device_memory_create(device.vk_ptr(), info, alloc, n)) };
+    fn borgvk_AllocateMemory(device: &Device, info: &VkMemoryAllocateInfo,
+        alloc: *const VkAllocationCallbacks, out: &mut VkDeviceMemory) -> Result<(), VkError> {
+        let mem = unsafe { allocate::<DeviceMemory>(|n| vk_device_memory_create(device.vk_ptr(),
+            info, alloc, n)) };
         let mem = mem.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?;
-        let mut mem = Owned::new(mem, |m| unsafe { vk_device_memory_destroy(device.vk_ptr(), alloc, &mut m.vk) });
+        let mut mem = Owned::new(mem,
+            |m| unsafe { vk_device_memory_destroy(device.vk_ptr(), alloc, &mut m.vk) });
         let size = (info.allocationSize as usize).max(1);
         let export = unsafe { chain(info.pNext.cast_mut()) }.any(|s| unsafe {
             (*s).sType == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO
-                && (*s.cast::<VkExportMemoryAllocateInfo>()).handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT != 0
+                && (*s.cast::<VkExportMemoryAllocateInfo>()).handleTypes
+                    & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT != 0
         });
         let (map, gem_handle, gpu) = back(device, size, export).map_err(|r| vk_error!(device, r))?;
         (mem.map, mem.size, mem.gem_handle, mem.gpu) = (map, size, gem_handle, gpu);
@@ -233,7 +242,8 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_FreeMemory(device: &Device, memory: Option<&mut DeviceMemory>, alloc: *const VkAllocationCallbacks) {
+    fn borgvk_FreeMemory(device: &Device, memory: Option<&mut DeviceMemory>,
+        alloc: *const VkAllocationCallbacks) {
         let Some(mem) = memory else { return };
         unsafe {
             if let Some(h) = crate::heap::get().filter(|_| mem.gpu != 0) {
@@ -250,10 +260,12 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_GetMemoryFdKHR(device: &Device, info: &VkMemoryGetFdInfoKHR, fd: &mut i32) -> VkResult {
+    fn borgvk_GetMemoryFdKHR(device: &Device, info: &VkMemoryGetFdInfoKHR,
+        fd: &mut i32) -> VkResult {
         let mem = unsafe { info.memory.get() }.unwrap();
         const RDWR_CLOEXEC: u32 = 0o2 | 0o2000000; // DRM_RDWR | DRM_CLOEXEC
-        if mem.gem_handle == 0 || unsafe { drmPrimeHandleToFD(device.drm_fd, mem.gem_handle, RDWR_CLOEXEC, fd) } != 0 {
+        if mem.gem_handle == 0
+            || unsafe { drmPrimeHandleToFD(device.drm_fd, mem.gem_handle, RDWR_CLOEXEC, fd) } != 0 {
             return VK_ERROR_TOO_MANY_OBJECTS;
         }
         VK_SUCCESS
@@ -262,20 +274,24 @@ entrypoint! {
 
 // Memory is only exported, never imported.
 entrypoint! {
-    fn borgvk_GetMemoryFdPropertiesKHR(_device: VkDevice, _handle_type: VkExternalMemoryHandleTypeFlagBits, _fd: i32, _props: &mut VkMemoryFdPropertiesKHR) -> VkResult {
+    fn borgvk_GetMemoryFdPropertiesKHR(_device: VkDevice,
+        _handle_type: VkExternalMemoryHandleTypeFlagBits, _fd: i32,
+        _props: &mut VkMemoryFdPropertiesKHR) -> VkResult {
         VK_ERROR_INVALID_EXTERNAL_HANDLE
     }
 }
 
 // No memory type is lazily allocated, so everything allocated is committed.
 entrypoint! {
-    fn borgvk_GetDeviceMemoryCommitment(_device: VkDevice, memory: &DeviceMemory, out: &mut VkDeviceSize) {
+    fn borgvk_GetDeviceMemoryCommitment(_device: VkDevice, memory: &DeviceMemory,
+        out: &mut VkDeviceSize) {
         *out = memory.vk.size;
     }
 }
 
 entrypoint! {
-    fn borgvk_MapMemory2(_device: VkDevice, info: &VkMemoryMapInfo, out: &mut *mut c_void) -> VkResult {
+    fn borgvk_MapMemory2(_device: VkDevice, info: &VkMemoryMapInfo,
+        out: &mut *mut c_void) -> VkResult {
         let mem = unsafe { info.memory.get() }.unwrap();
         host_reads(mem);
         *out = mem.map.wrapping_byte_add(info.offset as usize);
@@ -290,27 +306,33 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_FlushMappedMemoryRanges(_device: VkDevice, _count: u32, _ranges: *const VkMappedMemoryRange) -> VkResult {
+    fn borgvk_FlushMappedMemoryRanges(_device: VkDevice, _count: u32,
+        _ranges: *const VkMappedMemoryRange) -> VkResult {
         VK_SUCCESS
     }
 }
 
 entrypoint! {
-    fn borgvk_InvalidateMappedMemoryRanges(_device: VkDevice, _count: u32, _ranges: *const VkMappedMemoryRange) -> VkResult {
+    fn borgvk_InvalidateMappedMemoryRanges(_device: VkDevice, _count: u32,
+        _ranges: *const VkMappedMemoryRange) -> VkResult {
         VK_SUCCESS
     }
 }
 
 entrypoint! {
-    fn borgvk_CreateBuffer(device: &Device, info: &VkBufferCreateInfo, alloc: *const VkAllocationCallbacks, out: &mut VkBuffer) -> Result<(), VkError> {
-        let b = unsafe { allocate::<Buffer>(|n| vk_buffer_create(device.vk_ptr(), info, alloc, n)) };
-        *out = VkBuffer::from_object(b.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?);
+    fn borgvk_CreateBuffer(device: &Device, info: &VkBufferCreateInfo,
+        alloc: *const VkAllocationCallbacks, out: &mut VkBuffer) -> Result<(), VkError> {
+        let b = unsafe { allocate::<Buffer>(|n| vk_buffer_create(device.vk_ptr(),
+            info, alloc, n)) };
+        *out = VkBuffer::from_object(b.ok_or_else(|| vk_error!(device,
+            VK_ERROR_OUT_OF_HOST_MEMORY))?);
         Ok(())
     }
 }
 
 entrypoint! {
-    fn borgvk_DestroyBuffer(device: &Device, buffer: Option<&mut Buffer>, alloc: *const VkAllocationCallbacks) {
+    fn borgvk_DestroyBuffer(device: &Device, buffer: Option<&mut Buffer>,
+        alloc: *const VkAllocationCallbacks) {
         if let Some(b) = buffer {
             unsafe { vk_buffer_destroy(device.vk_ptr(), alloc, &mut b.vk) };
         }
@@ -318,15 +340,19 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_CreateBufferView(device: &Device, info: &VkBufferViewCreateInfo, alloc: *const VkAllocationCallbacks, out: &mut VkBufferView) -> Result<(), VkError> {
-        let v = unsafe { allocate::<BufferView>(|n| vk_buffer_view_create(device.vk_ptr(), info, alloc, n)) };
-        *out = VkBufferView::from_object(v.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?);
+    fn borgvk_CreateBufferView(device: &Device, info: &VkBufferViewCreateInfo,
+        alloc: *const VkAllocationCallbacks, out: &mut VkBufferView) -> Result<(), VkError> {
+        let v = unsafe { allocate::<BufferView>(|n| vk_buffer_view_create(device.vk_ptr(),
+            info, alloc, n)) };
+        *out = VkBufferView::from_object(v.ok_or_else(|| vk_error!(device,
+            VK_ERROR_OUT_OF_HOST_MEMORY))?);
         Ok(())
     }
 }
 
 entrypoint! {
-    fn borgvk_DestroyBufferView(device: &Device, view: Option<&mut BufferView>, alloc: *const VkAllocationCallbacks) {
+    fn borgvk_DestroyBufferView(device: &Device, view: Option<&mut BufferView>,
+        alloc: *const VkAllocationCallbacks) {
         if let Some(v) = view {
             unsafe { vk_buffer_view_destroy(device.vk_ptr(), alloc, &mut v.vk) };
         }
@@ -352,13 +378,15 @@ fn buffer_size(size: u64) -> u64 {
 
 // The common GetBufferMemoryRequirements2 delegates here (maintenance4).
 entrypoint! {
-    fn borgvk_GetDeviceBufferMemoryRequirements(_device: VkDevice, info: &VkDeviceBufferMemoryRequirements, reqs: &mut VkMemoryRequirements2) {
+    fn borgvk_GetDeviceBufferMemoryRequirements(_device: VkDevice,
+        info: &VkDeviceBufferMemoryRequirements, reqs: &mut VkMemoryRequirements2) {
         requirements(buffer_size(unsafe { (*info.pCreateInfo).size }), reqs);
     }
 }
 
 entrypoint! {
-    fn borgvk_BindBufferMemory2(_device: VkDevice, _count: u32, infos: &[VkBindBufferMemoryInfo]) -> VkResult {
+    fn borgvk_BindBufferMemory2(_device: VkDevice, _count: u32,
+        infos: &[VkBindBufferMemoryInfo]) -> VkResult {
         for i in infos {
             let b = unsafe { i.buffer.get() }.unwrap();
             (b.mem, b.offset) = (i.memory.ptr(), i.memoryOffset);
@@ -378,9 +406,13 @@ mod tests {
             prefersDedicatedAllocation: VK_TRUE,
             ..Default::default()
         };
-        let mut r = VkMemoryRequirements2 { pNext: (&mut dedicated as *mut VkMemoryDedicatedRequirements).cast(), ..Default::default() };
+        let mut r = VkMemoryRequirements2 {
+            pNext: (&mut dedicated as *mut VkMemoryDedicatedRequirements).cast(),
+            ..Default::default()
+        };
         requirements(buffer_size(257), &mut r);
-        assert_eq!((r.memoryRequirements.size, r.memoryRequirements.alignment, r.memoryRequirements.memoryTypeBits), (512, 256, 1));
+        assert_eq!((r.memoryRequirements.size, r.memoryRequirements.alignment,
+            r.memoryRequirements.memoryTypeBits), (512, 256, 1));
         assert_eq!(dedicated.prefersDedicatedAllocation, VK_FALSE);
         assert_eq!(buffer_size(u64::MAX - 100), u64::MAX);
     }

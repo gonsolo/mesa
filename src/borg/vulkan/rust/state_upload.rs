@@ -14,7 +14,8 @@ pub fn send_draw_state(sc: &Scratch, push: Option<(u32, &[u32])>) {
         send_state(&sc.state_reg);
     }
     if let Some((lo, words)) = push {
-        send_push_constants(lo * 4, &words.iter().flat_map(|w| w.to_ne_bytes()).collect::<Vec<u8>>());
+        send_push_constants(lo * 4,
+            &words.iter().flat_map(|w| w.to_ne_bytes()).collect::<Vec<u8>>());
     }
     if sc.vp.valid {
         send_viewport(&sc.vp);

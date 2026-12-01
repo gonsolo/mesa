@@ -35,13 +35,16 @@ fn scaled_type(pf: pipe_format) -> Option<util_format_type> {
         return None;
     }
     let ch = fmt::first_non_void_channel(pf);
-    (ch >= 0).then(|| fmt::description(pf).map_or(0, |d| d.channel[ch as usize].type_()) as util_format_type)
+    (ch >= 0).then(|| fmt::description(pf).map_or(0,
+        |d| d.channel[ch as usize].type_()) as util_format_type)
 }
 
 /// Packs a clear colour: integers as they are, scaled formats from their integer value.
-pub fn pack_clear_color(vk: VkFormat, pf: pipe_format, pixel: &mut [u8; 16], c: &VkClearColorValue) {
+pub fn pack_clear_color(vk: VkFormat, pf: pipe_format, pixel: &mut [u8; 16],
+    c: &VkClearColorValue) {
     let ch = fmt::first_non_void_channel(pf);
-    let wide = ch >= 0 && fmt::is_pure_integer(pf) && fmt::description(pf).is_some_and(|d| d.channel[ch as usize].size() == 64);
+    let wide = ch >= 0 && fmt::is_pure_integer(pf)
+        && fmt::description(pf).is_some_and(|d| d.channel[ch as usize].size() == 64);
     let (u, i, f) = (c.uint32(), c.int32(), c.float32());
     if wide {
         let n = (fmt::blocksize(pf) as usize).min(16);
@@ -63,8 +66,10 @@ pub fn pack_clear_color(vk: VkFormat, pf: pipe_format, pixel: &mut [u8; 16], c: 
 }
 
 /// Writes the depth and stencil aspects in `aspect` of one texel, keeping the other.
-pub fn write_depth_stencil(pf: pipe_format, texel: &mut Texel, aspect: VkImageAspectFlags, depth: f32, stencil: u8) {
-    let (d, s) = (aspect & VK_IMAGE_ASPECT_DEPTH_BIT != 0, aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0);
+pub fn write_depth_stencil(pf: pipe_format, texel: &mut Texel, aspect: VkImageAspectFlags,
+    depth: f32, stencil: u8) {
+    let (d, s) = (aspect & VK_IMAGE_ASPECT_DEPTH_BIT != 0,
+        aspect & VK_IMAGE_ASPECT_STENCIL_BIT != 0);
     if pf == PIPE_FORMAT_Z16_UNORM_S8_UINT {
         if d {
             texel[..2].copy_from_slice(&z16_pack(depth));
@@ -95,7 +100,8 @@ mod tests {
     #[test]
     fn r4g4_packs_by_hand() {
         let mut t = [0u8; 32];
-        pack_rgba_float(VK_FORMAT_R4G4_UNORM_PACK8, PIPE_FORMAT_NONE, &mut t, &[1.0, 0.2, 0.0, 1.0]);
+        pack_rgba_float(VK_FORMAT_R4G4_UNORM_PACK8, PIPE_FORMAT_NONE,
+            &mut t, &[1.0, 0.2, 0.0, 1.0]);
         assert_eq!(t[0], 0xF3);
         let mut v = [0.0; 4];
         unpack_rgba_float(VK_FORMAT_R4G4_UNORM_PACK8, PIPE_FORMAT_NONE, &t, &mut v);
@@ -105,7 +111,8 @@ mod tests {
     #[test]
     fn z16_s8_writes_its_own_bytes() {
         let mut t = [0u8; 32];
-        write_depth_stencil(PIPE_FORMAT_Z16_UNORM_S8_UINT, &mut t, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 1.0, 7);
+        write_depth_stencil(PIPE_FORMAT_Z16_UNORM_S8_UINT, &mut t,
+            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 1.0, 7);
         assert_eq!(t[..4], [0xff, 0xff, 7, 0]);
     }
 }
