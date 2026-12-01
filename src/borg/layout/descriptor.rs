@@ -35,8 +35,10 @@ impl TexDesc {
     pub fn pack(&self) -> [u32; 3] {
         let sw = |i: usize| (self.swizzle[i] & 7) << (20 + 3 * i);
         [
-            (self.width - 1) | (self.height - 1) << 16 | (self.ty as u32) << 28 | (self.linear as u32) << 30,
-            (self.depth_or_layers - 1) | (self.levels - 1) << 10 | (self.format as u32) << 14 | sw(0) | sw(1) | sw(2) | sw(3),
+            (self.width - 1) | (self.height - 1) << 16 | (self.ty as u32) << 28
+                | (self.linear as u32) << 30,
+            (self.depth_or_layers - 1) | (self.levels - 1) << 10 | (self.format as u32) << 14
+                | sw(0) | sw(1) | sw(2) | sw(3),
             self.pitch,
         ]
     }

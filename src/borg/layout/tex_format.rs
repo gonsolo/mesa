@@ -48,7 +48,8 @@ mod tests {
             } else if n.ends_with("PACK32") || n.starts_with("X8_D24") {
                 32
             } else {
-                n.split('_').next().unwrap().split(|c: char| c.is_ascii_alphabetic()).filter_map(|d| d.parse::<u32>().ok()).sum()
+                n.split('_').next().unwrap().split(|c: char| c.is_ascii_alphabetic())
+                    .filter_map(|d| d.parse::<u32>().ok()).sum()
             };
             assert_eq!(f.bytes() * 8, bits, "{n}");
         }

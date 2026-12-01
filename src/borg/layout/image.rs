@@ -46,7 +46,8 @@ impl Shape {
         let before: u64 = (0..level).map(|l| mip_level_size(self.extent, l, b).0).sum();
         let (size, stride) = mip_level_size(self.extent, level, b);
         // A view's layer of a 3D image is a slice of that level.
-        let step = if self.extent[2] > 1 { size / (self.extent[2] >> level).max(1) as u64 } else { self.layer_size(b) };
+        let step = if self.extent[2] > 1 { size / (self.extent[2] >> level).max(1) as u64 }
+            else { self.layer_size(b) };
         (layer as u64 * step + before, stride)
     }
 
@@ -126,7 +127,8 @@ impl Tiled {
     pub fn size(&self) -> u64 {
         let layers = self.shape.layers.max(1) as u64;
         let two = self.planes[1].bs != 0;
-        (if two { self.plane_offset(1) + self.layer_size(1) * layers } else { self.layer_size(0) * layers }).next_multiple_of(256)
+        (if two { self.plane_offset(1) + self.layer_size(1) * layers }
+            else { self.layer_size(0) * layers }).next_multiple_of(256)
     }
 }
 
@@ -167,7 +169,8 @@ mod tests {
 
     #[test]
     fn tiled_texels() {
-        let t = Tiled { shape: Shape { extent: [6, 5, 1], levels: 2, layers: 2, samples: 1 }, planes: [RGBA8, Blocks { bs: 0, ..RGBA8 }], plane1: 0 };
+        let t = Tiled { shape: Shape { extent: [6, 5, 1], levels: 2, layers: 2, samples: 1 },
+            planes: [RGBA8, Blocks { bs: 0, ..RGBA8 }], plane1: 0 };
         assert_eq!(t.texel(0, 0, 0, [1, 2, 0], 0), (2 * 4 + 1) * 4);
         assert_eq!(t.texel(0, 0, 0, [5, 4, 0], 0), (3 * 16 + 1) * 4);
         assert_eq!(t.layer_size(0), 4 * 64 + 64);
@@ -177,11 +180,13 @@ mod tests {
 
     #[test]
     fn tiled_samples_planes_and_halves() {
-        let ms = Tiled { shape: Shape { extent: [8, 4, 1], levels: 1, layers: 1, samples: 4 }, planes: [RGBA8, Blocks { bs: 1, ..RGBA8 }], plane1: 0 };
+        let ms = Tiled { shape: Shape { extent: [8, 4, 1], levels: 1, layers: 1, samples: 4 },
+            planes: [RGBA8, Blocks { bs: 1, ..RGBA8 }], plane1: 0 };
         assert_eq!(ms.texel(0, 0, 0, [4, 0, 0], 2), (4 + 2) * 64);
         assert_eq!(ms.texel(1, 0, 0, [0, 0, 0], 0), 512);
         assert_eq!(ms.size(), 512 + 128 + 128);
-        let wide = Tiled { shape: Shape { extent: [4, 4, 2], levels: 1, layers: 1, samples: 1 }, planes: [Blocks { bs: 16, ..RGBA8 }; 2], plane1: 0 };
+        let wide = Tiled { shape: Shape { extent: [4, 4, 2], levels: 1, layers: 1, samples: 1 },
+            planes: [Blocks { bs: 16, ..RGBA8 }; 2], plane1: 0 };
         assert_eq!(wide.texel(0, 0, 0, [1, 0, 1], 0), 256 + 8);
     }
 }
