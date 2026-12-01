@@ -32,7 +32,6 @@
 #include "pipe/p_state.h"
 #include "util/format/u_format.h"
 #include "util/list.h"
-#include "util/hash_table.h"
 #include "util/u_helpers.h"
 #include "util/u_range.h"
 
@@ -144,6 +143,15 @@ etna_resource_level_ts_mark_invalid(struct etna_resource_level *lvl)
       lvl->ts_meta->v0.valid = 0;
    else
       lvl->ts_valid = false;
+}
+
+static inline uint64_t
+etna_resource_level_clear_value(const struct etna_resource_level *lvl)
+{
+   if (unlikely(lvl->ts_meta))
+      return lvl->ts_meta->v0.clear_value;
+   else
+      return lvl->clear_value;
 }
 
 /* returns TRUE if lvl has valid, unflushed TS data */

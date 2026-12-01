@@ -138,7 +138,7 @@ struct kk_view_layout {
    /** Number of miplevels. 1 if no mipmapping is used. */
    uint8_t num_levels;
 
-   uint16_t min_lod_clamp;
+   float min_lod_clamp;
 };
 
 static inline bool
@@ -220,9 +220,5 @@ void kk_image_layout_init(const struct kk_device *dev,
                           const struct vk_image *image, enum pipe_format format,
                           const uint8_t width_scale, const uint8_t height_scale,
                           struct kk_image_layout *layout);
-
-void kk_image_layout_init_level_offsets(const struct kk_device *dev,
-                                        struct kk_image_layout *layout,
-                                        mtl_texture *texture);
 
 #endif /* KK_IMAGE_LAYOUT_H */

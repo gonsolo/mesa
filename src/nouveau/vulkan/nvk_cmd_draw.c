@@ -4034,7 +4034,7 @@ nvk_mme_set_write_mask(struct mme_builder *b)
       mme_free_reg(b, val);
 
       /* Check if all masks are common */
-      struct mme_value temp = mme_add(b, mask, mme_imm(BITFIELD_RANGE(0, 4)));
+      struct mme_value temp = mme_and(b, mask, mme_imm(BITFIELD_RANGE(0, 4)));
       mme_if(b, ine, first, temp) {
          mme_mov_to(b, common_mask, mme_zero());
       }
@@ -4048,6 +4048,50 @@ nvk_mme_set_write_mask(struct mme_builder *b)
    mme_mthd(b, NV9097_SET_SINGLE_CT_WRITE_CONTROL);
    mme_emit(b, common_mask);
 }
+
+const struct nvk_mme_test_case nvk_mme_set_write_mask_tests[] = {{
+   .params = (uint32_t[]) { 1, 0x0 },
+   .expected = (struct nvk_mme_mthd_data[]) {
+      { NV9097_SET_CT_WRITE(0), 0x0000 },
+      { NV9097_SET_SINGLE_CT_WRITE_CONTROL, 1 },
+      { }
+   },
+}, {
+   .params = (uint32_t[]) { 1, 0xf },
+   .expected = (struct nvk_mme_mthd_data[]) {
+      { NV9097_SET_CT_WRITE(0), 0x1111 },
+      { NV9097_SET_SINGLE_CT_WRITE_CONTROL, 1 },
+      { }
+   },
+}, {
+   .params = (uint32_t[]) { 8, 0x0f0f8421 },
+   .expected = (struct nvk_mme_mthd_data[]) {
+      { NV9097_SET_CT_WRITE(0), 0x0001 },
+      { NV9097_SET_CT_WRITE(1), 0x0010 },
+      { NV9097_SET_CT_WRITE(2), 0x0100 },
+      { NV9097_SET_CT_WRITE(3), 0x1000 },
+      { NV9097_SET_CT_WRITE(4), 0x1111 },
+      { NV9097_SET_CT_WRITE(5), 0x0000 },
+      { NV9097_SET_CT_WRITE(6), 0x1111 },
+      { NV9097_SET_CT_WRITE(7), 0x0000 },
+      { NV9097_SET_SINGLE_CT_WRITE_CONTROL, 0 },
+      { }
+   },
+}, {
+   .params = (uint32_t[]) { 8, 0xffffffff },
+   .expected = (struct nvk_mme_mthd_data[]) {
+      { NV9097_SET_CT_WRITE(0), 0x1111 },
+      { NV9097_SET_CT_WRITE(1), 0x1111 },
+      { NV9097_SET_CT_WRITE(2), 0x1111 },
+      { NV9097_SET_CT_WRITE(3), 0x1111 },
+      { NV9097_SET_CT_WRITE(4), 0x1111 },
+      { NV9097_SET_CT_WRITE(5), 0x1111 },
+      { NV9097_SET_CT_WRITE(6), 0x1111 },
+      { NV9097_SET_CT_WRITE(7), 0x1111 },
+      { NV9097_SET_SINGLE_CT_WRITE_CONTROL, 1 },
+      { }
+   },
+}, {}};
 
 static void
 nvk_flush_cb_state(struct nvk_cmd_buffer *cmd)
@@ -4181,6 +4225,23 @@ nvk_flush_cb_state(struct nvk_cmd_buffer *cmd)
    }
 }
 
+static void
+nvk_flush_feedback_loops_state(struct nvk_cmd_buffer *cmd)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+
+   if (BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE)) {
+      bool zs_loop_enable = dyn->feedback_loops &
+         (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+
+      struct nv_push *p = nvk_cmd_buffer_push(cmd, 1);
+      P_IMMD_WORD(p, NV9097, SET_OPPORTUNISTIC_EARLY_Z_HYSTERESIS,
+                  zs_loop_enable ? ACCUMULATED_PRIM_AREA_THRESHOLD_LATEZ_ALWAYS
+                                 : ACCUMULATED_PRIM_AREA_THRESHOLD__512);
+   }
+}
+
 void
 nvk_cmd_flush_gfx_dynamic_state(struct nvk_cmd_buffer *cmd)
 {
@@ -4200,6 +4261,7 @@ nvk_cmd_flush_gfx_dynamic_state(struct nvk_cmd_buffer *cmd)
    nvk_flush_ms_state(cmd);
    nvk_flush_ds_state(cmd);
    nvk_flush_cb_state(cmd);
+   nvk_flush_feedback_loops_state(cmd);
 
    vk_dynamic_graphics_state_clear_dirty(dyn);
 }
@@ -4400,6 +4462,8 @@ nvk_cmd_flush_gfx_cbufs(struct nvk_cmd_buffer *cmd)
 static void
 nvk_cmd_flush_gfx_state(struct nvk_cmd_buffer *cmd)
 {
+   nvk_cmd_flush_image_heap(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+   nvk_cmd_flush_sampler_heap(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
    nvk_cmd_buffer_flush_push_descriptors(cmd, &cmd->state.gfx.descriptors);
    nvk_cmd_flush_gfx_dynamic_state(cmd);
    nvk_cmd_flush_gfx_shaders(cmd);

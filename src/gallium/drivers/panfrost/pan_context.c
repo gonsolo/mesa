@@ -86,6 +86,11 @@ static void
 panfrost_texture_barrier(struct pipe_context *pipe, unsigned flags)
 {
    struct panfrost_context *ctx = pan_context(pipe);
+
+   /* Framebuffer fetch is coherent, so barriers are a no-op. */
+   if (flags == PIPE_TEXTURE_BARRIER_FRAMEBUFFER)
+      return;
+
    panfrost_flush_all_batches(ctx, "Texture barrier");
 }
 
@@ -703,6 +708,10 @@ panfrost_emit_write_timestamp(struct panfrost_context *ctx,
    struct panfrost_screen *screen = pan_screen(ctx->base.screen);
    struct panfrost_batch *batch =
       panfrost_get_fresh_render_batch(ctx, reason);
+   if (!batch) {
+      mesa_loge("panfrost_emit_write_timestamp failed");
+      return;
+   }
 
    screen->vtbl.emit_write_timestamp(batch, rsrc, offset);
 }

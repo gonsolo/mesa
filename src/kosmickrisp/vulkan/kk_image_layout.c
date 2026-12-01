@@ -17,7 +17,8 @@
 #include "util/format/u_format.h"
 
 static enum mtl_texture_type
-vk_image_to_mtl_texture_type(const struct vk_image *image)
+vk_image_to_mtl_texture_type(const struct vk_image *image,
+                             VkImageUsageFlags usage)
 {
    uint32_t array_layers = image->array_layers;
    uint32_t samples = image->samples;
@@ -25,8 +26,7 @@ vk_image_to_mtl_texture_type(const struct vk_image *image)
    case VK_IMAGE_TYPE_1D:
    case VK_IMAGE_TYPE_2D:
       /* We require input attachments to be arrays */
-      if (array_layers > 1 ||
-          (image->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
+      if (array_layers > 1 || (usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
          return samples > 1u ? MTL_TEXTURE_TYPE_2D_ARRAY_MULTISAMPLE
                              : MTL_TEXTURE_TYPE_2D_ARRAY;
       return samples > 1u ? MTL_TEXTURE_TYPE_2D_MULTISAMPLE
@@ -46,9 +46,7 @@ vk_image_usage_flags_to_mtl_texture_usage(VkImageUsageFlags usage_flags,
 {
    enum mtl_texture_usage usage = 0u;
 
-   const VkImageUsageFlags shader_write =
-      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-   if (usage_flags & shader_write)
+   if (usage_flags & VK_IMAGE_USAGE_STORAGE_BIT)
       usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
 
    const VkImageUsageFlags shader_read =
@@ -94,8 +92,7 @@ kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
        !util_format_is_compressed(format))
       return false;
 
-   if (!KK_EXPERIMENTAL(M5_OPTIMIZE_E5B9G9R9) &&
-       pdev->info.gpu_apple_family >= 10 &&
+   if (!KK_EXPERIMENTAL(OPTIMIZE_E5B9G9R9) &&
        format == PIPE_FORMAT_R9G9B9E5_FLOAT &&
        (usage &
         (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
@@ -145,68 +142,28 @@ kk_image_layout_calc_tiled(const struct kk_device *dev,
    if (!kk_image_layout_layer_stride_defined(layout))
       return;
 
-   if (layout->layers != 1) {
-      uint32_t old_layers = layout->layers;
+   uint32_t layer_count = layout->layers;
+   if (layout->type == MTL_TEXTURE_TYPE_3D) {
+      /* 3D texture are laid out as 2D array textures */
+      layer_count = layout->depth_px;
+      layout->layer_stride_B = layout->size_B / layer_count;
+   } else if (layout->layers != 1) {
       layout->layers = 1;
       mtl_heap_texture_size_and_align_with_descriptor(
          dev->mtl_handle, layout, &layout->layer_stride_B, NULL);
-      layout->layers = old_layers;
+      layout->layers = layer_count;
    } else {
       /* For one layer, stride is same as image size */
       layout->layer_stride_B = layout->size_B;
    }
 
    /* Layer stride times number of layers should equal total size. */
-   assert(layout->layer_stride_B * layout->layers == layout->size_B);
+   assert(layout->layer_stride_B * layer_count == layout->size_B);
 }
 
-void
-kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
-                     enum pipe_format format, const uint8_t width_scale,
-                     const uint8_t height_scale, struct kk_image_layout *layout)
-{
-   const struct kk_physical_device *pdev = kk_device_physical(dev);
-   const struct kk_va_format *supported_format = kk_get_va_format(format);
-   layout->type = vk_image_to_mtl_texture_type(image);
-   layout->width_px = image->extent.width / width_scale;
-   layout->height_px = image->extent.height / height_scale;
-   layout->depth_px = image->extent.depth;
-   layout->layers = image->array_layers;
-   layout->levels = image->mip_levels;
-   layout->linear = image->tiling != VK_IMAGE_TILING_OPTIMAL;
-   layout->optimized_layout = kk_image_layout_can_optimize(
-      pdev, image->usage, image->tiling, image->create_flags, format);
-   layout->usage = vk_image_usage_flags_to_mtl_texture_usage(
-      image->usage, image->create_flags, supported_format->atomic);
-   layout->create_flags = image->create_flags;
-   layout->format.pipe = format;
-   layout->format.mtl = supported_format->mtl_pixel_format;
-   layout->swizzle.red = supported_format->unswizzle.red;
-   layout->swizzle.green = supported_format->unswizzle.green;
-   layout->swizzle.blue = supported_format->unswizzle.blue;
-   layout->swizzle.alpha = supported_format->unswizzle.alpha;
-   layout->sample_count_sa = image->samples;
-
-   /*
-    * Metal requires adding MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW if we are going
-    * to reinterpret the format with a different format. This seems to be the
-    * only format with this issue.
-    */
-   if (format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT) {
-      layout->usage |= MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
-   }
-
-   if (layout->linear) {
-      kk_image_layout_calc_linear(dev, layout);
-   } else {
-      kk_image_layout_calc_tiled(dev, layout);
-   }
-}
-
-void
-kk_image_layout_init_level_offsets(const struct kk_device *dev,
-                                   struct kk_image_layout *layout,
-                                   mtl_texture *texture)
+static void
+kk_image_layout_calc_offsets(const struct kk_device *dev,
+                             struct kk_image_layout *layout)
 {
    /* Skip if level offsets are not validated for below calculations */
    if (!kk_image_layout_level_offsets_defined(layout))
@@ -223,6 +180,12 @@ kk_image_layout_init_level_offsets(const struct kk_device *dev,
    calc_layout.layers = 1;
    calc_layout.levels = 1;
 
+   /* 3D texture are laid out as 2D array textures */
+   if (calc_layout.type == MTL_TEXTURE_TYPE_3D) {
+      calc_layout.type = MTL_TEXTURE_TYPE_2D;
+      calc_layout.depth_px = 1u;
+   }
+
    /* Default sparse tile size follows regular tile size */
    uint32_t tile_size_B = mtl_sparse_tile_size_in_bytes(dev->mtl_handle);
    struct mtl_size tile_size_el =
@@ -235,12 +198,38 @@ kk_image_layout_init_level_offsets(const struct kk_device *dev,
    /* We also add the end offset so we can easily recover the size of a level */
    assert(layout->levels < ARRAY_SIZE(layout->level_offsets_B));
 
-   uint32_t pot_level = mtl_texture_first_mipmap_in_tail(texture);
+   /* Calculate which level the small power-of-two miptree begins at. The
+    * power-of-two miptree is used when either the width or the height is
+    * smaller than a single large tile. Same calculation as HoneyKrisp.
+    *
+    * MTLTexture.firstMipmapInTail is only defined for sparse textures.
+    * macOS 26 always returns 0 if the texture is not sparse so it cannot be
+    * used for non-sparse textures. macOS 27 gives us the value we require for
+    * the computations.
+    */
+   enum pipe_format p_format = layout->format.pipe;
+   uint32_t w_el = util_format_get_nblocksx(p_format, layout->width_px);
+   uint32_t h_el = util_format_get_nblocksy(p_format, layout->height_px);
+   uint32_t bw_px = util_format_get_blockwidth(p_format);
+   uint32_t bh_px = util_format_get_blockheight(p_format);
+   uint32_t pot_level = 0;
+   uint32_t pot_w_px = bw_px * w_el;
+   uint32_t pot_h_px = bh_px * h_el;
+   uint32_t max_blocks_w = tile_size_el.x / bw_px;
+   uint32_t max_blocks_h = tile_size_el.y / bh_px;
+   do {
+      uint32_t pot_w_el = util_format_get_nblocksx(p_format, pot_w_px);
+      uint32_t pot_h_el = util_format_get_nblocksy(p_format, pot_h_px);
+      if (pot_w_el < max_blocks_w || pot_h_el < max_blocks_h)
+         break;
+      pot_w_px = u_minify(pot_w_px, 1);
+      pot_h_px = u_minify(pot_h_px, 1);
+      pot_level++;
+   } while (1);
 
    for (uint8_t level = 0; level < layout->levels; ++level) {
       calc_layout.width_px = u_minify(layout->width_px, level);
       calc_layout.height_px = u_minify(layout->height_px, level);
-      calc_layout.depth_px = u_minify(layout->depth_px, level);
 
       uint64_t level_size;
       mtl_heap_texture_size_and_align_with_descriptor(
@@ -266,4 +255,50 @@ kk_image_layout_init_level_offsets(const struct kk_device *dev,
    /* End of last mip level should never exceed layer stride, but may be less
     * due to extra padding */
    assert(layout->level_offsets_B[layout->levels] <= layout->layer_stride_B);
+}
+
+void
+kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+                     enum pipe_format format, const uint8_t width_scale,
+                     const uint8_t height_scale, struct kk_image_layout *layout)
+{
+   const struct kk_physical_device *pdev = kk_device_physical(dev);
+   const struct kk_va_format *supported_format = kk_get_va_format(format);
+   VkImageUsageFlags usage = vk_image_usage(image, image->aspects);
+   layout->type = vk_image_to_mtl_texture_type(image, usage);
+   layout->width_px = image->extent.width / width_scale;
+   layout->height_px = image->extent.height / height_scale;
+   layout->depth_px = image->extent.depth;
+   layout->layers = image->array_layers;
+   layout->levels = image->mip_levels;
+   layout->linear = image->tiling != VK_IMAGE_TILING_OPTIMAL;
+   layout->optimized_layout = kk_image_layout_can_optimize(
+      pdev, usage, image->tiling, image->create_flags, format);
+   layout->usage = vk_image_usage_flags_to_mtl_texture_usage(
+      usage, image->create_flags, supported_format->atomic);
+   layout->create_flags = image->create_flags;
+   layout->format.pipe = format;
+   layout->format.mtl = supported_format->mtl_pixel_format;
+   layout->swizzle.red = supported_format->unswizzle.red;
+   layout->swizzle.green = supported_format->unswizzle.green;
+   layout->swizzle.blue = supported_format->unswizzle.blue;
+   layout->swizzle.alpha = supported_format->unswizzle.alpha;
+   layout->sample_count_sa = image->samples;
+
+   /*
+    * Metal requires adding MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW if we are going
+    * to reinterpret the format with a different format. This seems to be the
+    * only format with this issue.
+    */
+   if (format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT) {
+      layout->usage |= MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
+   }
+
+   if (layout->linear) {
+      kk_image_layout_calc_linear(dev, layout);
+   } else {
+      kk_image_layout_calc_tiled(dev, layout);
+   }
+
+   kk_image_layout_calc_offsets(dev, layout);
 }
