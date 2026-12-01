@@ -8,7 +8,7 @@ borgvk_entrypoints = custom_target(
   command : [
     prog_python, '@INPUT0@', '--xml', '@INPUT1@', '--proto', '--weak',
     '--out-h', '@OUTPUT0@', '--out-c', '@OUTPUT1@', '--prefix', 'borgvk',
-    '--beta', with_vulkan_beta.to_string(),
+    vulkan_gen_beta_arg,
   ],
   depend_files : vk_entrypoints_gen_depend_files,
 )
@@ -143,6 +143,7 @@ _borgvk_bindings_rs = rust.bindgen(
     '--allowlist-type', 'vk_buffer_view|VkComponentSwizzle|VkBufferCopy|VkCopyBufferInfo2',
     '--allowlist-type', 'VkImageCopy|VkCopyImageInfo2|VkImageBlit|VkBlitImageInfo2|VkFilter',
     '--allowlist-var', 'VK_WHOLE_SIZE',
+    '--allowlist-var', 'PIPE_FORMAT_COUNT',
     '--allowlist-function', 'util_format_(linear|is_depth_or_stencil|srgb_8unorm_to_linear_float)',
     '--allowlist-type',
     'mesa_vk_dynamic_graphics_state|VkDraw(Indexed)?IndirectCommand|VkDispatchIndirectCommand',
