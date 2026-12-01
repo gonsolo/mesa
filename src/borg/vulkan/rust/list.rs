@@ -1040,7 +1040,8 @@ impl Prog {
                                 // filter, answer
                                 let q: Vec<u32> = (0..25).map(|j| { g.reg(r!(perf_issue), j);
                                     g.read(r!(perf_issue)) }).collect();
-                                eprintln!("[perf] win {win} at {wx},{wy} mode {mode} {:?} ms {} issue {:?}", p, t0.elapsed().as_millis(), q);
+                                eprintln!("[perf] win {win} at {wx},{wy} mode {mode} \
+                                    {:?} ms {} issue {:?}", p, t0.elapsed().as_millis(), q);
                             }
                         }
                     }
