@@ -65,7 +65,8 @@ static void
 usage(const char *argv0)
 {
    fprintf(stderr,
-      "usage: %s [-s vert|frag|comp] [-e entry] [-f frag.spv] [-n name] [-H out.h] [-o out.borg] in.spv\n"
+      "usage: %s [-s vert|frag|comp] [-e entry] [-f frag.spv] [-n name] "
+      "[-H out.h] [-o out.borg] in.spv\n"
       "\n"
       "  -s  shader stage (default: the entry point's in the SPIR-V)\n"
       "  -e  SPIR-V entry point (default: main)\n"

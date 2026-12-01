@@ -922,7 +922,8 @@ unsafe fn compile_compute_inner(
         }
         Ok(o) => {
             eprintln!(
-                "borgc[compute]: {} words / {} preset registers exceed the driver's {word_cap} / {reg_cap}",
+                "borgc[compute]: {} words / {} preset registers exceed \
+                 the driver's {word_cap} / {reg_cap}",
                 o.words.len(), o.regs.len());
             2
         }
