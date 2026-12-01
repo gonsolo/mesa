@@ -207,7 +207,7 @@ pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
                     if is_in { nir_var_shader_in } else { nir_var_shader_temp },
                     (*v).type_, c"line_end".as_ptr());
                 if is_in {
-                    (*n).data = (*v).data;
+                    (*n).data = std::ptr::read(&(*v).data); // a C struct copy, not Copy in Rust
                     (*n).data.location = (*v).data.location + BORGVK_LINE_OTHER as i32;
                 }
                 n
