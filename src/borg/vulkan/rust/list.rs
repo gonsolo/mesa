@@ -23,6 +23,15 @@ pub trait Gpu {
             }
         }
     }
+    /// Register reads, each after an optional register write.
+    fn reads(&mut self, ops: &[(Option<[u32; 2]>, u32)]) -> Vec<u32> {
+        ops.iter().map(|&(w, off)| {
+            if let Some([o, v]) = w {
+                self.reg(o, v);
+            }
+            self.read(off)
+        }).collect()
+    }
 }
 
 macro_rules! r {
@@ -1028,15 +1037,16 @@ impl Prog {
                             if crate::hw::env_set("BORGVK_PERF") {
                                 let _s = crate::stats::Span::new(crate::stats::Kind::Perf);
                                 // total, frag, flush, stall, dma (32 bits: the time covers a wrap)
-                                let p: Vec<u32> =
-                                    (0..5).map(|j| g.read(r!(perf_total) + 4 * j)).collect();
+                                let ops: Vec<_> = (0..5).map(|j| (None, r!(perf_total) + 4 * j))
+                                    .chain((0..25).map(|j| (Some([r!(perf_issue), j]),
+                                        r!(perf_issue)))).collect();
+                                let v = g.reads(&ops);
+                                let (p, q) = v.split_at(5);
                                 // issued, waits (reg, branch, drain, empty, unit), drains, then
                                 // issued/active per program: fragment, vertex or compute, setup,
                                 // raster; FSM states; sampler requests and cycles per phase:
                                 // descriptors, LOD, lane setup, level offset, tap address, fetch,
                                 // filter, answer
-                                let q: Vec<u32> = (0..25).map(|j| { g.reg(r!(perf_issue), j);
-                                    g.read(r!(perf_issue)) }).collect();
                                 eprintln!("[perf] win {win} at {wx},{wy} mode {mode} \
                                     {:?} ms {} issue {:?}", p, t0.elapsed().as_millis(), q);
                             }

@@ -318,6 +318,40 @@ impl crate::list::Gpu for Dev {
         u32::from_le_bytes(r)
     }
 
+    /// Over a link all requests go first: one round trip per batch.
+    fn reads(&mut self, ops: &[(Option<[u32; 2]>, u32)]) -> Vec<u32> {
+        if matches!(self.link, Link::Drm(_)) {
+            return ops.iter().map(|&(w, off)| {
+                w.inspect(|&[o, v]| self.reg(o, v));
+                self.read(off)
+            }).collect();
+        }
+        self.flush_mem();
+        self.flush_regs();
+        let mut out = Vec::with_capacity(ops.len());
+        let mut q = Vec::new();
+        for (i, &(w, off)) in ops.iter().enumerate() {
+            if let Some([o, v]) = w {
+                q.push(b'W');
+                [1, o, v].iter().for_each(|x| q.extend_from_slice(&x.to_le_bytes()));
+            }
+            q.push(b'R');
+            q.extend_from_slice(&off.to_le_bytes());
+            // As much in flight as LINK_READS memory reads.
+            let next = ops.get(i + 1).map_or(usize::MAX, |n| 5 + 13 * n.0.is_some() as usize);
+            if q.len().saturating_add(next) > 9 * LINK_READS {
+                self.put(&std::mem::take(&mut q));
+                let n = out.len();
+                out.extend((n..=i).map(|_| {
+                    let mut r = [0u8; 4];
+                    self.get(&mut r);
+                    u32::from_le_bytes(r)
+                }));
+            }
+        }
+        out
+    }
+
     /// On a simulator the poll runs there, which answers after a bounded time even if the value
     /// never comes.
     fn wait(&mut self, off: u32, mask: u32, val: u32) -> u32 {
