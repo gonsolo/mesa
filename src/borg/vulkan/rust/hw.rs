@@ -45,9 +45,16 @@ impl Job<'_> {
 /// A compute job on the device: the buffers' bytes after it, in job order.
 pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
     crate::dev::with(|d| {
+        use crate::stats::{Kind, Span};
         let heap = crate::heap::get();
+        crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let s = Span::new(Kind::Up);
         heap.inspect(|h| h.to_board(d));
+        drop(s);
+        let s = Span::new(Kind::Run);
         let out = run_job(d, job);
+        drop(s);
+        let _s = Span::new(Kind::Fetch);
         heap.inspect(|h| h.from_board(d));
         out
     })

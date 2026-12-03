@@ -25,6 +25,7 @@ unsafe fn work(q: &mut vk_queue, submit: &mut vk_queue_submit) -> VkResult {
 pub unsafe extern "C" fn borgvk_queue_submit(q: *mut vk_queue,
     submit: *mut vk_queue_submit) -> VkResult {
     let (q, s) = unsafe { (&mut *q, &mut *submit) };
+    let _s = crate::stats::Span::new(crate::stats::Kind::Driver);
     let dev = q.base.device;
     for w in unsafe { crate::entrypoint::slice(s.waits, s.wait_count) } {
         let r = unsafe { vk_sync_wait(dev, w.sync, w.wait_value, VK_SYNC_WAIT_COMPLETE, u64::MAX) };

@@ -24,16 +24,14 @@ enum Link {
     Pipe(Box<dyn Write + Send>, Box<dyn Read + Send>, Child),
 }
 
-/// Bytes over the link, for BORGVK_FRAMETIME.
-pub static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static RECEIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 pub struct Dev {
     link: Link,
     regs: Vec<[u32; 2]>,
     mem: Vec<u32>,
     mem_off: u32,
     shadow: Option<Shadow>,
+    /// A command went out since the last answer: the next answer ends a round trip.
+    asked: bool,
     pub ok: bool,
 }
 
@@ -143,18 +141,19 @@ pub fn spawn(bin: &std::ffi::OsStr) -> Option<Dev> {
 impl Dev {
     fn new(link: Link) -> Self {
         Dev { link, regs: Vec::with_capacity(MAX_REGS), mem: Vec::with_capacity(MAX_MEM),
-            mem_off: 0, shadow: None, ok: true }
+            mem_off: 0, shadow: None, asked: false, ok: true }
     }
 
     fn put(&mut self, b: &[u8]) {
-        SENT.fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        crate::stats::sent(b);
+        self.asked = true;
         if let Link::Pipe(to, ..) = &mut self.link {
             self.ok &= to.write_all(b).is_ok();
         }
     }
 
     fn get(&mut self, b: &mut [u8]) {
-        RECEIVED.fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        crate::stats::received(b.len(), std::mem::take(&mut self.asked));
         if let Link::Pipe(_, from, _) = &mut self.link {
             self.ok &= from.read_exact(b).is_ok();
         }
@@ -322,6 +321,7 @@ impl crate::list::Gpu for Dev {
     /// On a simulator the poll runs there, which answers after a bounded time even if the value
     /// never comes.
     fn wait(&mut self, off: u32, mask: u32, val: u32) -> u32 {
+        let _s = crate::stats::Span::new(crate::stats::Kind::Wait);
         if matches!(self.link, Link::Drm(_)) {
             // A failed ioctl ends the wait, as a lost simulator does.
             loop {
@@ -347,6 +347,7 @@ impl crate::list::Gpu for Dev {
                 return v;
             }
             if crate::hw::env_set("BORGVK_PERF") {
+                let _s = crate::stats::Span::new(crate::stats::Kind::Perf);
                 // A long run, every 200M cycles: total, frag, flush, stall, dma so far.
                 let p: Vec<u32> = (0..5).map(|j| self.read(std::mem::offset_of!(borg_gpu_t,
                     perf_total) as u32 + 4 * j)).collect();

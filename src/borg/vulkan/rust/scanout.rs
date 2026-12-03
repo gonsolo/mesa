@@ -40,10 +40,10 @@ pub fn copied(img: &Image, row_length: u32, extent: [u32; 3],
 
 /// The descriptor that shows the presented image where Borg rendered it: a tiled BGRA8 or RGBA8
 /// image of one sample in the device heap, at most 640x480.
-fn in_place(queue: VkQueue, info: *const VkPresentInfoKHR) -> Option<[u32; 4]> {
-    let info = unsafe { info.as_ref() }?;
+fn in_place(queue: VkQueue, info: *const VkPresentInfoKHR) -> Result<[u32; 4], &'static str> {
+    let info = unsafe { info.as_ref() }.ok_or("no info")?;
     if info.swapchainCount != 1 {
-        return None;
+        return Err("swapchains");
     }
     let device = unsafe { (*queue.cast::<vk_queue>()).base.device }.cast();
     let (sc, idx) = unsafe { (*info.pSwapchains, *info.pImageIndices) };
@@ -51,16 +51,22 @@ fn in_place(queue: VkQueue, info: *const VkPresentInfoKHR) -> Option<[u32; 4]> {
     unsafe { wsi_GetSwapchainImagesKHR(device, sc, &mut n, std::ptr::null_mut()) };
     let mut images = vec![VkImage::default(); n as usize];
     unsafe { wsi_GetSwapchainImagesKHR(device, sc, &mut n, images.as_mut_ptr()) };
-    let img: &Image = unsafe { images.get(idx as usize)?.get_ref() }?;
+    let img: &Image = unsafe { images.get(idx as usize).and_then(|i| i.get_ref()) }
+        .ok_or("image")?;
     let bgra = matches!(img.vk.format, VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB);
     let rgba = matches!(img.vk.format, VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB);
     let (w, h) = (img.vk.extent.width, img.vk.extent.height);
-    let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-    let tiled = crate::texels::Texels::of(img)?.tiled()
+    let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0).ok_or("memory")?;
+    let tiled = crate::texels::Texels::of(img).and_then(|t| t.tiled())
         .is_some_and(|(_, p)| matches!(p, crate::texels::Planes::Color));
-    ((bgra || rgba) && tiled && img.vk.samples <= 1 && w <= 640 && h <= 480)
-        .then(|| [gpu + img.offset as u32, w.div_ceil(4) * 64, w | h << 16,
-            if bgra { 1 } else { 2 } | 4])
+    match () {
+        _ if !(bgra || rgba) => Err("format"),
+        _ if !tiled => Err("not tiled"),
+        _ if img.vk.samples > 1 => Err("samples"),
+        _ if w > 640 || h > 480 => Err("size"),
+        _ => Ok([gpu + img.offset as u32, w.div_ceil(4) * 64, w | h << 16,
+            if bgra { 1 } else { 2 } | 4]),
+    }
 }
 
 thread_local! {
@@ -75,7 +81,13 @@ pub fn presenting_in_place() -> bool {
 
 fn shown(queue: VkQueue, info: *const VkPresentInfoKHR) -> Option<[u32; 4]> {
     // Under KMS the kernel owns the scan-out.
-    (crate::hw::enabled() && !KMS.load(Ordering::Relaxed)).then(|| in_place(queue, info)).flatten()
+    if !crate::hw::enabled() || KMS.load(Ordering::Relaxed) {
+        return None;
+    }
+    let r = in_place(queue, info);
+    *crate::stats::PRESENT.lock().unwrap_or_else(|p| p.into_inner()) =
+        r.err().unwrap_or("in place");
+    r.ok()
 }
 
 /// After a present: the image itself when the scan-out can show it in place, else the last copied
@@ -85,6 +97,7 @@ pub fn present(in_place: Option<[u32; 4]>) {
     if !crate::hw::enabled() || KMS.load(Ordering::Relaxed) {
         return;
     }
+    let _s = crate::stats::Span::new(crate::stats::Kind::Present);
     if let Some(desc) = in_place {
         crate::dev::with(|d| d.mem_write(BORG_SCANOUT_SPI,
             &desc.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()));
@@ -124,31 +137,9 @@ entrypoint! {
         let r = wsi_QueuePresentKHR(queue, info);
         IN_PLACE.with(|c| c.set(false));
         present(desc);
-        if crate::hw::env_set("BORGVK_FRAMETIME") {
-            frame_time();
+        if crate::stats::on() {
+            crate::stats::frame();
         }
         r
-    }
-}
-
-/// BORGVK_FRAMETIME: per present, the wall time since the last one and how much of it the driver
-/// waited for Borg's windows (trigger to end, register writes queued before them included).
-fn frame_time() {
-    use std::sync::atomic::Ordering::Relaxed;
-    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    let now = std::time::Instant::now();
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let (wait, n) = (crate::list::WAIT_US.swap(0, Relaxed), crate::list::WINDOWS.swap(0, Relaxed));
-    if let Some(t) = last.replace(now) {
-        eprintln!("[frame] {} ms, waiting on Borg {} ms in {n} windows",
-            (now - t).as_millis(), wait / 1000);
-        let parts: Vec<String> = crate::sim::PHASES.iter().zip(crate::sim::PHASE_NAMES)
-            .map(|(p, name)| {
-            let [us, up, down] = [0, 1, 2].map(|i| p[i].swap(0, Relaxed));
-            format!("{name} {} ms {} KB up {} KB down", us / 1000, up / 1024, down / 1024)
-        }).collect();
-        eprintln!("[frame]   {}", parts.join(", "));
-    } else {
-        crate::sim::PHASES.iter().flatten().for_each(|c| { c.swap(0, Relaxed); });
     }
 }

@@ -366,6 +366,7 @@ impl Heap {
             (off..off + n).step_by(PAGE).any(|p| bit(&b.stale, p))
         };
         if stale {
+            let _s = crate::stats::Span::new(crate::stats::Kind::Fetch);
             crate::dev::with(|d| {
                 let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
                 self.fetch(d, &mut b, off, n, |b, p| bit(&b.stale, p));
@@ -396,6 +397,7 @@ impl Heap {
                 return;
             }
         }
+        let _s = crate::stats::Span::new(crate::stats::Kind::Fetch);
         crate::dev::with(|d| {
             let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
             self.fetch(d, &mut b, off, n, |b, p| bit(&b.stale, p));

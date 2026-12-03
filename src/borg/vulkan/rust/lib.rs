@@ -50,6 +50,7 @@ mod shader_cache;
 mod stage_cache;
 mod state_upload;
 mod sim;
+mod stats;
 mod sync;
 #[deny(unsafe_code)]
 mod texel;

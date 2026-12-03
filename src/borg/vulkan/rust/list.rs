@@ -933,9 +933,6 @@ impl Builder {
 const MEM: u32 = 0;
 const REG: u32 = 1;
 const TILES: u32 = 2;
-/// Time spent from a window's trigger to its end, and windows run, for BORGVK_FRAMETIME.
-pub static WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static WINDOWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const WINDOW_TILES: u32 = 64;
 /// The most triangles a list holds.
 const LIST_MAX_TRIS: u32 = 60000;
@@ -1026,10 +1023,10 @@ impl Prog {
                             let t0 = std::time::Instant::now();
                             g.reg(r!(seq_trigger), 1);
                             g.wait(r!(seq_trigger), 1, 1);
-                            WAIT_US.fetch_add(t0.elapsed().as_micros() as u64,
-                                std::sync::atomic::Ordering::Relaxed);
-                            WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            crate::stats::WINDOWS
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             if crate::hw::env_set("BORGVK_PERF") {
+                                let _s = crate::stats::Span::new(crate::stats::Kind::Perf);
                                 // total, frag, flush, stall, dma (32 bits: the time covers a wrap)
                                 let p: Vec<u32> =
                                     (0..5).map(|j| g.read(r!(perf_total) + 4 * j)).collect();
