@@ -68,10 +68,16 @@ pub struct Host<'a> {
 }
 
 impl<'a> Host<'a> {
-    pub(crate) fn of(mem: Option<&'a DeviceMemory>, offset: VkDeviceSize) -> Option<Self> {
+    /// The mapping of `mem` from `offset`; what Borg wrote in the `size` bytes there (the rest of
+    /// the memory if 0) comes from the board first.
+    pub(crate) fn of(mem: Option<&'a DeviceMemory>, offset: VkDeviceSize, size: VkDeviceSize)
+        -> Option<Self> {
         let m = mem.filter(|m| !m.map.is_null())?;
-        driver_access(m);
         let off = offset as usize;
+        if m.gpu != 0 {
+            let n = if size == 0 { m.size.saturating_sub(off) } else { size as usize };
+            crate::heap::get().inspect(|h| h.access(m.gpu + off as u32, n));
+        }
         Some(Host { base: m.map.cast::<u8>().wrapping_add(off), len: m.size.saturating_sub(off),
             mem: PhantomData })
     }
@@ -151,7 +157,7 @@ impl Buffer {
     }
 
     pub fn host(&self) -> Option<Host<'_>> {
-        Host::of(self.memory(), self.offset)
+        Host::of(self.memory(), self.offset, self.vk.size)
     }
 }
 

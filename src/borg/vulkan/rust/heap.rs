@@ -354,9 +354,10 @@ impl Heap {
     /// Borg wrote them, and are compared before the next pass. Unlike `touch`, later passes do not
     /// download them.
     pub fn access(&self, gpu: u32, size: usize) {
-        let Some(off) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize) else { return };
+        let Some(at) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize) else { return };
         let Some(board) = &self.board else { return };
-        let n = size.max(1).next_multiple_of(PAGE).min(BYTES.saturating_sub(off));
+        let off = at / PAGE * PAGE;
+        let n = (at + size.max(1)).next_multiple_of(PAGE).min(BYTES).saturating_sub(off);
         let stale = {
             let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
             // The kernel's record has the driver's writes.
