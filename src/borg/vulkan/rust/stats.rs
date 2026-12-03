@@ -10,10 +10,8 @@ use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
-    /// Not in a span: the application, or the driver outside a submit.
-    Host,
-    /// The driver's own work in a submit or a present, not on the link.
-    Driver,
+    /// The driver's own work in a submit, not on the link; 0 is the host outside any span.
+    Driver = 1,
     Up,
     /// Lists, registers and starts.
     Run,
