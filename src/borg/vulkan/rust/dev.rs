@@ -32,6 +32,10 @@ pub struct Dev {
     shadow: Option<Shadow>,
     /// A command went out since the last answer: the next answer ends a round trip.
     asked: bool,
+    /// The dirty pages read along with idle polls, and whether no other poll came since: Borg
+    /// writes only in work the driver polls for.
+    seen: Option<Vec<u8>>,
+    fresh: bool,
     pub ok: bool,
 }
 
@@ -141,7 +145,7 @@ pub fn spawn(bin: &std::ffi::OsStr) -> Option<Dev> {
 impl Dev {
     fn new(link: Link) -> Self {
         Dev { link, regs: Vec::with_capacity(MAX_REGS), mem: Vec::with_capacity(MAX_MEM),
-            mem_off: 0, shadow: None, asked: false, ok: true }
+            mem_off: 0, shadow: None, asked: false, seen: None, fresh: false, ok: true }
     }
 
     fn put(&mut self, b: &[u8]) {
@@ -254,10 +258,22 @@ impl Dev {
     pub fn dirty(&mut self) -> Vec<u8> {
         self.flush_regs();
         self.flush_mem();
+        if !self.fresh {
+            self.put(b"D");
+            self.get_dirty();
+        }
+        self.fresh = false;
+        self.seen.take().unwrap_or_else(|| vec![0; 8192])
+    }
+
+    /// A 'D' answer, added to the pages seen so far.
+    fn get_dirty(&mut self) {
         let mut b = vec![0u8; 8192];
-        self.put(b"D");
         self.get(&mut b);
-        b
+        match &mut self.seen {
+            Some(s) => s.iter_mut().zip(b).for_each(|(s, b)| *s |= b),
+            None => self.seen = Some(b),
+        }
     }
 
     /// GPU memory at `off` into `p`.
@@ -371,11 +387,21 @@ impl crate::list::Gpu for Dev {
         for w in [off, mask, val] {
             q.extend_from_slice(&w.to_le_bytes());
         }
+        // On the board a poll for idle brings the dirty pages along: no round trip of their own.
+        let idle = self.shadow.is_some() && off == std::mem::offset_of!(borg_gpu_t, status) as u32;
+        self.fresh = false;
         // A poll answers after 200M cycles even when the condition does not hold yet.
         loop {
             self.put(&q);
+            if idle {
+                self.put(b"D");
+            }
             let mut r = [0u8; 4];
             self.get(&mut r);
+            if idle {
+                self.get_dirty();
+                self.fresh = true;
+            }
             let v = u32::from_le_bytes(r);
             if v & mask == val || !self.ok {
                 return v;
