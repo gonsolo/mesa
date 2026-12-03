@@ -671,11 +671,12 @@ pub fn run_pass(
     let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);
     let ms = if per_sample(samples, wp, hp, !extra.is_empty()) { 4 } else { 1 };
     let l = Layout { w, h, wp, fmt, cpx, d32, zpx: if d32 { 4 } else { 2 }, ms };
+    // In place nothing is copied: the attachments are not read, which would fetch them.
     let t = Targets {
-        color: color.map(Surface::new),
-        extra: extra.iter().map(|e| Surface::new(e)).collect(),
-        z: zimg.map(Surface::new),
-        s: simg.map(Surface::new),
+        color: color.filter(|_| !placed).map(Surface::new),
+        extra: extra.iter().filter(|_| !placed).map(|e| Surface::new(e)).collect(),
+        z: zimg.filter(|_| !placed).map(Surface::new),
+        s: simg.filter(|_| !placed).map(Surface::new),
     };
     let npx = (w * h) as usize;
     let n = npx * ms as usize;
