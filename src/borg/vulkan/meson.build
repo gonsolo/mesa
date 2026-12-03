@@ -83,8 +83,20 @@ if with_borgc
     '--blocklist-type', 'spirv_to_nir_options__.*',
   ]
 endif
+# Generated headers that bindings.h includes: inputs, so ninja makes them first.
+borgvk_bindgen_inputs = [
+  vk_cmd_queue[1],
+  spirv_info[0],
+  vk_struct_type_cast[0],
+  vk_physical_device_properties[1],
+  vk_physical_device_features[1],
+  vk_enum_to_str[1],
+  vk_extensions[1],
+  vk_dispatch_table[1],
+  wsi_entrypoints[0],
+]
 _borgvk_bindings_rs = rust.bindgen(
-  input : ['rust/bindings.h', borgvk_entrypoints[0], borgvk_rust_h],
+  input : ['rust/bindings.h', borgvk_entrypoints[0], borgvk_rust_h, borgvk_bindgen_inputs],
   output : 'borgvk_bindings.rs',
   output_inline_wrapper : 'borgvk_inline_wrappers.c',
   c_args : [pre_args, borgvk_bindgen_c_args],
