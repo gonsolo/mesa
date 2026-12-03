@@ -1496,8 +1496,9 @@ impl Selection<'_> {
                 self.refuse(format!("SOUT index {index} does not fit a byte"));
             }
             if self.vert.flat_out >> loc.wrapping_sub(VARYING_SLOT_VAR0).min(63) & 1 != 0 {
+                // A flat input reads the provoking vertex, corner 0, alone.
                 self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST,
-                    srcs: vec![vd], swz: vec![0], imm: index });
+                    srcs: vec![vd], swz: vec![0], imm: index | 1 << 8 });
                 self.outs.roots.push(vd);
             } else {
                 self.sout_varying(vd, index);
@@ -1795,7 +1796,7 @@ impl ShaderState {
     pub(crate) fn sout_varying(&mut self, v: u32, index: u32) {
         let dx = self.prog.op0(Op::Ddx, vec![v]);
         let dy = self.prog.op0(Op::Ddy, vec![v]);
-        for (src, corner) in [(v, 0), (dx, 2 << 8), (dy, 3 << 8)] {
+        for (src, corner) in [(v, 1 << 8), (dx, 2 << 8), (dy, 3 << 8)] {
             self.prog.instrs.push(BorgInstr { mnem: Op::Sout.into(), dst: NO_DST, srcs: vec![src],
                 swz: vec![0], imm: index | corner });
             self.outs.roots.push(src);
