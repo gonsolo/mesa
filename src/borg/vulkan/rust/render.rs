@@ -56,7 +56,7 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
         return view;
     }
     let level = v.base_mip_level;
-    let (off, plane1) = match crate::texels::Texels::of(img).and_then(|t| t.tiled()) {
+    let (off, plane1) = match crate::texels::tiled_of(img) {
         Some((t, _)) => {
             let (layer, z) = if img.vk.image_type == VK_IMAGE_TYPE_3D { (0, v.base_array_layer) }
                 else { (v.base_array_layer, 0) };

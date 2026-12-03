@@ -202,7 +202,7 @@ fn blocksize(f: VkFormat) -> u32 {
 
 fn image_backed(img: &Image, w: u32, h: u32) -> bool {
     let e = img.vk.extent;
-    img.host().is_some() && e.width >= w && e.height >= h
+    img.backed() && e.width >= w && e.height >= h
 }
 
 fn to565(c: &[f32; 4]) -> u16 {
@@ -348,7 +348,7 @@ pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
     let mut pitch = None;
     let mut base = |img: &Image, p: usize| -> Option<u32> {
         let gpu = img.memory()?.gpu;
-        let (t, _) = Texels::of(img)?.tiled()?;
+        let (t, _) = crate::texels::tiled_of(img)?;
         let tiles = img.vk.extent.width.div_ceil(4);
         if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, w, h)
             || *pitch.get_or_insert(tiles) != tiles {
@@ -369,7 +369,7 @@ pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
         at[1] = base(z, 0)?;
     }
     if let Some(s) = simg {
-        let p = match Texels::of(s)?.tiled()?.1 {
+        let p = match crate::texels::tiled_of(s)?.1 {
             Planes::Depth { stencil: true, .. } => 1,
             Planes::Stencil => 0,
             _ => return None,

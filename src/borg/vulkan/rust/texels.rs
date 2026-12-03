@@ -73,16 +73,29 @@ pub struct Texels<'a> {
     lin: std::cell::Cell<[u64; 5]>,
 }
 
+fn kind(img: &Image) -> Kind {
+    let shape = crate::image::shape(img);
+    let tiling = crate::modifier::effective(img.vk.tiling, img.vk.drm_format_mod);
+    match planes(img.vk.format, tiling, img.vk.usage as VkImageUsageFlags,
+        img.vk.create_flags as VkImageCreateFlags) {
+        Some(p) => Kind::Tiled(Tiled { plane1: img.plane1,
+            ..tiled_layout(shape, img.vk.format, p) }, p),
+        None => Kind::Linear(shape, blocks(img.vk.format)),
+    }
+}
+
+/// The image's tiled layout, None for a linear one; unlike `Texels::of` it does not read the
+/// image, which over the board's link would fetch it.
+pub fn tiled_of(img: &Image) -> Option<(Tiled, Planes)> {
+    match kind(img) {
+        Kind::Tiled(t, p) => Some((t, p)),
+        Kind::Linear(..) => None,
+    }
+}
+
 impl<'a> Texels<'a> {
     pub fn of(img: &'a Image) -> Option<Self> {
-        let shape = crate::image::shape(img);
-        let tiling = crate::modifier::effective(img.vk.tiling, img.vk.drm_format_mod);
-        let kind = match planes(img.vk.format, tiling, img.vk.usage as VkImageUsageFlags,
-            img.vk.create_flags as VkImageCreateFlags) {
-            Some(p) => Kind::Tiled(Tiled { plane1: img.plane1,
-                ..tiled_layout(shape, img.vk.format, p) }, p),
-            None => Kind::Linear(shape, blocks(img.vk.format)),
-        };
+        let kind = kind(img);
         let e = img.vk.extent;
         Some(Texels {
             host: img.host()?,

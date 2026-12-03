@@ -30,7 +30,12 @@ impl Image {
     }
 
     pub fn host(&self) -> Option<Host<'_>> {
-        Host::of(self.memory(), self.offset)
+        Host::of(self.memory(), self.offset, self.size)
+    }
+
+    /// Whether the image has host memory; unlike `host` it does not fetch it from the board.
+    pub fn backed(&self) -> bool {
+        self.memory().is_some_and(|m| !m.map.is_null())
     }
 }
 

@@ -57,7 +57,7 @@ fn in_place(queue: VkQueue, info: *const VkPresentInfoKHR) -> Result<[u32; 4], &
     let rgba = matches!(img.vk.format, VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB);
     let (w, h) = (img.vk.extent.width, img.vk.extent.height);
     let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0).ok_or("memory")?;
-    let tiled = crate::texels::Texels::of(img).and_then(|t| t.tiled())
+    let tiled = crate::texels::tiled_of(img)
         .is_some_and(|(_, p)| matches!(p, crate::texels::Planes::Color));
     match () {
         _ if !(bgra || rgba) => Err("format"),

@@ -433,7 +433,7 @@ impl Ctx<'_> {
         let ds = if r.depth.is_null() { r.stencil } else { r.depth };
         let size_img = if self.color.is_null() { ds } else { self.color };
         if let Some(s) = unsafe { size_img.as_ref() } {
-            if s.host().is_none() {
+            if !s.backed() {
                 return Err(Reject::NoTargetMemory);
             }
             (self.w, self.h) = (s.vk.extent.width, s.vk.extent.height);
@@ -452,7 +452,7 @@ impl Ctx<'_> {
             let e = r.color[k + 1];
             self.extra[k] = e;
             match unsafe { e.as_ref() } {
-                Some(e) if e.host().is_some() && e.vk.extent.width >= self.w
+                Some(e) if e.backed() && e.vk.extent.width >= self.w
                     && e.vk.extent.height >= self.h => {}
                 _ => return Err(Reject::MrtExtent),
             }

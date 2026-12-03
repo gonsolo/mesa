@@ -208,8 +208,7 @@ pub fn generic_texture(view: &vk_image_view, img: &Image) -> Option<Texture> {
 /// in device memory, in a format it takes unconverted.
 pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
     let gpu = img.memory()?.gpu;
-    let texels = crate::texels::Texels::of(img)?;
-    if gpu == 0 || img.vk.samples > 1 {
+    if gpu == 0 || img.vk.samples > 1 || !img.backed() {
         return None;
     }
     let unconverted = || {
@@ -218,7 +217,7 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
             && tc.obpp == crate::image::blocks(img.vk.format).bs).then_some(format)
     };
     let Some((t, planes)) =
-        texels.tiled() else { return linear_in_place(view, img, gpu, unconverted()?) };
+        crate::texels::tiled_of(img) else { return linear_in_place(view, img, gpu, unconverted()?) };
     // Depth planes hold D16 or float texels (D24 as float too: not the sampler's format).
     let stencil = view.aspects & VK_IMAGE_ASPECT_STENCIL_BIT != 0;
     let (p, format) = match planes {
