@@ -36,9 +36,19 @@ pub static WINDOWS: AtomicU64 = AtomicU64::new(0);
 
 pub fn sent(b: &[u8]) {
     LINK[0].fetch_add(b.len() as u64, Relaxed);
-    if let Some(i) = b.first().and_then(|c| CMDS.iter().position(|x| x == c)) {
-        // Reads go in batches of 9-byte commands.
-        CMD[i].fetch_add(if b[0] == b'm' { b.len() as u64 / 9 } else { 1 }, Relaxed);
+    let word = |at: usize| b.get(at..at + 4)
+        .map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()));
+    let mut at = 0;
+    while let Some(i) = b.get(at).and_then(|c| CMDS.iter().position(|x| x == c)) {
+        CMD[i].fetch_add(1, Relaxed);
+        at += match b[at] {
+            b'W' => 5 + 8 * word(at + 1) as usize,
+            b'M' => 9 + word(at + 5) as usize,
+            b'F' | b'P' => 13,
+            b'R' => 5,
+            b'm' => 9,
+            _ => 1,
+        };
     }
 }
 
