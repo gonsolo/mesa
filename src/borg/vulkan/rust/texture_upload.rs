@@ -216,8 +216,8 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
         (tc.sch == 0 && tc.pack16 == 0 && tc.zstride == 0
             && tc.obpp == crate::image::blocks(img.vk.format).bs).then_some(format)
     };
-    let Some((t, planes)) =
-        crate::texels::tiled_of(img) else { return linear_in_place(view, img, gpu, unconverted()?) };
+    let Some((t, planes)) = crate::texels::tiled_of(img)
+        else { return linear_in_place(view, img, gpu, unconverted()?) };
     // Depth planes hold D16 or float texels (D24 as float too: not the sampler's format).
     let stencil = view.aspects & VK_IMAGE_ASPECT_STENCIL_BIT != 0;
     let (p, format) = match planes {
