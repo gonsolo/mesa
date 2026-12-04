@@ -93,6 +93,27 @@ pub fn tiled_of(img: &Image) -> Option<(Tiled, Planes)> {
     }
 }
 
+/// A depth/stencil texel of format `pf` as its planes store it: depth (D16 in the first two
+/// bytes, else FP32) and stencil.
+pub fn depth_planes(pf: pipe_format, data: &[u8]) -> ([u8; 4], u8) {
+    match pf {
+        PIPE_FORMAT_Z16_UNORM => ([data[0], data[1], 0, 0], 0),
+        PIPE_FORMAT_Z16_UNORM_S8_UINT => ([data[0], data[1], 0, 0], data[2]),
+        PIPE_FORMAT_Z32_FLOAT => (data[..4].try_into().unwrap(), 0),
+        pf => {
+            let w = u32::from_le_bytes(data[..4].try_into().unwrap());
+            let z = if pf == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT {
+                f32::from_bits(w)
+            } else {
+                let u = if pf == PIPE_FORMAT_X8Z24_UNORM
+                    || pf == PIPE_FORMAT_S8_UINT_Z24_UNORM { w >> 8 } else { w & 0xFF_FFFF };
+                (u as f64 / Z24_MAX) as f32
+            };
+            (z.to_le_bytes(), fmt::unpack_s(pf, data))
+        }
+    }
+}
+
 impl<'a> Texels<'a> {
     pub fn of(img: &'a Image) -> Option<Self> {
         let kind = kind(img);
@@ -281,23 +302,8 @@ impl<'a> Texels<'a> {
             }
             Kind::Tiled(t, Planes::Stencil) => h.write(self.at(t, 0, level, layer, xyz, smp), data),
             Kind::Tiled(t, Planes::Depth { z16, stencil }) => {
-                let (zb, s): ([u8; 4], u8) = match self.pf {
-                    PIPE_FORMAT_Z16_UNORM => ([data[0], data[1], 0, 0], 0),
-                    PIPE_FORMAT_Z16_UNORM_S8_UINT => ([data[0], data[1], 0, 0], data[2]),
-                    PIPE_FORMAT_Z32_FLOAT => (data[..4].try_into().unwrap(), 0),
-                    pf => {
-                        let w = u32::from_le_bytes(data[..4].try_into().unwrap());
-                        let z = if pf == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT {
-                            f32::from_bits(w)
-                        } else {
-                            let u = if pf == PIPE_FORMAT_X8Z24_UNORM
-                                || pf == PIPE_FORMAT_S8_UINT_Z24_UNORM { w >> 8 }
-                                else { w & 0xFF_FFFF };
-                            (u as f64 / Z24_MAX) as f32
-                        };
-                        (z.to_le_bytes(), if *stencil { fmt::unpack_s(pf, data) } else { 0 })
-                    }
-                };
+                let (zb, s) = depth_planes(self.pf, data);
+                let s = if *stencil { s } else { 0 };
                 let n = if *z16 { 2 } else { 4 };
                 h.write(self.at(t, 0, level, layer, xyz, smp), &zb[..n])
                     && (!*stencil || h.write(self.at(t, 1, level, layer, xyz, smp), &[s]))
