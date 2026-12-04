@@ -176,7 +176,8 @@ unsafe extern "C" fn CmdExecuteCommands(cb: VkCommandBuffer, n: u32, cbs: *const
     }
     let s = next(c);
     crate::draw::flush_draws(c);
-    crate::render::load_clears(c);
+    // Their first render takes the load clears at replay, which runs what they leave.
+    c.load_clear = None;
     let r = c.rec();
     (r.lives[s as usize], r.first) = (true, s + 1);
 }
@@ -190,7 +191,9 @@ pub unsafe extern "C" fn replay_execute_commands(cb: VkCommandBuffer,
     }
     let nested = std::mem::replace(&mut c.rec().nested, true);
     unsafe { vk_common_CmdExecuteCommands(cb, n, cbs) };
-    unsafe { cmd(cb.cast()) }.rec().nested = nested;
+    let c = unsafe { cmd(cb.cast()) };
+    c.rec().nested = nested;
+    crate::render::load_clears(c);
 }
 
 /// Replay of a draw or clear: in a pass built while recording, the steps before it run first;
