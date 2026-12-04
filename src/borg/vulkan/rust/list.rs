@@ -7,6 +7,7 @@
 //! device replays at submit.
 
 use crate::ffi::*;
+use crate::types::BORGVK_CDATA_SLOT;
 use crate::object::VkBuf;
 use crate::wire::Draw;
 
@@ -199,6 +200,7 @@ struct List {
     vtab_addr: u32,
     /// The fragment stage's texture and sampler descriptors as this list holds them.
     ftab_addr: u32,
+    ftab_samp: u32,
     load: u32,
     shift: u32,
     tris: u32,
@@ -553,20 +555,30 @@ impl Builder {
         // Each draw reads the descriptors bound when it was recorded, so a new binding needs no new
         // list.
         if self.ftab_dirty || self.list.ftab_addr == 0 {
-            let a = self.alloc_desc(self.tex_n * 64 + self.samp_n * 16);
+            // A fragment shader's constant data is a TEX at index BORG_VATTR_SLOT0 + CDATA_SLOT, as
+            // in the global table: the copy reaches it then, the slots between stay unwritten.
+            let cdata = self.vtab[BORGVK_CDATA_SLOT as usize];
+            let ci = BORG_VATTR_SLOT0 + BORGVK_CDATA_SLOT;
+            let nt = if cdata[0] != 0 { self.tex_n.max(ci + 1) } else { self.tex_n };
+            let a = self.alloc_desc(nt * 64 + self.samp_n * 16);
             for k in 0..self.tex_n {
                 for w in 0..16 {
                     g.mem(a + k * 64 + w * 4, self.tex_desc[k as usize][w as usize]);
                 }
             }
-            for k in 0..self.samp_n {
-                for w in 0..4 {
-                    g.mem(a + self.tex_n * 64 + k * 16 + w * 4, self.samp[k as usize][w as usize]);
+            if cdata[0] != 0 {
+                for w in 0..16 {
+                    g.mem(a + ci * 64 + w * 4, if w < 4 { cdata[w as usize] } else { 0 });
                 }
             }
-            (self.list.ftab_addr, self.ftab_dirty) = (a, false);
+            for k in 0..self.samp_n {
+                for w in 0..4 {
+                    g.mem(a + nt * 64 + k * 16 + w * 4, self.samp[k as usize][w as usize]);
+                }
+            }
+            (self.list.ftab_addr, self.list.ftab_samp, self.ftab_dirty) = (a, a + nt * 64, false);
         }
-        let (ftex, fsamp) = (self.list.ftab_addr, self.list.ftab_addr + self.tex_n * 64);
+        let (ftex, fsamp) = (self.list.ftab_addr, self.list.ftab_samp);
         let blen = |b: &[u8]| blob_instrs(b);
         let mut st: Vec<[u32; 2]> = Vec::with_capacity(LIST_MAX_REGS);
         st.push([r!(seq_vert_addr), self.sh[0].code]);
@@ -859,6 +871,7 @@ impl Builder {
                 let words = [base, w1, fmt << 14 | (swz & 0xFFF0_0000), stride << 12];
                 self.vtab[slot as usize] = words;
                 self.vtab_dirty = true;
+                self.ftab_dirty |= slot == BORGVK_CDATA_SLOT;
                 for (i, &v) in words.iter().enumerate() {
                     g.mem(d + 4 * i as u32, v);
                 }
