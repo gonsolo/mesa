@@ -8,7 +8,7 @@ use crate::clear::{clear_rect, quantize16};
 use crate::cmd_buffer::{CommandBuffer, Placed, Rendering, Step};
 use crate::format::{depth_is_d32, flush_format, FLUSH_SRGB};
 use crate::hw::serves_extent;
-use crate::list::{fp16_of_byte, Batch, Cmd, TileClear};
+use crate::list::{fp16_of_byte, fp16_of_srgb, Batch, Cmd, TileClear};
 use crate::sim::{extent, placement, run_pass};
 use crate::texel::{pack_clear_color, write_depth_stencil, Texel};
 use crate::texels::depth_planes;
@@ -170,18 +170,18 @@ pub fn load_clears(c: &mut CommandBuffer) {
     }
 }
 
-/// The flusher stores what the CPU's clear writes: colour as bytes, k/255 in FP16 (BGRA8 swaps
-/// R and B), then the alpha byte and the RAW64 and RAW128 words.
+/// The flusher stores what the CPU's clear writes: colour as bytes, k/255 in FP16 or an sRGB
+/// code's linear value (BGRA8 swaps R and B), the alpha byte and the RAW64 and RAW128 words.
 fn color_clear(t: &mut TileClear, f: VkFormat, value: &VkClearValue) -> bool {
     let code = flush_format(f);
-    if code == 0 || code & FLUSH_SRGB != 0 {
+    if code == 0 {
         return false;
     }
     let mut px = [0u8; 16];
     pack_clear_color(f, fmt::pipe(f), &mut px, value.color());
     let w = |i: usize| u32::from_le_bytes([px[i], px[i + 1], px[i + 2], px[i + 3]]);
-    let [r, g, b] = if code == 2 { [px[2], px[1], px[0]] } else { [px[0], px[1], px[2]] }
-        .map(fp16_of_byte);
+    let rgb = if code & !FLUSH_SRGB == 2 { [px[2], px[1], px[0]] } else { [px[0], px[1], px[2]] };
+    let [r, g, b] = rgb.map(if code & FLUSH_SRGB != 0 { fp16_of_srgb } else { fp16_of_byte });
     (t.rg, t.b, t.words) = ((r as u32) << 16 | g as u32, b, [w(4), w(8), w(12)]);
     t.plane |= (px[3] as u32) << 8;
     true

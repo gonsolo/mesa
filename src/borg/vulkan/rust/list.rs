@@ -95,6 +95,13 @@ pub fn fp16_of_byte(v: u8) -> u16 {
     f32_to_fp16((v as f32 / 255.0).to_bits())
 }
 
+/// The FP16 an sRGB attachment stores as code `v`: SrgbCodec's decode table.
+pub fn fp16_of_srgb(v: u8) -> u16 {
+    let c = v as f64 / 255.0;
+    let l = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    f32_to_fp16((l as f32).to_bits())
+}
+
 /// Word `i` of `b`, bytes past its end as zeros.
 fn word(b: &[u8], i: usize) -> u32 {
     let mut w = [0u8; 4];
@@ -1204,6 +1211,20 @@ mod tests {
     fn bytes_survive_fp16() {
         for v in 0..=255u8 {
             assert_eq!(crate::clear::quantize8(fp16_of_byte(v)), Some(v));
+        }
+    }
+
+    #[test]
+    fn srgb_codes_survive_fp16() {
+        // SrgbCodec.encode rounds the sRGB value of the FP16 to the nearest code.
+        let f64_of = |h: u16| {
+            let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f64);
+            if e == 0 { m * 2f64.powi(-24) } else { (1024.0 + m) * 2f64.powi(e - 25) }
+        };
+        for v in 0..=255u8 {
+            let l = f64_of(fp16_of_srgb(v));
+            let s = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            assert_eq!((s * 255.0).round() as u8, v);
         }
     }
 
