@@ -188,6 +188,7 @@ entrypoint! {
         if !c.in_rendering {
             return;
         }
+        crate::render::load_clears(c);
         let rec = c.recording();
         let clear = |c: &mut CommandBuffer, view: &vk_image_view, aspect, value: &VkClearValue,
                      r: &VkClearRect| {
@@ -237,7 +238,7 @@ pub(crate) fn quantize8(h: u16) -> Option<u8> {
 }
 
 /// The flusher's D16 of an FP32 depth (DepthQuantize.quantize16Fp32): round(d * 65535).
-fn quantize16(d: f32) -> u16 {
+pub(crate) fn quantize16(d: f32) -> u16 {
     let e = d.to_bits() >> 23 & 255;
     if d.is_sign_negative() || e == 0 {
         0

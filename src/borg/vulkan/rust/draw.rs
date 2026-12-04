@@ -21,7 +21,7 @@ use crate::format::{depth_is_d32, flush_format, raw32, vertex_fetch, Fetch};
 use crate::hw::{enabled, serves_extent};
 use crate::image::blocks;
 use crate::list::Cmd;
-use crate::wire::{blend_const_pack, send_att, send_draw, send_mem,
+use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_mem,
     send_pass, send_place, send_target, send_texture_slot, send_vattr, Draw};
 use crate::sim::{extent, per_sample, run_pass};
 use crate::state_upload::{send_draw_state, send_shaders, DEFAULT_SAMPLER};
@@ -180,6 +180,7 @@ pub struct Run {
     wb: Vec<Writeback>,
     placed: bool,
     occ: Vec<OccRun>,
+    pub clears: bool, // takes the pass's load clears
 }
 
 /// Runs the draws batched so far.
@@ -217,6 +218,7 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
         wb: c.wb[..c.nwb as usize].to_vec(),
         placed: c.batch_in_place,
         occ: c.occ[..c.nocc as usize].to_vec(),
+        clears: std::mem::take(&mut c.batch_clears),
     };
     c.nocc = 0;
     c.nwb = 0;
@@ -342,6 +344,7 @@ struct Ctx<'a> {
     imin: i64,
     imax: i64,
     first_of_batch: bool,
+    takes_clear: bool,
     state: Vec<Cmd>,
     state_same: bool,
     load: u32,
@@ -561,6 +564,9 @@ impl Ctx<'_> {
         if reads && self.c.batch_draws != 0 {
             flush_draws(self.c);
         }
+        if reads {
+            crate::render::load_clears(self.c);
+        }
         let (p, pl, x) = (self.p, self.pl, self.x as u64);
         let mut need = if p.indexed { p.count as u64 * p.index_size as u64 + 32 } else { 0 };
         for b in 0..VB {
@@ -667,6 +673,10 @@ impl Ctx<'_> {
                 c.batch_in_place = place.is_some();
                 let (at, pitch) = place.unwrap_or(([0; 6], 0));
                 send_place(&at, pitch);
+                if let Some(l) = &c.load_clear {
+                    send_clear(&l.tile);
+                    self.takes_clear = true;
+                }
             }
         } else if first {
             let fmt = color.map_or(0, |i| match i.vk.format {
@@ -1084,6 +1094,9 @@ impl Ctx<'_> {
         if !ok || bytes.is_empty() {
             return ok;
         }
+        if self.takes_clear {
+            (c.load_clear, c.batch_clears) = (None, true);
+        }
         if !c.occ_pool.is_null() && !c.occ_open && (c.nocc as usize) < c.occ.len() {
             let off = self.heap.top;
             self.heap.top += 4;
@@ -1274,6 +1287,7 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
         imin: p.first_instance as i64,
         imax: p.first_instance as i64 + p.instances as i64 - 1,
         first_of_batch: false,
+        takes_clear: false,
         state: Vec::new(),
         state_same: false,
         load: 0,
@@ -1288,6 +1302,11 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
     };
     g.validate().and_then(|_| g.index_range())?;
     g.reserve();
+    // A first render that cannot start from the load clears runs after them.
+    if g.c.batch_draws == 0 && g.c.load_clear.is_some()
+        && !(g.nextra == 0 && g.served(g.has_ds())) {
+        crate::render::load_clears(g.c);
+    }
     g.first_of_batch = g.c.batch_draws == 0;
     g.state();
     g.begin_pass();
@@ -1329,6 +1348,7 @@ fn generic_draw(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
         return ok;
     }
     let Some(fp) = fp.filter(|f| f.emul_n != 0) else { return draw_one(device, c, p) };
+    crate::render::load_clears(c);
     let (depth, stencil) = (c.rendering.depth, c.rendering.stencil);
     let has_ds = !depth.is_null() || !stencil.is_null();
     if has_ds {

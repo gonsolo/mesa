@@ -46,6 +46,8 @@ pub struct CommandBuffer {
     pub rendering: Rendering,
     pub has_clear: bool,
     pub clear_color: [f32; 4],
+    pub load_clear: Option<Box<crate::render::LoadClear>>, // the pass's, until a render takes it
+    pub batch_clears: bool, // the open batch takes it
     // Draw state, tracked as the recorded commands replay at submit.
     pub gfx_pipeline: *mut Pipeline,
     pub vb: [*const u8; BORGVK_MAX_VERTEX_BINDINGS as usize],
@@ -130,6 +132,7 @@ pub enum Step {
     Clear { view: *const vk_image_view, aspect: VkImageAspectFlags,
         value: VkClearValue, rect: VkRect2D, layer: u32, layers: u32 },
     Avail(*const QueryPool, u32), // a query that ended without a draw
+    Load(Box<crate::render::LoadClear>),
 }
 
 impl Step {
@@ -139,11 +142,23 @@ impl Step {
             Step::Clear { view, aspect, value, rect, layer, layers } => {
                 crate::clear::clear_rect(unsafe { &**view }, *aspect, value, *rect, *layer, *layers)
             }
+            Step::Load(l) => l.run(),
             Step::Avail(pool, q) => {
                 if let Some(s) = unsafe { &**pool }.slot(*q) {
                     s.avail.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
+        }
+    }
+}
+
+impl Step {
+    /// Runs the pass's load clears.
+    pub fn clears(&self) -> bool {
+        match self {
+            Step::Run(r) => r.clears,
+            Step::Load(_) => true,
+            _ => false,
         }
     }
 }
@@ -271,7 +286,7 @@ unsafe extern "C" fn create(pool: *mut vk_command_pool, level: VkCommandBufferLe
 
 unsafe extern "C" fn reset(vk: *mut vk_command_buffer, _flags: VkCommandBufferResetFlags) {
     let c = unsafe { cmd(vk) };
-    drop((c.record.take(), c.list.take()));
+    drop((c.record.take(), c.list.take(), c.load_clear.take()));
     crate::render::free_targets(c);
     clear_state(c);
     unsafe { vk_command_buffer_reset(vk) };
@@ -285,6 +300,7 @@ pub fn clear_state(c: &mut CommandBuffer) {
         (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
     (c.index_gpu, c.push_lo, c.push_hi) = (0, 0, 0);
     (c.in_rendering, c.has_clear, c.dispatched) = (false, false, false);
+    (c.load_clear, c.batch_clears) = (None, false);
     unsafe { (c.vb, c.vb_avail, c.vb_gpu, c.cs_sets, c.desc_sets) =
         (zeroed(), zeroed(), zeroed(), zeroed(), zeroed()) };
     (c.color_attachment_count, c.depth_view, c.stencil_view) = (0, null_mut(), null_mut());
@@ -295,7 +311,7 @@ unsafe extern "C" fn destroy(vk: *mut vk_command_buffer) {
     let c = unsafe { cmd(vk) };
     unsafe {
         vk_command_buffer_finish(&mut c.vk);
-        drop((c.record.take(), c.list.take()));
+        drop((c.record.take(), c.list.take(), c.load_clear.take()));
         crate::render::free_targets(c);
         vk_free(&(*c.vk.pool).alloc, (c as *mut CommandBuffer).cast());
     }

@@ -176,6 +176,7 @@ unsafe extern "C" fn CmdExecuteCommands(cb: VkCommandBuffer, n: u32, cbs: *const
     }
     let s = next(c);
     crate::draw::flush_draws(c);
+    crate::render::load_clears(c);
     let r = c.rec();
     (r.lives[s as usize], r.first) = (true, s + 1);
 }
@@ -215,9 +216,14 @@ pub fn steps_until(c: &mut CommandBuffer, s: u32) {
     crate::draw::flush_draws(c);
     let r = c.rec();
     let p = &r.passes[r.skip.unwrap()];
+    let mut cleared = false;
     while let Some(st) = p.steps.get(r.cursor).filter(|st| st.at <= s) {
         st.step.run();
+        cleared |= st.step.clears();
         r.cursor += 1;
+    }
+    if cleared {
+        c.load_clear = None;
     }
 }
 
