@@ -752,7 +752,8 @@ impl Selection<'_> {
                     self.sel.nir.res_binding.insert(intr.def.index, b);
                 }
             }
-            nir_intrinsic_load_ssbo | nir_intrinsic_store_ssbo => self.ssbo(intr),
+            nir_intrinsic_load_ssbo | nir_intrinsic_store_ssbo | nir_intrinsic_ssbo_atomic
+            | nir_intrinsic_ssbo_atomic_swap => self.ssbo(intr),
             nir_intrinsic_load_global | nir_intrinsic_load_global_constant => {
                 let a = self.val(intr.get_src(0), 0);
                 let comps = (0..intr.def.num_components as u32).map(|c| match self.load_at(a, c) {
@@ -1112,10 +1113,12 @@ impl Selection<'_> {
         }
     }
 
-    /// A uniform or storage buffer load or store, at the binding's base from the draw's binding
-    /// table (root table word 3) plus the offset clamped to its limit (robustBufferAccess).
+    /// A uniform or storage buffer load, store or atomic, at the binding's base from the draw's
+    /// binding table (root table word 3) plus the offset clamped to its limit (robustBufferAccess).
     unsafe fn ssbo(&mut self, intr: &nir_intrinsic_instr) {
         let store = intr.intrinsic == nir_intrinsic_store_ssbo;
+        let atomic = matches!(intr.intrinsic,
+            nir_intrinsic_ssbo_atomic | nir_intrinsic_ssbo_atomic_swap);
         let (bsrc, osrc) = if store { (1, 2) } else { (0, 1) };
         let mut bd = resolve_vm(&self.sel.vec_map, intr.get_src(bsrc).as_def().index, 0).0;
         for _ in 0..8 {
@@ -1128,7 +1131,7 @@ impl Selection<'_> {
         }
         let binding = self.sel.nir.res_binding.get(&bd).copied().unwrap_or(0);
         let n = if store { intr.get_src(0).num_components() as u32 }
-            else { intr.def.num_components as u32 };
+            else if atomic { 1 } else { intr.def.num_components as u32 };
         let (base, lim) = self.binding_regs(binding);
         // The descriptor's own offset component (a dynamic buffer's) is in the table's base: 0.
         let off_is_descriptor = self.vert.descriptor_defs
@@ -1150,6 +1153,10 @@ impl Selection<'_> {
                 self.add(Val::R(base, 0), w)
             }
         };
+        if atomic {
+            self.amo(intr, a0, 2);
+            return;
+        }
         if store {
             for c in (0..n).filter(|c| intr.write_mask() & (1 << c) != 0) {
                 let v = self.val(intr.get_src(0), c as u8);

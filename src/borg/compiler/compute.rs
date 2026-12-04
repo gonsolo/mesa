@@ -712,7 +712,6 @@ impl Selection<'_> {
 
     /// An atomic, run one lane at a time under the execution mask.
     unsafe fn atomic(&mut self, i: &nir_intrinsic_instr) {
-        let d = i.def.index;
         let ssbo = matches!(i.intrinsic,
             nir_intrinsic_ssbo_atomic | nir_intrinsic_ssbo_atomic_swap);
         let global = matches!(i.intrinsic,
@@ -729,7 +728,13 @@ impl Selection<'_> {
             let w = self.mask(w);
             self.add(Val::K(SLOT_BASE + (WINDOWS + 1) * SLOT_BYTES), w)
         };
-        let s = if ssbo { 2 } else { 1 };
+        self.amo(i, a, if ssbo { 2 } else { 1 });
+    }
+
+    /// The AMO of atomic `i` at address `a`, its data from source `s` on; the memory unit serves
+    /// the active lanes in turn. Compute and graphics shaders share it.
+    pub(crate) unsafe fn amo(&mut self, i: &nir_intrinsic_instr, a: Val, s: usize) {
+        let d = i.def.index;
         let swap = i.atomic_op() == nir_atomic_op_cmpxchg;
         let a = self.vreg(a);
         // A swap's sources are the comparator, then the new value.
