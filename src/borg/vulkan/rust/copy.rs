@@ -268,12 +268,41 @@ fn copy_image(src: &Image, dst: &Image, reg: &Region) {
     }
 }
 
+/// One region between two images as a copy on the engine: the same texel size and blocks, every
+/// layer or 3D slice.
+fn image_copy(src: &Image, dst: &Image, reg: &Region) -> Option<Copy> {
+    let (_, sb) = engine::plane(src, reg.src.aspect)?;
+    let (_, db) = engine::plane(dst, reg.dst.aspect)?;
+    if sb.bs != db.bs || (sb.bw, sb.bh) != (db.bw, db.bh) {
+        return None;
+    }
+    let (s3d, d3d) = (src.vk.image_type == VK_IMAGE_TYPE_3D, dst.vk.image_type == VK_IMAGE_TYPE_3D);
+    let n = if s3d || d3d { reg.extent[2].max(1) } else { layers(&src.vk, &reg.src) };
+    let ([sx, sy, sz], [dx, dy, dz]) = (reg.src_offset.map(|o| o as u32),
+        reg.dst_offset.map(|o| o as u32));
+    let (s, bs) = engine::image_side(src, reg.src.aspect, reg.src.level,
+        if s3d { sz } else { reg.src.layer }, [sx / sb.bw, sy / sb.bh])?;
+    let (d, _) = engine::image_side(dst, reg.dst.aspect, reg.dst.level,
+        if d3d { dz } else { reg.dst.layer }, [dx / db.bw, dy / db.bh])?;
+    let (lbs, k) = engine_texels(bs, !s.tiled && !d.tiled)?;
+    let (w, h) = (reg.extent[0].div_ceil(sb.bw), reg.extent[1].div_ceil(sb.bh));
+    Some(Copy { lbs, src: s, dst: d, extent: [w * k, h, n], fill: None })
+}
+
+/// The regions the engine takes in one job, the others on the host.
+fn copy_images(src: &Image, dst: &Image, regions: &[Region]) {
+    let copies: Vec<_> = regions.iter().map(|r| image_copy(src, dst, r)).collect();
+    let on: Vec<Copy> = copies.iter().flatten().copied().collect();
+    let ran = !on.is_empty() && engine::run(&on, &[]);
+    for (r, _) in regions.iter().zip(&copies).filter(|(_, c)| !ran || c.is_none()) {
+        copy_image(src, dst, r);
+    }
+}
+
 entrypoint! {
     fn borgvk_CmdCopyImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout,
         dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageCopy]) {
-        for r in regions {
-            copy_image(src, dst, &r.into());
-        }
+        copy_images(src, dst, &regions.iter().map(Into::into).collect::<Vec<_>>());
     }
 }
 
@@ -281,9 +310,7 @@ entrypoint! {
     fn borgvk_CmdCopyImage2(_cmd: VkCommandBuffer, i: &VkCopyImageInfo2) {
         let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) })
             else { return };
-        for r in i.regions() {
-            copy_image(s, d, &r.into());
-        }
+        copy_images(s, d, &i.regions().iter().map(Into::into).collect::<Vec<_>>());
     }
 }
 
