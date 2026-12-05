@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 /// A kernel's fragment shader.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// Texture 0 at the scaled and offset position, written as `out` (a nir_alu_type).
-    Blit { is3d: bool, out: u32 },
+    /// Texture 0 at the scaled and offset position, written as `out` (a nir_alu_type); integers
+    /// clamped to [lo, hi] per channel.
+    Blit { is3d: bool, out: u32, lo: [i32; 4], hi: [i32; 4] },
     /// The pushed words into a raw attachment.
     Fill,
     /// The texel of an ETC2 or EAC level (a VkFormat) at the fragment.
@@ -80,7 +81,8 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
     };
     let fs = unsafe {
         match kind {
-            Kind::Blit { is3d, out } => borgvk_meta_blit_fs(is3d, out),
+            Kind::Blit { is3d, out, lo, hi } =>
+                borgvk_meta_blit_fs(is3d, out, lo.as_ptr(), hi.as_ptr()),
             Kind::Fill => borgvk_meta_fill_fs(),
             Kind::Etc2(f) => borgvk_meta_etc2_fs(f),
         }
@@ -157,8 +159,8 @@ mod tests {
     fn kernels_compile() {
         for kind in [Kind::Fill, Kind::Etc2(VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK),
             Kind::Etc2(VK_FORMAT_EAC_R11G11_SNORM_BLOCK),
-            Kind::Blit { is3d: false, out: nir_type_float32 as u32 },
-            Kind::Blit { is3d: true, out: nir_type_uint32 as u32 }] {
+            Kind::Blit { is3d: false, out: nir_type_float32 as u32, lo: [0; 4], hi: [0; 4] },
+            Kind::Blit { is3d: true, out: nir_type_uint32 as u32, lo: [0; 4], hi: [255; 4] }] {
             let k = kernel(kind, 0).unwrap();
             assert!(k.code.iter().all(|c| c.n > 0));
         }

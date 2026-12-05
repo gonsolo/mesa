@@ -45,9 +45,10 @@ borgvk_meta_rect_vs(void)
 }
 
 /* Texture 0 at the fragment's position scaled and offset by the pushed words (u = x * s + o,
- * then v, and w of a 3D source): a blit region. */
+ * then v, and w of a 3D source): a blit region. Integers and normalized floats (lo and hi as
+ * float bits, unless hi is 0) clamp to the destination's [lo, hi]. */
 struct nir_shader *
-borgvk_meta_blit_fs(bool is3d, uint32_t out_type)
+borgvk_meta_blit_fs(bool is3d, uint32_t out_type, const int32_t *lo, const int32_t *hi)
 {
    nir_builder b = init(MESA_SHADER_FRAGMENT, "borgvk_meta_blit");
    nir_def *p = pushed(&b, 4, 0);
@@ -65,7 +66,16 @@ borgvk_meta_blit_fs(bool is3d, uint32_t out_type)
    tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(&b, 0.0));
    nir_def_init(&tex->instr, &tex->def, 4, 32);
    nir_builder_instr_insert(&b, &tex->instr);
-   output(&b, &tex->def, FRAG_RESULT_DATA0, out_type);
+   nir_def *t = &tex->def;
+   if (out_type == nir_type_uint32)
+      t = nir_umin(&b, t, nir_imm_ivec4(&b, hi[0], hi[1], hi[2], hi[3]));
+   else if (out_type == nir_type_int32)
+      t = nir_imin(&b, nir_imax(&b, t, nir_imm_ivec4(&b, lo[0], lo[1], lo[2], lo[3])),
+                   nir_imm_ivec4(&b, hi[0], hi[1], hi[2], hi[3]));
+   else if (hi[0] | hi[1] | hi[2] | hi[3])
+      t = nir_fmin(&b, nir_fmax(&b, t, nir_imm_ivec4(&b, lo[0], lo[1], lo[2], lo[3])),
+                   nir_imm_ivec4(&b, hi[0], hi[1], hi[2], hi[3]));
+   output(&b, t, FRAG_RESULT_DATA0, out_type);
    return b.shader;
 }
 

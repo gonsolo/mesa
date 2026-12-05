@@ -26,6 +26,39 @@ fn axis(s0: i32, s1: i32, d0: i32, d1: i32, size: u32) -> (f32, f32) {
     ((k / size as f64) as f32, ((s0 as f64 - d0 as f64 * k) / size as f64) as f32)
 }
 
+/// A format's range per channel, as the host's pack clamps to: integers, and normalized ones as
+/// float bits (none for other floats).
+fn range(f: VkFormat) -> ([i32; 4], [i32; 4]) {
+    let pf = fmt::pipe(f);
+    let Some(d) = fmt::description(pf) else { return ([0; 4], [0; 4]) };
+    let ch = |c: usize| match d.swizzle[c] as usize {
+        s if s < 4 && d.channel[s].size() != 0 => Some(d.channel[s]),
+        _ => None,
+    };
+    if !fmt::is_pure_integer(pf) {
+        let n = |c: usize| ch(c).filter(|ch| ch.normalized() != 0);
+        if (0..4).all(|c| n(c).is_none()) {
+            return ([0; 4], [0; 4]);
+        }
+        let signed = |c: usize| n(c).is_some_and(|ch| ch.type_() == UTIL_FORMAT_TYPE_SIGNED);
+        let lo = std::array::from_fn(|c| match n(c) {
+            Some(_) => if signed(c) { -1.0f32 } else { 0.0 },
+            None => f32::MIN,
+        }.to_bits() as i32);
+        let hi = std::array::from_fn(|c| if n(c).is_some() { 1.0f32 } else { f32::MAX }
+            .to_bits() as i32);
+        return (lo, hi);
+    }
+    let signed = fmt::is_pure_sint(pf);
+    let bits = |c: usize| ch(c).map_or(32, |ch| ch.size());
+    let lo = std::array::from_fn(|c| if signed { (-1i64 << (bits(c) - 1)) as i32 } else { 0 });
+    let hi = std::array::from_fn(|c| {
+        let b = bits(c);
+        (if signed { (1i64 << (b - 1)) - 1 } else { (1i64 << b) - 1 }) as i32
+    });
+    (lo, hi)
+}
+
 /// One pass: the destination's level and layer, the source's view and the region's words.
 struct Job {
     target: Image,
@@ -94,7 +127,8 @@ pub fn run(src: &Image, dst: &Image, regions: &[Region], nearest: bool) -> bool 
         as u32;
     let is3d = src.vk.image_type == VK_IMAGE_TYPE_3D;
     let opt = crate::pipeline::frag_options(&[df], false, 0);
-    let Some(k) = meta::kernel(Kind::Blit { is3d, out }, opt) else { return false };
+    let (lo, hi) = range(df);
+    let Some(k) = meta::kernel(Kind::Blit { is3d, out, lo, hi }, opt) else { return false };
     let Some(jobs) = jobs(src, dst, regions) else { return false };
     let samp = SamplerDesc { mag_linear: !nearest, min_linear: !nearest, mip_linear: false,
         address: [VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; 3], border: 0, compare: false,
