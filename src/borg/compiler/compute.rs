@@ -39,6 +39,7 @@ pub(crate) struct Out {
     /// bit 0: uses atomics, so the grid must not be split across runs.
     /// bit 1: reads NumWorkGroups; bits 8-12 name the preset register of x (y, z below it).
     /// bit 2: packed: four one-invocation workgroups along x share a quad, `local` is (4, 1, 1).
+    /// bit 3: no shared memory, BARRIER or spill slots, so workgroups may overlap.
     pub flags: u32,
 }
 
@@ -52,6 +53,7 @@ pub struct ComputeState {
     desc: HashMap<u32, (u32, u32)>, // descriptor marker vreg -> (set, binding)
     base_used: bool,
     atomics: bool,
+    shared: bool, // shared memory or a BARRIER: one workgroup at a time
     packed: bool,
     nwg: Option<u8>,
     presets: Vec<(u8, u32)>, // registers the driver or the grid split fills
@@ -599,6 +601,7 @@ impl Selection<'_> {
                 let control = i.get_const_index(NIR_INTRINSIC_EXECUTION_SCOPE) != 0;
                 // One quad runs every instruction in all its lanes in order: it needs no barrier.
                 if control && ws[0] * ws[1] * ws[2] > LANES {
+                    self.cs.shared = true;
                     self.prog.instrs.push(BorgInstr { mnem: Op::Barrier.into(), dst: NO_DST,
                         srcs: vec![], swz: vec![], imm: 0 });
                 }
@@ -691,6 +694,7 @@ impl Selection<'_> {
 
     /// A shared-memory load or store, in the workgroup's DRAM region.
     unsafe fn shared_access(&mut self, i: &nir_intrinsic_instr) {
+        self.cs.shared = true;
         let d = i.def.index;
         let store = i.intrinsic == nir_intrinsic_store_shared;
         let o = self.val(i.get_src(if store { 1 } else { 0 }), 0);
@@ -730,6 +734,7 @@ impl Selection<'_> {
             self.cs.atomics = true;
             self.val(i.get_src(0), 0)
         } else {
+            self.cs.shared = true;
             let o = self.val(i.get_src(0), 0);
             let w = self.add(o, Val::K(i.base() as u32));
             let w = self.mask(w);
@@ -870,6 +875,9 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
     }
     let flags = cx.cs.atomics as u32 | cx.cs.nwg.map_or(0, |r| 2 | (r as u32) << 8)
         | (cx.cs.packed as u32) << 2;
+    // Spill slots and private arrays are per LocalInvocationIndex: one workgroup at a time.
+    let alone = cx.cs.shared || cx.spill.slots > 0 || cx.spill.base.is_some();
+    let flags = flags | (!alone as u32) << 3;
     Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags })
 }
 

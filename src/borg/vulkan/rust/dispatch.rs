@@ -195,9 +195,11 @@ fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3]
         r.push([4 * reg, v]);
     }
     let [lx, ly, lz] = local;
+    // Bit 24: the workgroups may overlap (borgc: no shared memory, BARRIER or spill slots).
+    let independent = (pl.cs_flags >> 3 & 1) << 24;
     r.extend([[r!(compute_pc), 0], [r!(compute_groups_xy), groups[0] | groups[1] << 16],
-        [r!(compute_groups_z), groups[2]],
-        [r!(compute_local), lx | ly << 8 | lx.wrapping_mul(ly).wrapping_mul(lz) << 16]]);
+        [r!(compute_groups_z), groups[2]], [r!(compute_local),
+            lx | ly << 8 | lx.wrapping_mul(ly).wrapping_mul(lz) << 16 | independent]]);
     r
 }
 
