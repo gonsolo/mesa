@@ -104,7 +104,8 @@ entrypoint! {
         let bs = fmt::blocksize(fmt::pipe(image.vk.format)) as usize;
         let pattern = if bs.is_power_of_two() { Vec::new() }
             else { pixel[..bs.min(16)].repeat(image.vk.extent.width as usize) };
-        if copies.is_some_and(|c| engine::run(&c.concat(), &pattern)) {
+        if copies.is_some_and(|c| engine::run(&c.concat(), &pattern))
+            || draw_image_clear(image, ranges, &pixel) {
             return;
         }
         let Some((t, _)) = mapped(image) else { return };
@@ -231,6 +232,23 @@ fn draw_clear(view: &vk_image_view, image: &Image, px: &[u8; 16], bs: u32, rect:
     let push = vec![w(0), w(1), w(2), w(3)];
     let flush = crate::format::flush_format(raw);
     targets.iter().all(|t| crate::meta::run(t, flush, &k, None, &[(rect, push.clone())]))
+}
+
+/// Every level and layer of the ranges drawn on Borg, for images the engine does not fill
+/// (multisampled ones).
+fn draw_image_clear(image: &Image, ranges: &[VkImageSubresourceRange], px: &[u8; 16]) -> bool {
+    let bs = fmt::blocksize(fmt::pipe(image.vk.format));
+    let is3d = image.vk.image_type == VK_IMAGE_TYPE_3D;
+    ranges.iter().all(|r| (0..level_count(&image.vk, r)).map(|l| r.baseMipLevel + l).all(|level| {
+        let dim = |e: u32| e.checked_shr(level).unwrap_or(0).max(1);
+        let e = image.vk.extent;
+        let (first, n) = if is3d { (0, dim(e.depth)) }
+            else { (r.baseArrayLayer, layer_count(&image.vk, r)) };
+        let mut v = vk_image_view { format: image.vk.format, base_mip_level: level,
+            base_array_layer: first, ..Default::default() };
+        v.image = std::ptr::from_ref(&image.vk).cast_mut();
+        draw_clear(&v, image, px, bs, [0, 0, dim(e.width), dim(e.height)], 0, n)
+    }))
 }
 
 /// `rect` of every layer of the view's level in `aspect`'s plane as one fill on the copy engine.
