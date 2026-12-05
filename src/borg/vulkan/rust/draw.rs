@@ -842,16 +842,18 @@ impl Ctx<'_> {
         let set = self.c.desc_set;
         let (sets, c) = self.c.split_sets();
         let sets = in_layout(sets, &pl.set_base);
-        let (mut smask, mut any_dyn) = (0u128, false);
+        let (mut smask, mut any_dyn, mut images) = (0u128, false, false);
         for (si, s) in sets.iter().enumerate() {
             let Some(s) = s else { continue };
             any_dyn |= s.dyn_mask != 0;
             for b in 0..BINDINGS {
                 let buf = s.storage_mask >> b & 1 != 0
                     && s.buffer(b).is_some_and(|u| u.host().is_some());
-                if buf || storage_image(s, b).is_some() || storage_texels(s, b).is_some() {
+                let img = storage_image(s, b).is_some() || storage_texels(s, b).is_some();
+                if buf || img {
                     smask |= 1 << (pl.set_base[si] as usize + b);
                 }
+                images |= img;
             }
         }
         let umask = pl.ubo_mask & !1 | pl.ubo_window_mask;
@@ -866,7 +868,14 @@ impl Ctx<'_> {
             self.table = c.region_table;
             if !reuse {
                 let mut table = Vec::new();
-                base = c.arena().alloc(slots * SLOT_BYTES + 16, 64).ok_or(Reject::Upload)?;
+                // Without images only the push window is read or written: the region is its
+                // 128 bytes, the windows below are never touched.
+                base = if images {
+                    c.arena().alloc(slots * SLOT_BYTES + 16, 64)
+                } else {
+                    let (pw, n) = (PUSH_WINDOW_SLOT * SLOT_BYTES, size_of_val(&c.pc) as u32);
+                    c.arena().alloc(n, 16).map(|a| a.wrapping_sub(pw))
+                }.ok_or(Reject::Upload)?;
                 for (si, ds) in sets.iter().enumerate() {
                     let Some(ds) = ds else { continue };
                     for b in 0..BINDINGS {
