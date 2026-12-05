@@ -338,6 +338,8 @@ entrypoint! {
             let view = unsafe { att.imageView.get_ref() };
             c.color_views[i] = target_view(c, view);
             c.color_resolve_views[i] = target_view(c, unsafe { att.resolveImageView.get_ref() });
+            let store = att.storeOp == VK_ATTACHMENT_STORE_OP_STORE;
+            c.color_store = c.color_store & !(1 << i) | (store as u32) << i;
             if let Some(view) = view.filter(|_| att.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
                 clears.push(Att { view, aspect: VK_IMAGE_ASPECT_COLOR_BIT,
                     value: att.clearValue });
