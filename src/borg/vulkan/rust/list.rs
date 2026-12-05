@@ -100,7 +100,8 @@ pub enum Cmd {
 }
 
 /// Load op clears in the tiles: the TILE_LOAD aspects they replace, SEQ_CLEAR_HI, SEQ_CLEAR_LO's
-/// B, PLANE_CLEAR, CLEAR_DEPTH, ATT_CLEAR_EXT0, _W2_0, _W3_0 and the tiles [x0, y0) to [x1, y1).
+/// B, PLANE_CLEAR, CLEAR_DEPTH, ATT_CLEAR_EXT0, _W2_0, _W3_0 and the tiles [x0, y0) to [x1, y1);
+/// the colour attachments 1-3 it clears (bits) and their ATT_CLEAR_RG, _BA, _EXT, _W2 and _W3.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct TileClear {
     pub aspects: u32,
@@ -110,6 +111,8 @@ pub struct TileClear {
     pub depth: u32,
     pub words: [u32; 3],
     pub tiles: [u32; 4],
+    pub extras: u32,
+    pub extra: [[u32; 5]; 3],
 }
 
 /// The FP16 the flusher stores as byte `v` (k/255 is exact, docs/B3_colour_formats.md).
@@ -766,7 +769,20 @@ impl Builder {
             g.reg(o, v);
         }
         g.reg(r!(render_list), list);
-        g.reg(r!(att_cfg), if self.natt > 1 { (self.natt - 1) | 7 << 2 } else { 0 });
+        // Attachments 1-3 load unless cleared.
+        let cleared = tc.map_or(0, |t| t.extras);
+        g.reg(r!(att_cfg), if self.natt > 1 { (self.natt - 1) | (7 & !cleared) << 2 } else { 0 });
+        if let Some(t) = tc {
+            let regs = [[r!(att_clear_rg1), r!(att_clear_ba1), r!(att_clear_ext1),
+                r!(att_clear_w2_1), r!(att_clear_w3_1)], [r!(att_clear_rg2), r!(att_clear_ba2),
+                r!(att_clear_ext2), r!(att_clear_w2_2), r!(att_clear_w3_2)], [r!(att_clear_rg3),
+                r!(att_clear_ba3), r!(att_clear_ext3), r!(att_clear_w2_3), r!(att_clear_w3_3)]];
+            for k in (0..3).filter(|k| t.extras >> k & 1 != 0) {
+                for (o, v) in regs[k].into_iter().zip(t.extra[k]) {
+                    g.reg(o, v);
+                }
+            }
+        }
         if self.natt > 1 {
             g.reg(r!(att_format), self.att_fmt);
             for (k, reg) in [r!(att_base1), r!(att_base2), r!(att_base3)].into_iter().enumerate() {

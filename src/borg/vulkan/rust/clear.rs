@@ -489,5 +489,5 @@ pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearV
     let mut b = crate::list::Batch::new();
     b.pending = cmds;
     b.pending.insert(1, Cmd::Place(at, pitch));
-    crate::render::ring_pass(b, alloc, color, zimg, None, [w, h])
+    crate::render::ring_pass(b, alloc, color, &[], zimg, None, [w, h])
 }

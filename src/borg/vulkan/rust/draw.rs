@@ -1079,8 +1079,8 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
     g.validate().and_then(|_| g.index_range())?;
     g.reserve();
     // A first render that cannot start from the load clears runs after them.
-    if g.c.batch_draws == 0 && g.c.load_clear.is_some()
-        && !(g.nextra == 0 && g.served(g.has_ds())) {
+    if g.c.batch_draws == 0 && g.c.load_clear.as_ref().is_some_and(|l| !g.served(g.has_ds())
+        || l.tile.extras >> g.nextra != 0) {
         crate::render::load_clears(g.c);
     }
     g.first_of_batch = g.c.batch_draws == 0;

@@ -10,6 +10,7 @@ use crate::format::{depth_is_d32, flush_format, FLUSH_SRGB};
 use crate::hw::serves_extent;
 use crate::list::{fp16_of_byte, fp16_of_srgb, Batch, Cmd, TileClear};
 use crate::sim::{extent, placement};
+use crate::pipeline::target_format;
 use crate::texel::{pack_clear_color, write_depth_stencil, Texel};
 use crate::texels::depth_planes;
 use crate::fmt;
@@ -104,28 +105,66 @@ pub fn at_level(img: &Image, level: u32, layer: u32, format: VkFormat) -> Option
     Some(i)
 }
 
-/// A load op's clear: on Borg where that pays, else on the CPU.
+/// A load op's clear the tiles do not take: on Borg (a clear pass, or the copy engine's fills of
+/// the render area in every layer), else on the CPU.
 fn load_clear(c: &mut CommandBuffer, view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, layers: u32) {
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
     let area = c.render_area;
-    if !crate::clear::on_gpu(view, aspect, value, area, 0, layers, alloc) {
+    if !crate::clear::on_gpu(view, aspect, value, area, 0, layers, alloc)
+        && !clear_fills(view, aspect, value, area, layers) {
         clear_rect(view, aspect, value, c.render_area, 0, layers);
     }
 }
 
 /// The batch as a pass in the ring after the commands it holds; nothing waits for it.
 pub fn ring_pass(mut b: Box<Batch>, alloc: *const VkAllocationCallbacks, color: Option<&Image>,
-    z: Option<&Image>, s: Option<&Image>, [w, h]: [u32; 2]) -> bool {
+    extra: &[&Image], z: Option<&Image>, s: Option<&Image>, [w, h]: [u32; 2]) -> bool {
     crate::sim::ring_arena(|a| {
         b.build(Some(((w + 3) & !3, (h + 3) & !3)), alloc, a);
         let (Some(prog), _) = b.end(a) else { return false };
         let Some(cp) = prog.ok.then(|| crate::draw::stream(a, &prog, &[])).flatten() else {
             return false;
         };
-        crate::sim::render(&prog, Some(cp), color, &[], z, s, [w, h], &[], true);
+        if crate::sim::recording() {
+            let mut w = crate::cp::Words::default();
+            w.call(cp.0, cp.1);
+            return (!prog.write_mem(None) || crate::sim::host()) && crate::sim::cp_push(&w.0);
+        }
+        crate::sim::render(&prog, Some(cp), color, extra, z, s, [w, h], &[], true);
         !crate::sim::lost()
     })
+}
+
+/// `rect` of the single-sample 2D attachment `view` in `layers` layers, as copy engine fills.
+fn clear_fills(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearValue,
+    rect: VkRect2D, layers: u32) -> bool {
+    let Some(img) = view.image().filter(|i| i.vk.samples <= 1
+        && i.vk.image_type == VK_IMAGE_TYPE_2D && view.format == i.vk.format) else { return false };
+    let pf = fmt::pipe(img.vk.format);
+    let mut px = [0u8; 16];
+    if aspect == VK_IMAGE_ASPECT_COLOR_BIT {
+        pack_clear_color(img.vk.format, pf, &mut px, value.color());
+    } else {
+        let ds = value.depth_stencil();
+        let mut t: Texel = [0; 32];
+        write_depth_stencil(pf, &mut t, aspect, ds.depth, ds.stencil as u8);
+        let (z, s) = depth_planes(pf, &t);
+        if aspect == VK_IMAGE_ASPECT_STENCIL_BIT { px[0] = s } else { px[..4].copy_from_slice(&z) }
+    }
+    let (x, y) = (rect.offset.x.max(0) as u32, rect.offset.y.max(0) as u32);
+    let copies = (0..layers).map(|l| {
+        let (dst, bs) = crate::engine::image_side(img, aspect, view.base_mip_level,
+            view.base_array_layer + l, [x, y])?;
+        let mut f = [0u8; 16];
+        f[..(bs as usize).min(16)].copy_from_slice(&px[..(bs as usize).min(16)]);
+        let fill = std::array::from_fn(|i| u32::from_le_bytes([f[4 * i], f[4 * i + 1],
+            f[4 * i + 2], f[4 * i + 3]]));
+        bs.is_power_of_two().then_some(crate::engine::Copy { lbs: bs.trailing_zeros(),
+            src: Default::default(), dst, extent: [rect.extent.width, rect.extent.height, 1],
+            fill: Some(fill) })
+    }).collect::<Option<Vec<_>>>();
+    copies.is_some_and(|c| crate::engine::run(&c, &[]))
 }
 
 /// A load op clear: the attachment's view, the aspect and the value.
@@ -134,6 +173,7 @@ pub struct Att {
     view: *const vk_image_view,
     aspect: VkImageAspectFlags,
     value: VkClearValue,
+    index: usize, // a colour attachment's
 }
 
 /// The load op clears a pass's first render takes into its tiles; a pass without one runs them
@@ -144,6 +184,7 @@ pub struct LoadClear {
     atts: Vec<Att>,
     rect: VkRect2D,
     images: [*mut Image; 3], // colour, depth, stencil
+    extra: [*mut Image; 3],  // colour attachments 1-3
     alloc: *const VkAllocationCallbacks,
 }
 
@@ -161,16 +202,38 @@ impl LoadClear {
         let img = |k: usize| unsafe { self.images[k].as_ref() }
             .filter(|_| self.tile.aspects >> k & 1 != 0);
         let (color, z, s) = (img(0), img(1), img(2));
+        // Colour attachments 1-3 up to the last one cleared, the others loaded.
+        let n = 3 - self.tile.extras.leading_zeros().saturating_sub(29) as usize;
+        let extra: Vec<&Image> = self.extra[..n].iter().filter_map(|&e| unsafe { e.as_ref() })
+            .collect();
+        let color = color.or(unsafe { self.images[0].as_ref() }.filter(|_| n != 0));
+        if extra.len() != n {
+            return false;
+        }
         let Some((w, h)) = extent(color, z, s, [0, 0]) else { return false };
-        let Some((at, pitch)) = placement(color, &[], z, s, [w, h])
+        let Some((at, pitch)) = placement(color, &extra, z, s, [w, h])
             .filter(|_| serves_extent(w, h, false)) else { return false };
         let d32 = z.is_some_and(|i| depth_is_d32(i.vk.format));
+        let ms = color.or(z).or(s).is_some_and(|i| i.vk.samples == 4);
         let flags = z.is_some() as u8 | (s.is_some() as u8) << 1 | (d32 as u8) << 2
-            | (color.is_none() as u8) << 3;
-        let f = color.map_or(0, |i| flush_format(i.vk.format));
+            | (color.is_none() as u8) << 3 | (ms as u8) << 4;
+        let code = |i: &Image| target_format(i.vk.format, n != 0).map_or(0, |t| t.0);
+        let f = color.map_or(0, code);
         let mut b = Batch::new();
-        b.pending = vec![Cmd::Pass(f, flags), Cmd::Place(at, pitch), Cmd::Clear(self.tile)];
-        ring_pass(b, self.alloc, color, z, s, [w, h])
+        b.pending = vec![Cmd::Pass(f, flags), Cmd::Place(at, pitch)];
+        if n != 0 {
+            let mut fmts = [0; 3];
+            for (k, e) in extra.iter().enumerate() {
+                fmts[k] = code(e);
+            }
+            b.pending.push(Cmd::Att(n as u8 + 1, fmts));
+        }
+        b.pending.push(Cmd::Clear(self.tile));
+        // Colour 0 loads unless cleared.
+        if self.tile.aspects & 1 == 0 && color.is_some() {
+            b.pending.push(Cmd::LoadPass(1));
+        }
+        ring_pass(b, self.alloc, color, &extra, z, s, [w, h])
     }
 }
 
@@ -188,8 +251,9 @@ pub fn load_clears(c: &mut CommandBuffer) {
 
 /// The flusher stores what the CPU's clear writes: colour as bytes, k/255 in FP16 or an sRGB
 /// code's linear value (BGRA8 swaps R and B), the alpha byte and the RAW64 and RAW128 words.
-fn color_clear(t: &mut TileClear, f: VkFormat, value: &VkClearValue) -> bool {
-    let code = flush_format(f);
+/// Colour attachment k (0: the SEQ_* clear, else ATT_CLEAR_*k) of flush code `code`.
+fn color_clear(t: &mut TileClear, k: usize, f: VkFormat, code: u8, value: &VkClearValue)
+    -> bool {
     if code == 0 {
         return false;
     }
@@ -198,8 +262,14 @@ fn color_clear(t: &mut TileClear, f: VkFormat, value: &VkClearValue) -> bool {
     let w = |i: usize| u32::from_le_bytes([px[i], px[i + 1], px[i + 2], px[i + 3]]);
     let rgb = if code & !FLUSH_SRGB == 2 { [px[2], px[1], px[0]] } else { [px[0], px[1], px[2]] };
     let [r, g, b] = rgb.map(if code & FLUSH_SRGB != 0 { fp16_of_srgb } else { fp16_of_byte });
-    (t.rg, t.b, t.words) = ((r as u32) << 16 | g as u32, b, [w(4), w(8), w(12)]);
-    t.plane |= (px[3] as u32) << 8;
+    let rg = (r as u32) << 16 | g as u32;
+    if k == 0 {
+        (t.rg, t.b, t.words) = (rg, b, [w(4), w(8), w(12)]);
+        t.plane |= (px[3] as u32) << 8;
+    } else {
+        t.extra[k - 1] = [rg, (b as u32) << 16 | px[3] as u32, w(4), w(8), w(12)];
+        t.extras |= 1 << (k - 1);
+    }
     true
 }
 
@@ -226,8 +296,8 @@ fn depth_stencil_clear(t: &mut TileClear, f: VkFormat, aspect: VkImageAspectFlag
 }
 
 /// The pass's load op clears: those the tiles can start from go to `c.load_clear`, the others
-/// are returned. In the tiles: one sample, one layer, one colour attachment, a render area of
-/// whole tiles (or reaching the image's edge) and values the flusher stores as the CPU would.
+/// are returned. In the tiles: one layer, a render area of whole tiles (or reaching the image's
+/// edge) and values the flusher stores as the CPU would; any samples, any colour attachments.
 fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
     let r = c.rendering;
     let images = [r.color[0], r.depth, r.stencil];
@@ -239,30 +309,35 @@ fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
     };
     let tiles = size.and_then(|i| Some((fits(ra.offset.x, ra.extent.width, i.vk.extent.width)?,
         fits(ra.offset.y, ra.extent.height, i.vk.extent.height)?)));
-    let single = images.iter().all(|&i| unsafe { i.as_ref() }.is_none_or(|i| i.vk.samples <= 1));
-    let Some(([x0, x1], [y0, y1])) =
-        tiles.filter(|_| single && c.layer_count == 1 && c.color_attachment_count <= 1)
-        else { return atts };
-    // A clear of the whole render area replaces the pending one's values of its aspects.
+    let mrt = (0..c.color_attachment_count as usize).filter(|&i| !r.color[i.min(3)].is_null())
+        .count() > 1;
+    // A location without an attachment shifts the passes' attachments: those clear on their own.
+    let gaps = (0..c.color_attachment_count as usize).any(|i| r.color[i.min(3)].is_null());
+    let Some(([x0, x1], [y0, y1])) = tiles.filter(|_| c.layer_count == 1) else { return atts };
+    // A clear of the whole render area replaces the pending one's values of its attachments.
     let base = c.load_clear.take();
     let mut t = base.as_ref().map_or(TileClear { tiles: [x0, y0, x1, y1], ..Default::default() },
         |l| l.tile);
     let (mut taken, mut rest) = (base.map_or(Vec::new(), |l| l.atts), Vec::new());
     for a in atts {
-        let k = match a.aspect {
-            VK_IMAGE_ASPECT_COLOR_BIT => 0,
-            VK_IMAGE_ASPECT_DEPTH_BIT => 1,
-            _ => 2,
+        let (k, img) = match a.aspect {
+            VK_IMAGE_ASPECT_COLOR_BIT => (0, r.color[a.index.min(3)]),
+            VK_IMAGE_ASPECT_DEPTH_BIT => (1, r.depth),
+            _ => (2, r.stencil),
         };
         let mut n = t;
-        n.plane &= [!0xff00, !0, !0xff][k];
-        let f = unsafe { images[k].as_ref() }.map(|i| i.vk.format);
-        let ok = f.is_some_and(|f| if k == 0 { color_clear(&mut n, f, &a.value) }
+        if k != 0 || a.index == 0 {
+            n.plane &= [!0xff00, !0, !0xff][k];
+        }
+        let f = unsafe { img.as_ref() }.map(|i| i.vk.format);
+        let code = |f| target_format(f, mrt).map_or(0, |t| t.0);
+        let ok = f.is_some_and(|f| if k == 0 { a.index < 4 && !(mrt && gaps)
+            && color_clear(&mut n, a.index, f, code(f), &a.value) }
             else { depth_stencil_clear(&mut n, f, a.aspect, &a.value) });
         if ok {
-            n.aspects |= 1 << k;
+            n.aspects |= ((k != 0 || a.index == 0) as u32) << k;
             t = n;
-            taken.retain(|b: &Att| b.aspect != a.aspect);
+            taken.retain(|b: &Att| b.aspect != a.aspect || b.index != a.index);
             taken.push(a);
         } else {
             rest.push(a);
@@ -273,7 +348,8 @@ fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
     }
     if !taken.is_empty() {
         let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
-        c.load_clear = Some(Box::new(LoadClear { tile: t, atts: taken, rect: ra, images,
+        let extra = [r.color[1], r.color[2], r.color[3]];
+        c.load_clear = Some(Box::new(LoadClear { tile: t, atts: taken, rect: ra, images, extra,
             alloc }));
     }
     rest
@@ -292,9 +368,11 @@ pub fn clear_as_load(c: &mut CommandBuffer, atts: &[VkClearAttachment], rects: &
     }
     let mut clears = Vec::new();
     for att in atts {
+        let index = att.colorAttachment as usize;
         let mut add = |v: Option<&vk_image_view>, aspect| if att.aspectMask & aspect != 0 {
             if let Some(view) = v {
-                clears.push(Att { view, aspect, value: att.clearValue });
+                let index = if aspect == VK_IMAGE_ASPECT_COLOR_BIT { index } else { 0 };
+                clears.push(Att { view, aspect, value: att.clearValue, index });
             }
         };
         if att.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT != 0 {
@@ -342,7 +420,7 @@ entrypoint! {
             c.color_store = c.color_store & !(1 << i) | (store as u32) << i;
             if let Some(view) = view.filter(|_| att.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
                 clears.push(Att { view, aspect: VK_IMAGE_ASPECT_COLOR_BIT,
-                    value: att.clearValue });
+                    value: att.clearValue, index: i });
                 if i == 0 {
                     c.has_clear = true;
                     c.clear_color = att.clearValue.color().float32();
@@ -353,7 +431,7 @@ entrypoint! {
             let att = att?;
             let view = unsafe { att.imageView.get_ref() };
             if let Some(view) = view.filter(|_| att.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
-                clears.push(Att { view, aspect, value: att.clearValue });
+                clears.push(Att { view, aspect, value: att.clearValue, index: 0 });
             }
             view
         };
@@ -430,20 +508,17 @@ pub fn resolve_image(s: &Image, d: &Image, so: [i32; 3], doff: [i32; 3], extent:
             [d.vk.extent.width, d.vk.extent.height]).unwrap();
         return pass(da[0] + first);
     }
-    let Some(heap) = crate::heap::get() else { return false };
-    let bytes = (pitch * y1.div_ceil(4) * tile) as usize;
-    let Some((_, temp)) = heap.alloc(bytes) else { return false };
     let lbs = crate::image::blocks(s.vk.format).bs.trailing_zeros();
-    let dst = crate::engine::image_side(d, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
-        [doff[0] as u32, doff[1] as u32]);
-    let ok = pass(temp + first) && dst.is_some_and(|(dst, _)| {
+    let Some((dst, _)) = crate::engine::image_side(d, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
+        [doff[0] as u32, doff[1] as u32]) else { return false };
+    // The temp lives in the ring's memory until the ring has run.
+    crate::sim::ring_arena(|a| {
+        let Some(temp) = a.alloc(pitch * y1.div_ceil(4) * tile, 256) else { return false };
         let src = crate::engine::Side { base: (temp + first) as u64, pitch: (pitch * tile) as u64,
             slice: 0, tiled: true, x0: x & 3, y0: y & 3 };
-        crate::engine::run(&[crate::engine::Copy { lbs, src, dst, extent: [ew, eh, 1],
-            fill: None }], &[])
-    });
-    heap.free(temp, bytes);
-    ok
+        pass(temp + first) && crate::engine::run(&[crate::engine::Copy { lbs, src, dst,
+            extent: [ew, eh, 1], fill: None }], &[])
+    })
 }
 
 /// A colour attachment loaded and stored again without draws, resolved on the way: the
@@ -470,7 +545,7 @@ impl StorePass {
         b.pending = vec![Cmd::Pass(self.fmt, 1 << 4),
             Cmd::Place([self.at, 0, 0, 0, 0, 0], self.pitch),
             Cmd::Resolve([self.resolve, 0, 0, 0], self.only), Cmd::LoadPass(1)];
-        ring_pass(b, self.alloc, Some(img), None, None, self.area)
+        ring_pass(b, self.alloc, Some(img), &[], None, None, self.area)
     }
 }
 
