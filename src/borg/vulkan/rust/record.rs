@@ -3,7 +3,8 @@
 
 //! Render passes built while recording: the graphics commands of a primary command buffer run
 //! when they are recorded as well as recorded for replay. A batch whose draws read or write host
-//! memory meanwhile, draw indirect or run secondaries replays live, between the kept ones.
+//! memory meanwhile or draw indirect replays live, between the kept ones. Secondaries are
+//! recorded into the primary that executes them.
 #![allow(non_snake_case)]
 
 use crate::cmd_buffer::{cmd, CommandBuffer, Step};
@@ -167,19 +168,19 @@ unsafe extern "C" fn CmdClearAttachments(cb: VkCommandBuffer, na: u32,
     c.rec().first = s + 1;
 }
 
-/// Secondaries replay live, after the batch before them.
+/// A primary records its secondaries' commands as its own: their passes and batches are built
+/// now, into its device memory, and its replay runs them as the rest.
 unsafe extern "C" fn CmdExecuteCommands(cb: VkCommandBuffer, n: u32, cbs: *const VkCommandBuffer) {
-    unsafe { (vk_cmd_enqueue_device_entrypoints.CmdExecuteCommands.unwrap())(cb, n, cbs) };
     let c = unsafe { cmd(cb.cast()) };
-    if !primary(c) || !c.rec().active {
+    if !primary(c) {
+        unsafe { (vk_cmd_enqueue_device_entrypoints.CmdExecuteCommands.unwrap())(cb, n, cbs) };
         return;
     }
-    let s = next(c);
-    crate::draw::flush_draws(c);
-    // Their first render takes the load clears at replay, which runs what they leave.
-    c.load_clear = None;
-    let r = c.rec();
-    (r.lives[s as usize], r.first) = (true, s + 1);
+    let record = unsafe { &(*c.vk.base.device.cast::<Device>()).vk.dispatch_table };
+    for &s in unsafe { crate::entrypoint::slice(cbs, n) } {
+        let q = unsafe { &mut (*s.cast::<vk_command_buffer>()).cmd_queue };
+        unsafe { vk_cmd_queue_execute(q, cb, record) };
+    }
 }
 
 /// Replay's CmdExecuteCommands: the secondaries' commands are part of this one.
