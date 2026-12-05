@@ -20,7 +20,7 @@ use crate::vk::*;
 use crate::image::Image;
 use crate::image::{blocks, shape, ViewImage};
 use borg_layout::image::Blocks;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 /// A single-level, single-layer copy of an attachment's image, for rendering into one level.
 pub struct Target {
@@ -375,6 +375,150 @@ entrypoint! {
     }
 }
 
+/// Colour attachment `i`'s resolve as the flusher stores it: the resolve image's address, bit 0
+/// for sample 0 (integer formats), else the bytes averaged as UNORM8. None when the flusher cannot:
+/// other formats, a render area of partial tiles, or images not in device memory alike.
+fn store_resolve(c: &CommandBuffer, i: usize) -> Option<u32> {
+    let (src, dst) = (c.color_view(i)?.image()?, c.resolve_view(i)?.image()?);
+    let (ra, [w, h]) = (c.render_area, [src.vk.extent.width, src.vk.extent.height]);
+    let whole = |off: i32, len: u32, e: u32| off == 0 && (len >= e || len % 4 == 0);
+    if src.vk.samples != 4 || dst.vk.samples > 1 || dst.vk.format != src.vk.format
+        || c.layer_count != 1 || !whole(ra.offset.x, ra.extent.width, w)
+        || !whole(ra.offset.y, ra.extent.height, h) {
+        return None;
+    }
+    let area = [ra.extent.width.min(w), ra.extent.height.min(h)];
+    let (_, sp) = placement(Some(src), &[], None, None, area)?;
+    let (d, dp) = placement(Some(dst), &[], None, None, area)?;
+    (sp == dp && serves_extent(area[0], area[1], false))
+        .then_some(d[0] | resolve_mode(src.vk.format)?)
+}
+
+/// How the flusher resolves a format: 1 for sample 0 (integer formats), 0 for its bytes
+/// averaged as UNORM8; None for the others.
+fn resolve_mode(f: VkFormat) -> Option<u32> {
+    let unorm8 = matches!(flush_format(f) & !FLUSH_SRGB, 1 | 2)
+        || matches!(f, VK_FORMAT_R5G6B5_UNORM_PACK16 | VK_FORMAT_R8_UNORM | VK_FORMAT_R8G8_UNORM
+            | VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+    if fmt::vk_is_int(f) { Some(1) } else { unorm8.then_some(0) }
+}
+
+/// Resolves `extent` texels of the 4x single-level image `s` at `so` to `d` at `doff` on Borg: a
+/// pass over the tiles holding them that loads each sample and stores the tile resolved, straight
+/// at `d` when it has the same tiles there, else into a tiled copy the copy engine moves.
+pub fn resolve_image(s: &Image, d: &Image, so: [i32; 3], doff: [i32; 3], extent: [u32; 3])
+    -> bool {
+    let (Some(mode), [w, h]) = (resolve_mode(s.vk.format), [s.vk.extent.width,
+        s.vk.extent.height]) else { return false };
+    let ([x, y], [ew, eh]) = ([so[0] as u32, so[1] as u32], [extent[0], extent[1]]);
+    let Some((at, pitch)) = placement(Some(s), &[], None, None, [w, h]) else { return false };
+    let tile = 16 * crate::image::blocks(s.vk.format).bs;
+    let (x0, y0) = (x & !3, y & !3);
+    let (x1, y1) = ((x + ew).next_multiple_of(4), (y + eh).next_multiple_of(4));
+    let first = (y0 / 4 * pitch + x0 / 4) * tile;
+    let pass = |resolve: u32| StorePass { at: at[0] + 4 * first, pitch,
+        fmt: flush_format(s.vk.format), resolve: resolve | mode, only: true,
+        area: [x1 - x0, y1 - y0], img: std::ptr::from_ref(s).cast_mut(), alloc: null() }.run();
+    let edge = |a: u32, n: u32, e: u32| a % 4 == 0 && ((a + n) % 4 == 0 || a + n == e);
+    let direct = so == doff && edge(x, ew, d.vk.extent.width) && edge(y, eh, d.vk.extent.height)
+        && placement(Some(d), &[], None, None, [d.vk.extent.width, d.vk.extent.height])
+            .is_some_and(|(_, p)| p == pitch);
+    if direct {
+        let (da, _) = placement(Some(d), &[], None, None,
+            [d.vk.extent.width, d.vk.extent.height]).unwrap();
+        return pass(da[0] + first);
+    }
+    let Some(heap) = crate::heap::get() else { return false };
+    let bytes = (pitch * y1.div_ceil(4) * tile) as usize;
+    let Some((_, temp)) = heap.alloc(bytes) else { return false };
+    let lbs = crate::image::blocks(s.vk.format).bs.trailing_zeros();
+    let dst = crate::engine::image_side(d, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
+        [doff[0] as u32, doff[1] as u32]);
+    let ok = pass(temp + first) && dst.is_some_and(|(dst, _)| {
+        let src = crate::engine::Side { base: (temp + first) as u64, pitch: (pitch * tile) as u64,
+            slice: 0, tiled: true, x0: x & 3, y0: y & 3 };
+        crate::engine::run(&[crate::engine::Copy { lbs, src, dst, extent: [ew, eh, 1],
+            fill: None }], &[])
+    });
+    heap.free(temp, bytes);
+    ok
+}
+
+/// A colour attachment loaded and stored again without draws, resolved on the way: the
+/// resolve of a pass whose draws ran before its end, or that had none.
+pub struct StorePass {
+    img: *mut Image,
+    at: u32,
+    pitch: u32,
+    fmt: u8,
+    resolve: u32,
+    only: bool,
+    area: [u32; 2],
+    alloc: *const VkAllocationCallbacks,
+}
+
+impl StorePass {
+    pub fn run(&self) -> bool {
+        let img = unsafe { &*self.img };
+        let [w, h] = self.area;
+        if !serves_extent(w, h, false) {
+            return false;
+        }
+        let mut b = Batch::new();
+        b.pending = vec![Cmd::Pass(self.fmt, 1 << 4),
+            Cmd::Place([self.at, 0, 0, 0, 0, 0], self.pitch),
+            Cmd::Resolve([self.resolve, 0, 0, 0], self.only), Cmd::LoadPass(1)];
+        ring_pass(b, self.alloc, Some(img), None, None, self.area)
+    }
+}
+
+/// The pass's resolves the flusher stores: in its last render, or in store passes after it.
+/// Which attachments they are.
+fn resolve_on_store(c: &mut CommandBuffer) -> u32 {
+    let n = c.color_attachment_count as usize;
+    let res: Vec<Option<u32>> = (0..4).map(|i| (i < n).then(|| store_resolve(c, i)).flatten())
+        .collect();
+    let mask = res.iter().enumerate().fold(0, |m, (i, r)| m | (r.is_some() as u32) << i);
+    if mask == 0 || c.skipping() {
+        return mask;
+    }
+    let only = (0..n).all(|i| res[i].is_none() || c.color_store >> i & 1 == 0);
+    let ra = c.render_area;
+    let img = c.rendering.color[0];
+    let in_last = c.list.is_some() && c.batch_in_place && c.batch_img == img
+        && c.batch_nextra as usize + 1 == n.max(1);
+    if in_last {
+        let r = [0, 1, 2, 3].map(|i| res[i].unwrap_or(0));
+        c.list.as_mut().unwrap().pending.push(Cmd::Resolve(r, only));
+        return mask;
+    }
+    crate::draw::flush_draws(c);
+    load_clears(c);
+    let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
+    for (i, r) in res.iter().enumerate() {
+        let Some(r) = *r else { continue };
+        let img = c.rendering.color[i];
+        let Some(m) = (unsafe { img.as_ref() }) else { return mask & !(1 << i) };
+        let area = [ra.extent.width.min(m.vk.extent.width),
+            ra.extent.height.min(m.vk.extent.height)];
+        let Some((at, pitch)) = placement(Some(m), &[], None, None, area)
+            else { return mask & !(1 << i) };
+        let sp = StorePass { img, at: at[0], pitch,
+            fmt: unsafe { flush_format((*img).vk.format) }, resolve: r,
+            only: c.color_store >> i & 1 == 0, area, alloc };
+        if c.recording() {
+            let rec = c.rec();
+            if rec.active {
+                rec.steps.push(Placed { at: rec.cur, first: rec.first,
+                    step: Step::Store(Box::new(sp)) });
+            }
+        } else if !sp.run() {
+            return mask & !(1 << i);
+        }
+    }
+    mask
+}
+
 fn layers(view: &vk_image_view, count: u32) -> Sub {
     Sub { aspect: VK_IMAGE_ASPECT_COLOR_BIT, level: view.base_mip_level,
         layer: view.base_array_layer, layers: count }
@@ -386,6 +530,7 @@ entrypoint! {
             let r = c.rec();
             r.cur = r.seq;
         }
+        let stored = resolve_on_store(c);
         crate::draw::flush_draws(c);
         if c.recording() {
             crate::render::load_clears(c);
@@ -405,7 +550,7 @@ entrypoint! {
         load_clears(c);
         let ra = c.render_area;
         let at = [ra.offset.x, ra.offset.y, 0];
-        for i in 0..c.color_attachment_count as usize {
+        for i in (0..c.color_attachment_count as usize).filter(|i| stored >> i & 1 == 0) {
             let (Some(v), Some(r)) = (c.color_view(i), c.resolve_view(i)) else { continue };
             let (Some(src), Some(dst)) = (v.image(), r.image()) else { continue };
             crate::sim::cp_finish();

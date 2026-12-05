@@ -44,6 +44,7 @@ pub struct CommandBuffer {
     pub depth_view: *mut vk_image_view,
     pub stencil_view: *mut vk_image_view,
     pub color_resolve_views: [*mut vk_image_view; BORGVK_MAX_COLOR_ATTACHMENTS as usize],
+    pub color_store: u32, // the colour attachments with storeOp STORE
     pub rendering: Rendering,
     pub has_clear: bool,
     pub clear_color: [f32; 4],
@@ -142,6 +143,7 @@ pub enum Step {
     Avail(*const QueryPool, u32), // a query that ended without a draw
     Load(Box<crate::render::LoadClear>),
     Pending(Option<Box<crate::render::LoadClear>>), // the load clear from here on
+    Store(Box<crate::render::StorePass>), // a pass's resolves on store after its draws
 }
 
 impl Step {
@@ -152,6 +154,9 @@ impl Step {
                 crate::clear::clear_rect(unsafe { &**view }, *aspect, value, *rect, *layer, *layers)
             }
             Step::Load(l) => l.run(),
+            Step::Store(s) => {
+                s.run();
+            }
             Step::Avail(pool, q) => unsafe { &**pool }.make_available(*q),
             Step::Pending(_) => {}
         }

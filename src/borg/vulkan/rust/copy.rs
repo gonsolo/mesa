@@ -8,6 +8,7 @@ use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash};
 use crate::engine::{self, Copy, Side};
 use crate::entrypoint::{entrypoint, pointee, Handle};
 use crate::ffi::*;
+use crate::render::{at_level, resolve_image};
 use crate::fmt;
 use crate::image::{aspect_blocks, blocks, z16_pack, z16_unpack, Image};
 use crate::memory::Buffer;
@@ -780,11 +781,27 @@ pub fn resolve_region(src: &Image, dst: &Image, reg: &Region) {
     }
 }
 
+/// A resolve on Borg, layer by layer (render::resolve_image); whether it ran.
+fn resolve_on_gpu(src: &Image, dst: &Image, reg: &Region) -> bool {
+    (0..layers(&src.vk, &reg.src)).all(|l| {
+        let s = at_level(src, reg.src.level, reg.src.layer + l, src.vk.format);
+        let d = at_level(dst, reg.dst.level, reg.dst.layer + l, dst.vk.format);
+        s.zip(d).is_some_and(|(s, d)| dst.vk.format == src.vk.format
+            && resolve_image(&s, &d, reg.src_offset, reg.dst_offset, reg.extent))
+    })
+}
+
+fn resolve(src: &Image, dst: &Image, reg: &Region) {
+    if !resolve_on_gpu(src, dst, reg) {
+        resolve_region(src, dst, reg);
+    }
+}
+
 entrypoint! {
     fn borgvk_CmdResolveImage(_cmd: VkCommandBuffer, src: &Image, _sl: VkImageLayout,
         dst: &Image, _dl: VkImageLayout, _count: u32, regions: &[VkImageResolve]) {
         for r in regions {
-            resolve_region(src, dst, &r.into());
+            resolve(src, dst, &r.into());
         }
     }
 }
@@ -794,7 +811,7 @@ entrypoint! {
         let (Some(s), Some(d)) = (unsafe { (i.srcImage.get_ref(), i.dstImage.get_ref()) })
             else { return };
         for r in i.regions() {
-            resolve_region(s, d, &r.into());
+            resolve(s, d, &r.into());
         }
     }
 }

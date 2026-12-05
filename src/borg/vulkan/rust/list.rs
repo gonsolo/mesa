@@ -92,6 +92,11 @@ pub enum Cmd {
     ClearPass(u32, u32),
     /// The next render's tiles start from these clears instead of loading the aspects.
     Clear(TileClear),
+    /// The batch's last render also stores colour attachment k resolved at ATT_RESOLVEk (bit 0:
+    /// sample 0, else averaged), and with the flag only that.
+    Resolve([u32; 4], bool),
+    /// A render without draws: every tile loads these TILE_LOAD aspects and is stored again.
+    LoadPass(u32),
 }
 
 /// Load op clears in the tiles: the TILE_LOAD aspects they replace, SEQ_CLEAR_HI, SEQ_CLEAR_LO's
@@ -366,6 +371,7 @@ pub struct Builder {
     list: List,
     occ: (bool, u32),
     tile_clear: Option<TileClear>,
+    resolve: ([u32; 4], bool),
 }
 
 impl Builder {
@@ -414,6 +420,7 @@ impl Builder {
             list: List::default(),
             occ: (false, 0),
             tile_clear: None,
+            resolve: ([0; 4], false),
         }
     }
 
@@ -721,6 +728,16 @@ impl Builder {
         let tc = self.tile_clear.take();
         // Cleared aspects do not load, and every tile of the area starts from the clear.
         let load = tc.map_or(load, |t| load & !(t.aspects | 8));
+        // A resolve covers every tile.
+        let (res, only) = self.resolve;
+        let load = if res != [0; 4] { load & !8 } else { load };
+        if res != [0; 4] {
+            let regs = [r!(att_resolve0), r!(att_resolve1), r!(att_resolve2), r!(att_resolve3)];
+            for (o, v) in regs.into_iter().zip(res) {
+                g.reg(o, v);
+            }
+            g.reg(r!(attach_ms), self.ms | (only as u32) << 1);
+        }
         let cc_lo = (self.clear[2] as u32) << 16 | FP16_MAX_DEPTH;
         let cc_hi = (self.clear[0] as u32) << 16 | self.clear[1] as u32;
         g.reg(r!(seq_fb_base),
@@ -771,6 +788,12 @@ impl Builder {
         };
         g.op(&[TILES, fb_tiles, rows, tw, th, b[0], b[1], b[2], b[3]]);
         g.reg(r!(render_list), 0);
+        if res != [0; 4] {
+            for o in [r!(att_resolve0), r!(att_resolve1), r!(att_resolve2), r!(att_resolve3)] {
+                g.reg(o, 0);
+            }
+            g.reg(r!(attach_ms), self.ms);
+        }
         if tc.is_some() {
             self.clear_regs(g, 0xff00, 65504f32.to_bits(), [0; 3]);
         }
@@ -1012,6 +1035,20 @@ impl Builder {
                 self.sampler_store(samp);
             }
             &Cmd::Clear(t) => self.tile_clear = Some(t),
+            &Cmd::Resolve(r, only) => {
+                if r.iter().any(|&a| a & 0xE != 0) {
+                    return false;
+                }
+                self.resolve = (r, only);
+            }
+            &Cmd::LoadPass(load) => {
+                if load > 7 {
+                    return false;
+                }
+                self.flush(g);
+                let list = g.empty_list();
+                self.trigger(g, list, load);
+            }
         }
         true
     }
