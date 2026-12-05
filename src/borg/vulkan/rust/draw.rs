@@ -22,7 +22,7 @@ use crate::hw::{enabled, serves_extent};
 use crate::list::Cmd;
 use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_pass, send_place,
     send_shader, send_target, send_texture_slot, send_vattr, Draw};
-use crate::sim::{extent, per_sample};
+use crate::sim::{extent, Stage};
 use crate::state_upload::{send_draw_state, DEFAULT_SAMPLER};
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
 use crate::transport::{borgvk_transport_capture_begin, capture_end};
@@ -168,6 +168,7 @@ pub struct Run {
     placed: bool,
     occ: Vec<OccRun>,
     pub clears: bool, // takes the pass's load clears
+    stages: Vec<crate::sim::Stage>,
 }
 
 /// Runs the draws batched so far.
@@ -198,7 +199,9 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
         close_query(c, false);
     }
     build(c);
-    let (prog, key) = c.list.take().unwrap().end(c.arena());
+    let mut b = c.list.take().unwrap();
+    let stages = std::mem::take(&mut b.stages);
+    let (prog, key) = b.end(c.arena());
     let occ = c.occ[..c.nocc as usize].to_vec();
     let cp = prog.as_ref().filter(|p| p.ok).and_then(|p| stream(c.arena(), p, &occ));
     let r = Run {
@@ -214,6 +217,7 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
         placed: c.batch_in_place,
         occ,
         clears: std::mem::take(&mut c.batch_clears),
+        stages,
     };
     c.nocc = 0;
     c.region_set = null_mut();
@@ -273,8 +277,12 @@ pub fn run(r: &Run) {
     let words: Vec<u32> = r.occ.iter().map(|o| o.off).collect();
     let counts = if r.serve {
         let n = match &r.prog {
-            Some(p) if p.ok => crate::sim::render(p, r.cp, img, &extra, depth, stencil,
-                r.area, &words, r.placed),
+            Some(p) if p.ok && Stage::run(&r.stages, false) => {
+                let n = crate::sim::render(p, r.cp, img, &extra, depth, stencil, r.area, &words,
+                    r.placed);
+                Stage::run(&r.stages, true);
+                n
+            }
             _ => Some(vec![0; r.occ.len()]),
         };
         if let (Some(path), Some(i)) =
@@ -390,19 +398,28 @@ impl Ctx<'_> {
         !self.c.rendering.depth.is_null() || !self.c.rendering.stencil.is_null()
     }
 
-    /// The pass's attachments in device memory, when it renders there.
-    fn placement(&self) -> Option<([u32; 6], u32)> {
+    /// The pass's attachments in device memory, in place or staged (sim::staged).
+    fn placement(&mut self, stage: bool) -> Option<([u32; 6], u32, Vec<Stage>)> {
+        let r = self.c.rendering;
+        let extra: Vec<&Image> = self.extra[..self.nextra].iter()
+            .filter_map(|&e| unsafe { e.as_ref() }).collect();
+        let (c, z, s) = unsafe { (self.color.as_ref(), r.depth.as_ref(), r.stencil.as_ref()) };
+        if stage {
+            crate::sim::staged(self.c.arena(), c, &extra, z, s, [self.w, self.h])
+        } else {
+            crate::sim::placeable(c, &extra, z, s, [self.w, self.h])
+                .then(|| ([0; 6], 0, Vec::new()))
+        }
+    }
+
+    /// Whether the simulator or the device renders the pass: at its attachments in device memory.
+    fn served(&self, _has_ds: bool) -> bool {
         let r = &self.c.rendering;
         let extra: Vec<&Image> = self.extra[..self.nextra].iter()
             .filter_map(|&e| unsafe { e.as_ref() }).collect();
-        unsafe { crate::sim::placement(self.color.as_ref(), &extra,
-            r.depth.as_ref(), r.stencil.as_ref(), [self.w, self.h]) }
-    }
-
-    /// Whether the simulator or the device renders the pass: depth and stencil in the fixed
-    /// planes limit its area, in place they do not.
-    fn served(&self, has_ds: bool) -> bool {
-        serves_extent(self.w, self.h, has_ds && self.placement().is_none())
+        let (c, z, s) = unsafe { (self.color.as_ref(), r.depth.as_ref(), r.stencil.as_ref()) };
+        serves_extent(self.w, self.h, false)
+            && crate::sim::placeable(c, &extra, z, s, [self.w, self.h])
     }
 
     fn validate(&mut self) -> Result<(), Reject> {
@@ -465,7 +482,7 @@ impl Ctx<'_> {
             return Err(Reject::NoTargetMemory);
         }
         // Several targets render in place only.
-        if self.nextra != 0 && (!self.served(has_ds) || self.placement().is_none()) {
+        if self.nextra != 0 && !self.served(has_ds) {
             return Err(Reject::MrtNotServed);
         }
         let c = &mut *self.c;
@@ -569,7 +586,8 @@ impl Ctx<'_> {
 
     fn begin_pass(&mut self) {
         let has_ds = self.has_ds();
-        let (served, place) = (self.served(has_ds), self.placement());
+        let served = self.served(has_ds);
+        let place = if self.first_of_batch && served { self.placement(true) } else { None };
         let (c, first) = (&mut *self.c, self.first_of_batch);
         borgvk_transport_capture_begin();
         if first {
@@ -595,15 +613,15 @@ impl Ctx<'_> {
                 let zs = if has_z { r.depth } else { r.stencil };
                 let samples = color.map(|i| i.vk.samples)
                     .or_else(|| (has_z || has_s).then(|| unsafe { (*zs).vk.samples })).unwrap_or(1);
-                let ms = per_sample(samples, (self.w + 3) & !3, (self.h + 3) & !3,
-                    self.nextra != 0);
+                let ms = samples == 4;
                 send_pass(fmt, has_z as u8 | (has_s as u8) << 1
                     | if color.is_none() { 8 } else { 0 } | if d32 { 4 } else { 0 }
                     | (ms as u8) << 4 | (d24 as u8) << 5);
                 send_att(self.nextra as u8 + 1, &self.extra.map(code));
                 c.batch_in_place = place.is_some();
-                let (at, pitch) = place.unwrap_or(([0; 6], 0));
+                let (at, pitch, stages) = place.unwrap_or(([0; 6], 0, Vec::new()));
                 send_place(&at, pitch);
+                batch(c).stages = stages;
                 if let Some(l) = &c.load_clear {
                     send_clear(&l.tile);
                     self.takes_clear = true;

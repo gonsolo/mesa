@@ -134,8 +134,8 @@ pub fn run(src: &Image, dst: &Image, regions: &[Region], nearest: bool) -> bool 
         address: [VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; 3], border: 0, compare: false,
         compare_op: 0, unnormalized: false, lod_bias: 0.0, min_lod: 0.0, max_lod: 0.0 }.pack();
     // Every pass placed before the first runs: nothing is half done when one is not.
-    if jobs.iter().any(|j| crate::sim::placement_of(Some(&j.target), &[], None, None,
-        [j.target.vk.extent.width, j.target.vk.extent.height], true).is_none()) {
+    if jobs.iter().any(|j| crate::sim::placement(Some(&j.target), &[], None, None,
+        [j.target.vk.extent.width, j.target.vk.extent.height]).is_none()) {
         return false;
     }
     jobs.iter().all(|j| meta::run(&j.target, flush, &k, Some((j.tex, samp)),

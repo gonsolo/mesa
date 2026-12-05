@@ -1295,12 +1295,13 @@ pub struct Batch {
     pub pending: Vec<Cmd>,
     pub sent: Vec<Cmd>,
     key: u64,
+    pub stages: Vec<crate::sim::Stage>, // the planes it renders staged
 }
 
 impl Batch {
     pub fn new() -> Box<Self> {
         Box::new(Batch { lists: None, pending: Vec::new(), sent: Vec::new(),
-            key: BORGVK_CORPUS_SEED as u64 })
+            key: BORGVK_CORPUS_SEED as u64, stages: Vec::new() })
     }
 
     /// The pending commands into the lists of a `w` x `h` pass, in a buffer from `alloc` and

@@ -122,9 +122,9 @@ pub fn run(target: &Image, flush: u8, k: &Kernel, tex: Option<([u32; 16], [u32; 
     rects: &[Rect]) -> bool {
     let (w, h) = (target.vk.extent.width, target.vk.extent.height);
     let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
-    let Some((at, pitch)) = crate::sim::placement_of(Some(target), &[], None, None, [w, h], true)
+    let Some((at, pitch)) = crate::sim::placement(Some(target), &[], None, None, [w, h])
         .filter(|_| crate::hw::serves_extent(w, h, false)) else { return false };
-    let ms = crate::sim::per_sample(target.vk.samples.max(1), wp, hp, false);
+    let ms = target.vk.samples == 4;
     let mut b = Batch::new();
     b.pending = vec![Cmd::Pass(flush, (ms as u8) << 4), Cmd::Att(1, [5, 5, 5]),
         Cmd::Place(at, pitch), Cmd::State([0, 0, 0, 7, 0]), Cmd::Blend(0xF << 27, 0),

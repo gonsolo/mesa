@@ -6,17 +6,13 @@
 
 use crate::dev::Dev;
 use crate::ffi::*;
-use crate::memory::Host;
-use crate::texel::Texel;
-use crate::texels::{Planes, Texels};
+use crate::texels::Planes;
 use crate::fmt;
 use crate::image::Image;
-use crate::format::depth_is_d32;
 use crate::list::Prog;
 use crate::util::{ftruncate, log, mmap, MESA_LOG_INFO, MESA_LOG_WARN};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
-use std::ops::Range;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
@@ -32,10 +28,6 @@ struct Server {
     memfd: i32,
     w: u32,
     h: u32,
-    fb: u32,
-    zb: u32,
-    sb: u32,
-    att: [u32; 4],
     ring: Option<crate::cp::Ring>, // the command processor's, once a pass asked for it
     ring_mem: Option<crate::arena::Arena>, // what the ring's commands read, until it finishes
 }
@@ -54,10 +46,6 @@ impl Server {
             memfd: -1,
             w: 0,
             h: 0,
-            fb: 0,
-            zb: 0,
-            sb: 0,
-            att: [0; 4],
             ring: None,
             ring_mem: None,
         }
@@ -65,11 +53,6 @@ impl Server {
 
     fn mem(&self, addr: u32) -> *mut u8 {
         unsafe { self.mem.add(addr as usize) }
-    }
-
-    /// The memory shared with the simulator, mapped from start to stop.
-    fn host(&self) -> Host<'_> {
-        unsafe { Host::new(self.mem, MEM_BYTES) }
     }
 
     fn start(&mut self, bin: Option<&OsStr>) -> bool {
@@ -125,10 +108,6 @@ impl Server {
     fn set_size(&mut self, w: u32, h: u32) -> bool {
         if (self.w, self.h) == (w, h) {
             return true;
-        }
-        (self.fb, self.zb, self.sb) = (DRAM_OUT_BASE_SPI, BORG_ZB_SPI, BORG_SB_SPI);
-        for a in 1..4u32 {
-            self.att[a as usize] = BORG_ATT_SPI + (a - 1) * BORG_ATT_STRIDE;
         }
         (self.w, self.h) = (w, h);
         true
@@ -199,44 +178,6 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
 
 
 
-fn hw_upload(d: &mut Dev, s: &Server, ranges: &[(u32, u32)]) {
-    for &(addr, size) in ranges {
-        d.mem_write(addr, unsafe { std::slice::from_raw_parts(s.mem(addr), size as usize) });
-    }
-}
-
-fn hw_download(d: &mut Dev, s: &Server, ranges: &[(u32, u32)]) {
-    for &(addr, size) in ranges {
-        d.mem_read(addr, unsafe { std::slice::from_raw_parts_mut(s.mem(addr), size as usize) });
-    }
-}
-
-/// Byte address of pixel (x, y) in a 4x4-tiled surface `w` pixels wide.
-fn tiled(base: u32, w: u32, x: u32, y: u32, tile_bytes: u32, px_bytes: u32) -> u32 {
-    base + borg_layout::tile::offset(w, x, y, tile_bytes, px_bytes)
-}
-
-/// A RAW128 pixel is two 8-byte halves, 128 bytes apart in its tile (two slices).
-fn px_get(h: &Host, g: usize, cpx: u32) -> [u8; 16] {
-    let mut px = [0u8; 16];
-    if cpx == 16 {
-        h.read(g, &mut px[..8]);
-        h.read(g + 128, &mut px[8..]);
-    } else {
-        h.read(g, &mut px[..cpx as usize]);
-    }
-    px
-}
-
-fn px_put(h: &Host, g: usize, cpx: u32, px: &[u8; 16]) {
-    if cpx == 16 {
-        h.write(g, &px[..8]);
-        h.write(g + 128, &px[8..]);
-    } else {
-        h.write(g, &px[..cpx as usize]);
-    }
-}
-
 fn blocksize(f: VkFormat) -> u32 {
     fmt::blocksize(fmt::pipe(f))
 }
@@ -246,129 +187,14 @@ fn image_backed(img: &Image, w: u32, h: u32) -> bool {
     img.backed() && e.width >= w && e.height >= h
 }
 
-fn to565(c: &[f32; 4]) -> u16 {
-    let q = |v: f32, m: f32| (v.clamp(0.0, 1.0) * m + 0.5) as u32;
-    (q(c[0], 31.0) << 11 | q(c[1], 63.0) << 5 | q(c[2], 31.0)) as u16
-}
-
-fn z16(z: f32) -> u16 {
-    (z.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
-}
-
-fn unpack_z(pf: pipe_format, t: &Texel) -> f32 {
-    if pf == PIPE_FORMAT_Z16_UNORM_S8_UINT {
-        return u16::from_ne_bytes([t[0], t[1]]) as f32 / 65535.0;
-    }
-    fmt::unpack_z(pf, t)
-}
-
-fn pack_z(pf: pipe_format, t: &mut Texel, z: f32) {
-    if pf == PIPE_FORMAT_Z16_UNORM_S8_UINT {
-        t[..2].copy_from_slice(&z16(z).to_ne_bytes());
-        return;
-    }
-    fmt::pack_z(pf, t, z);
-}
-
-fn unpack_s(pf: pipe_format, t: &Texel) -> u8 {
-    if pf == PIPE_FORMAT_Z16_UNORM_S8_UINT {
-        return t[2];
-    }
-    fmt::unpack_s(pf, t)
-}
-
-fn pack_s(pf: pipe_format, t: &mut Texel, s: u8) {
-    if pf == PIPE_FORMAT_Z16_UNORM_S8_UINT {
-        t[2] = s;
-        return;
-    }
-    fmt::pack_s(pf, t, s);
-}
-
-/// One attachment of the pass on the host side.
-struct Surface<'a> {
-    pf: pipe_format,
-    bs: u32,
-    texels: Texels<'a>,
-    planes: u32,
-}
-
-impl<'a> Surface<'a> {
-    fn new(img: &'a Image) -> Self {
-        Surface {
-            pf: fmt::pipe(img.vk.format),
-            bs: blocksize(img.vk.format),
-            texels: Texels::of(img).unwrap(),
-            planes: img.vk.samples.max(1),
-        }
-    }
-
-    fn read(&self, p: u32, x: u32, y: u32) -> Texel {
-        let mut t: Texel = [0; 32];
-        self.texels.read(0, 0, [x, y, 0], p, &mut t);
-        t
-    }
-
-    /// Changes texel (x, y) of sample `p` in place: `f` sees its current bytes.
-    fn update(&self, p: u32, x: u32, y: u32, f: impl FnOnce(&mut Texel)) {
-        let mut t = self.read(p, x, y);
-        f(&mut t);
-        self.texels.write(0, 0, [x, y, 0], p, &t);
-    }
-
-    /// The first `src.len()` bytes of texel (x, y) of sample `p`.
-    fn put(&self, p: u32, x: u32, y: u32, src: &[u8]) {
-        self.update(p, x, y, |t| t[..src.len()].copy_from_slice(src));
-    }
-}
-
-/// The pass's attachments on the host.
-struct Targets<'a> {
-    color: Option<Surface<'a>>,
-    extra: Vec<Surface<'a>>,
-    z: Option<Surface<'a>>,
-    s: Option<Surface<'a>>,
-}
-
-/// What the GPU holds of the pass and where.
-struct Layout {
-    w: u32,
-    h: u32,
-    wp: u32,
-    fmt: u8,
-    cpx: u32,
-    d32: bool,
-    zpx: u32,
-    ms: u32, // tiles per attachment tile: 4 when stored per sample (ATTACH_MS), else 1
-}
-
-impl Layout {
-    fn color(&self, s: &Server, x: u32, y: u32, smp: u32) -> usize {
-        self.at(s.fb, x, y, 16 * self.cpx, if self.cpx == 16 { 8 } else { self.cpx }, smp)
-    }
-
-    fn depth(&self, s: &Server, x: u32, y: u32, smp: u32) -> usize {
-        self.at(s.zb, x, y, 16 * self.zpx, self.zpx, smp)
-    }
-
-    fn stencil(&self, s: &Server, x: u32, y: u32, smp: u32) -> usize {
-        self.at(s.sb, x, y, 16, 1, smp)
-    }
-
-    /// Sample `smp`'s tile follows the tile's earlier samples.
-    fn at(&self, base: u32, x: u32, y: u32, tile_bytes: u32, px_bytes: u32, smp: u32) -> usize {
-        let o = borg_layout::tile::offset(self.wp, x, y, tile_bytes, px_bytes);
-        (base + (o / tile_bytes * self.ms + smp) * tile_bytes + o % tile_bytes) as usize
-    }
-}
-
 /// A colour attachment's flush code, as one target of several when `mrt`.
 fn att_format(img: &Image, mrt: bool) -> u8 {
-    crate::pipeline::target_format(img.vk.format, mrt).map_or(0, |t| t.0)
+    let f = img.vk.format;
+    crate::pipeline::target_format(f, mrt).map_or(0, |t| t.0)
 }
 
 /// Bytes per pixel of a flush format in the GPU's tile.
-fn flush_bytes(fmt: u8) -> u32 {
+pub fn flush_bytes(fmt: u8) -> u32 {
     match fmt & 7 {
         5 => 1,
         4 | 0 => 2,
@@ -378,49 +204,59 @@ fn flush_bytes(fmt: u8) -> u32 {
     }
 }
 
-/// Where a pass renders when its attachments are tiled images in device memory that hold what
-/// the GPU stores: the addresses of colour, depth, stencil and attachments 1-3, and the pitch in
-/// tiles they share. None: the pass copies them in and out of the fixed planes.
-pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
-    simg: Option<&Image>, area: [u32; 2]) -> Option<([u32; 6], u32)> {
-    placement_of(color, extra, zimg, simg, area, false)
+/// A pass's size; depth only: no colour attachment, nothing of it goes in or comes back.
+pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
+    area: [u32; 2]) -> Option<(u32, u32)> {
+    match color.or(zimg).or(simg) {
+        _ if area[0] != 0 => Some((area[0], area[1])),
+        Some(size) => Some((size.vk.extent.width, size.vk.extent.height)),
+        None => None,
+    }
 }
 
-/// As `placement`; with `raw128` a RAW128 colour attachment renders in place too, as the
-/// driver's kernels have it.
-pub fn placement_of(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
-    simg: Option<&Image>, area: [u32; 2], raw128: bool) -> Option<([u32; 6], u32)> {
-    let (w, h) = match color.or(zimg).or(simg) {
-        _ if area[0] != 0 => (area[0], area[1]),
-        Some(i) => (i.vk.extent.width, i.vk.extent.height),
-        None => return None,
-    };
+/// An attachment plane in device memory: its tile 0, tiles per row and bytes per tile; a linear
+/// one (a 16-byte storage image) as the copy engine addresses it, and its texel size.
+struct Plane {
+    at: u32,
+    tiles: u32,
+    tile: u32,
+    linear: Option<(crate::engine::Side, u32)>,
+}
+
+/// The pass's planes, colour, depth, stencil and attachments 1-3, when they are tiled images in
+/// device memory that hold what the GPU stores; every 4x attachment keeps its samples.
+fn planes(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
+    simg: Option<&Image>, area: [u32; 2]) -> Option<[Option<Plane>; 6]> {
+    let (w, h) = extent(color, zimg, simg, area)?;
     let fmt = color.map_or(0, |c| att_format(c, !extra.is_empty()));
     let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);
-    let ms = if per_sample(samples, (w + 3) & !3, (h + 3) & !3, !extra.is_empty()) { 4 } else { 1 };
-    let mut pitch = None;
-    let mut base = |img: &Image, p: usize| -> Option<u32> {
+    let ms = if samples == 4 { 4 } else { 1 };
+    let plane = |img: &Image, p: usize| -> Option<Plane> {
         let gpu = img.memory()?.gpu;
-        let (t, _) = crate::texels::tiled_of(img)?;
-        let tiles = img.vk.extent.width.div_ceil(4);
-        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, w, h)
-            || *pitch.get_or_insert(tiles) != tiles {
+        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, w, h) {
             return None;
         }
-        Some(gpu + (img.offset + t.texel(p, 0, 0, [0, 0, 0], 0)) as u32)
+        let Some((t, _)) = crate::texels::tiled_of(img) else {
+            let (side, bs) = crate::engine::image_side(img, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
+                [0, 0]).filter(|(_, bs)| bs.is_power_of_two() && *bs <= 16)?;
+            return Some(Plane { at: 0, tiles: 0, tile: 16 * bs, linear: Some((side, bs)) });
+        };
+        Some(Plane { at: gpu + (img.offset + t.texel(p, 0, 0, [0, 0, 0], 0)) as u32,
+            tiles: img.vk.extent.width.div_ceil(4), tile: t.tile_bytes(p) as u32, linear: None })
     };
-    let mut at = [0u32; 6];
+    let mut at: [Option<Plane>; 6] = Default::default();
     if let Some(c) = color {
         let same = if fmt == 0 { c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16 }
             else { blocksize(c.vk.format) == flush_bytes(fmt) };
-        at[0] = base(c, 0).filter(|_| same)?;
+        at[0] = Some(plane(c, 0).filter(|_| same)?);
     }
     for (k, e) in extra.iter().enumerate() {
         let f = att_format(e, true);
-        at[3 + k] = base(e, 0).filter(|_| f != 0 && blocksize(e.vk.format) == flush_bytes(f))?;
+        at[3 + k] = Some(plane(e, 0).filter(|_| f != 0
+            && blocksize(e.vk.format) == flush_bytes(f))?);
     }
     if let Some(z) = zimg {
-        at[1] = base(z, 0)?;
+        at[1] = Some(plane(z, 0)?);
     }
     if let Some(s) = simg {
         let p = match crate::texels::tiled_of(s)?.1 {
@@ -428,144 +264,72 @@ pub fn placement_of(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image
             Planes::Stencil => 0,
             _ => return None,
         };
-        at[2] = base(s, p)?;
+        at[2] = Some(plane(s, p)?);
     }
-    Some((at, pitch?))
+    Some(at)
 }
 
-/// A 4x pass small enough to keep every sample in each attachment region is stored per sample.
-pub fn per_sample(samples: u32, wp: u32, hp: u32, extra: bool) -> bool {
-    samples == 4 && !extra && wp * hp <= 1 << 16
+/// Whether a pass renders at its attachments, in place or staged.
+pub fn placeable(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
+    simg: Option<&Image>, area: [u32; 2]) -> bool {
+    planes(color, extra, zimg, simg, area).is_some()
 }
 
-/// Before the pass: the GPU's copy of each pixel, to find what the pass changed.
-struct Before {
-    c: Vec<u8>,
-    z: Vec<u8>,
-    s: Vec<u8>,
-    e: Vec<u8>,
+/// Where a pass renders in place, when its attachments' planes share one pitch: the addresses of
+/// colour, depth, stencil and attachments 1-3, and the pitch in tiles.
+pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
+    simg: Option<&Image>, area: [u32; 2]) -> Option<([u32; 6], u32)> {
+    let p = planes(color, extra, zimg, simg, area)?;
+    let pitch = p.iter().flatten().next()?.tiles;
+    p.iter().flatten().all(|q| q.tiles == pitch && q.linear.is_none()).then(|| (p.each_ref().map(|q|
+        q.as_ref().map_or(0, |q| q.at)), pitch))
 }
 
-/// In: the application's images into the GPU's attachments, each sample in its own tile when
-/// the pass stores per sample.
-fn copy_in(s: &Server, l: &Layout, rows: Range<u32>, t: &Targets, b: &mut Before) {
-    let npx = (l.w * l.h) as usize;
-    let m = s.host();
-    for y in rows {
-        for x in 0..l.w {
-            for p in 0..l.ms {
-                let px_i = (y * l.w + x) as usize;
-                let i = p as usize * npx + px_i;
-                let g = l.color(s, x, y, p);
-                if let Some(c) = &t.color {
-                    let src = c.read(p, x, y);
-                    if l.fmt != 0 {
-                        let mut px = [0u8; 16];
-                        let n = c.bs.min(l.cpx) as usize;
-                        px[..n].copy_from_slice(&src[..n]);
-                        px_put(&m, g, l.cpx, &px);
-                    } else {
-                        let mut f = [0f32; 4];
-                        fmt::unpack_rgba(c.pf, &src, &mut f);
-                        m.write(g, &to565(&f).to_ne_bytes());
-                    }
-                }
-                b.c[i * 16..i * 16 + 16].copy_from_slice(&px_get(&m, g, l.cpx));
-                for (a, e) in t.extra.iter().enumerate().filter(|_| p == 0) {
-                    let ge = tiled(s.att[a + 1], l.wp, x, y, 16, 1) as usize;
-                    let mut v = [e.read(0, x, y)[0]];
-                    m.write(ge, &v);
-                    m.read(ge, &mut v);
-                    b.e[a * npx + px_i] = v[0];
-                }
-                if let Some(zs) = &t.z {
-                    let gz = l.depth(s, x, y, p);
-                    let v = unpack_z(zs.pf, &zs.read(p, x, y));
-                    let bytes = if l.d32 {
-                        v.to_ne_bytes()
-                    } else {
-                        let h = z16(v).to_ne_bytes();
-                        [h[0], h[1], 0, 0]
-                    };
-                    m.write(gz, &bytes[..l.zpx as usize]);
-                    b.z[i * 4..i * 4 + l.zpx as usize].copy_from_slice(&bytes[..l.zpx as usize]);
-                }
-                if let Some(ss) = &t.s {
-                    let gs = l.stencil(s, x, y, p);
-                    let mut v = [unpack_s(ss.pf, &ss.read(p, x, y))];
-                    m.write(gs, &v);
-                    m.read(gs, &mut v);
-                    b.s[i] = v[0];
-                }
-            }
+/// A plane of another pitch than the pass's, or a linear one, in a tiled copy at the pass's
+/// pitch for the pass: the copy engine moves it in before and back after.
+pub struct Stage(crate::engine::Copy);
+
+impl Stage {
+    /// The copies before (or after) the pass, on the copy engine.
+    pub fn run(stages: &[Stage], out: bool) -> bool {
+        let c = |s: &Stage| if out { crate::engine::Copy { src: s.0.dst, dst: s.0.src, ..s.0 } }
+            else { s.0 };
+        stages.is_empty() || crate::engine::run(&stages.iter().map(c).collect::<Vec<_>>(), &[])
+    }
+}
+
+/// Where a pass renders: in place, its planes of another pitch than the pass's staged in `a`,
+/// which the pass's lists live in too.
+pub fn staged(a: &mut crate::arena::Arena, color: Option<&Image>, extra: &[&Image],
+    zimg: Option<&Image>, simg: Option<&Image>, area: [u32; 2])
+    -> Option<([u32; 6], u32, Vec<Stage>)> {
+    let p = planes(color, extra, zimg, simg, area)?;
+    let (w, h) = extent(color, zimg, simg, area)?;
+    let (pitch, rows) = (w.div_ceil(4), h.div_ceil(4));
+    let mut stages = Vec::new();
+    let mut at = [0; 6];
+    for (k, q) in p.iter().enumerate() {
+        let Some(q) = q else { continue };
+        at[k] = q.at;
+        if q.tiles == pitch && q.linear.is_none() {
+            continue;
         }
+        use crate::engine::{Copy, Side};
+        let temp = a.alloc(pitch * rows * q.tile, 256)?;
+        let tiled = Side { base: temp as u64, pitch: (pitch * q.tile) as u64, slice: 0,
+            tiled: true, x0: 0, y0: 0 };
+        // Rows of whole tiles, every sample, or a linear image's texels.
+        let copy = match q.linear {
+            Some((side, bs)) => Copy { lbs: bs.trailing_zeros(), src: side, dst: tiled,
+                extent: [w, h, 1], fill: None },
+            None => Copy { lbs: 4, src: Side::linear(q.at as u64, (q.tiles * q.tile) as u64, 0),
+                dst: Side::linear(temp as u64, (pitch * q.tile) as u64, 0),
+                extent: [pitch * q.tile / 16, rows, 1], fill: None },
+        };
+        stages.push(Stage(copy));
+        at[k] = temp;
     }
-}
-
-/// Out: the pixels the pass changed, into their sample plane, or every plane of a resolved
-/// pass; returns how many.
-fn copy_out(s: &Server, l: &Layout, rows: Range<u32>, t: &Targets, b: &Before) -> u32 {
-    let npx = (l.w * l.h) as usize;
-    let cpx = l.cpx as usize;
-    let m = s.host();
-    let mut changed = 0;
-    for y in rows {
-        for x in 0..l.w {
-            for p in 0..l.ms {
-                let px_i = (y * l.w + x) as usize;
-                let i = p as usize * npx + px_i;
-                let planes = |n: u32| if l.ms > 1 { p..p + 1 } else { 0..n };
-                let cur = px_get(&m, l.color(s, x, y, p), l.cpx);
-                if let Some(c) =
-                    t.color.as_ref().filter(|_| cur[..cpx] != b.c[i * 16..i * 16 + cpx]) {
-                    changed += 1;
-                    for q in planes(c.planes) {
-                        if l.fmt != 0 {
-                            c.put(q, x, y, &cur[..c.bs.min(l.cpx) as usize]);
-                        } else {
-                            let v = u16::from_ne_bytes([cur[0], cur[1]]) as u32;
-                            let f = [((v >> 11) & 31) as f32 / 31.0,
-                                ((v >> 5) & 63) as f32 / 63.0, (v & 31) as f32 / 31.0, 1.0];
-                            c.update(q, x, y, |d| fmt::pack_rgba(c.pf, d, &f));
-                        }
-                    }
-                }
-                for (a, e) in t.extra.iter().enumerate().filter(|_| p == 0) {
-                    let mut ge = [0u8];
-                    m.read(tiled(s.att[a + 1], l.wp, x, y, 16, 1) as usize, &mut ge);
-                    if ge[0] != b.e[a * npx + px_i] {
-                        changed += 1;
-                        e.put(0, x, y, &ge);
-                    }
-                }
-                if let Some(zs) = &t.z {
-                    let mut cur = [0u8; 4];
-                    let cur = &mut cur[..l.zpx as usize];
-                    m.read(l.depth(s, x, y, p), cur);
-                    if *cur != b.z[i * 4..i * 4 + l.zpx as usize] {
-                        let v = if l.d32 {
-                            f32::from_ne_bytes((&*cur).try_into().unwrap())
-                        } else {
-                            u16::from_ne_bytes((&*cur).try_into().unwrap()) as f32 / 65535.0
-                        };
-                        for q in planes(zs.planes) {
-                            zs.update(q, x, y, |d| pack_z(zs.pf, d, v));
-                        }
-                    }
-                }
-                if let Some(ss) = &t.s {
-                    let mut gs = [0u8];
-                    m.read(l.stencil(s, x, y, p), &mut gs);
-                    if gs[0] != b.s[i] {
-                        for q in planes(ss.planes) {
-                            ss.update(q, x, y, |d| pack_s(ss.pf, d, gs[0]));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    changed
+    Some((at, pitch, stages))
 }
 
 /// The raw device of one server: register writes in batches, memory through the shared mappings.
@@ -745,13 +509,23 @@ pub fn host() -> bool {
 
 /// `f` with device memory for commands about to go into the ring, kept until it finishes.
 pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
+    thread_local! {
+        static OUTER: std::cell::Cell<*mut crate::arena::Arena> =
+            const { std::cell::Cell::new(std::ptr::null_mut()) };
+    }
     if let Some(a) = REC.with(|r| r.borrow().as_ref().map(|r| r.arena)) {
         // The command buffer's: it outlives the recording.
         return f(unsafe { &mut *a });
     }
+    // Inside another's `f` (a resolve's temp and its pass): that arena.
+    if let Some(a) = unsafe { OUTER.get().as_mut() } {
+        return f(a);
+    }
     let a = SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem.take();
     let mut a = a.unwrap_or_else(|| crate::arena::Arena::new(ring_fd()));
+    OUTER.set(&mut a);
     let r = f(&mut a);
+    OUTER.set(std::ptr::null_mut());
     SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem = Some(a);
     r
 }
@@ -820,53 +594,28 @@ fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
         && g.s.from.as_mut().is_some_and(|f| f.read_exact(&mut sync).is_ok())).then_some(counts)
 }
 
-/// What goes to the board and comes back of a pass not in place: its attachments.
-fn ranges(s: &Server, l: &Layout, t: &Targets, placed: bool) -> Vec<(u32, u32)> {
-    let tiles16 = (l.wp >> 2) * (l.h.next_multiple_of(4) >> 2) * 16 * l.ms;
-    let mut ranges = Vec::new();
-    if !placed {
-        if t.color.is_some() {
-            ranges.push((s.fb, tiles16 * l.cpx));
-        }
-        ranges.extend((0..t.extra.len()).map(|a| (s.att[a + 1], tiles16)));
-        if t.z.is_some() {
-            ranges.push((s.zb, tiles16 * l.zpx));
-        }
-        if t.s.is_some() {
-            ranges.push((s.sb, tiles16));
-        }
-    }
-    ranges
-}
-
-/// The device: upload the attachments (unless the pass renders in place), run the lists,
-/// download them; the occlusion counts.
-fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
-    prog: &Prog, placed: bool) -> Vec<(u32, u32)> {
-    let ranges = ranges(s, l, t, placed);
+/// The device: the heap's changes up, the lists run, what Borg wrote back; the occlusion counts.
+fn run_on_device(d: &mut Dev, prog: &Prog) -> Vec<(u32, u32)> {
     use crate::stats::{Kind, Span};
     let heap = crate::heap::get();
     crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     {
         let _s = Span::new(Kind::Up);
         heap.inspect(|h| h.to_board(d));
-        hw_upload(d, s, &ranges);
     }
     let counts = {
         let _s = Span::new(Kind::Run);
         prog.run(d)
     };
     let _s = Span::new(Kind::Fetch);
-    hw_download(d, s, &ranges);
     heap.inspect(|h| h.from_board(d));
     counts
 }
 
 /// The pass on the command processor: its stream called, or the program's words in the ring.
-/// Deferred, it runs with the submit's end; else the ring is idle and the pass runs now, with the
-/// attachments up and down and its memory words written first. False when the GPU failed.
-fn cp_pass(s: &mut Server, l: &Layout, t: &Targets, prog: &Prog, cp: Option<(u32, u32)>,
-    placed: bool, defer: bool) -> bool {
+/// Deferred, it runs with the submit's end; else the ring is idle and the pass runs now, its
+/// memory words written first. False when the GPU failed.
+fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> bool {
     let words = match cp {
         Some((a, n)) => {
             let mut w = crate::cp::Words::default();
@@ -893,21 +642,17 @@ fn cp_pass(s: &mut Server, l: &Layout, t: &Targets, prog: &Prog, cp: Option<(u32
     }
     let ok = if s.hw {
         use crate::stats::{Kind, Span};
-        let ranges = ranges(s, l, t, placed);
-        let server = &*s;
         crate::dev::with(|d| {
             let heap = crate::heap::get();
             crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let sp = Span::new(Kind::Up);
             heap.inspect(|h| h.to_board(d));
-            hw_upload(d, server, &ranges);
             prog.write_mem(Some(d));
             drop(sp);
             let sp = Span::new(Kind::Run);
             let ok = r.finish(d);
             drop(sp);
             let _s = Span::new(Kind::Fetch);
-            hw_download(d, server, &ranges);
             heap.inspect(|h| h.from_board(d));
             ok && d.ok
         }).unwrap_or(false)
@@ -922,17 +667,8 @@ fn cp_pass(s: &mut Server, l: &Layout, t: &Targets, prog: &Prog, cp: Option<(u32
     ok
 }
 
-/// A pass's size; depth only: no colour attachment, nothing of it goes in or comes back.
-pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
-    area: [u32; 2]) -> Option<(u32, u32)> {
-    match color.or(zimg).or(simg) {
-        _ if area[0] != 0 => Some((area[0], area[1])),
-        Some(size) => Some((size.vk.extent.width, size.vk.extent.height)),
-        None => None,
-    }
-}
-
-/// Renders a pass: on the command processor its stream (`cp`) or its program's words, else by
+/// Renders a pass at its attachments in device memory (`placed`; a pass that is not is not
+/// rendered): on the command processor its stream (`cp`) or its program's words, else by
 /// replaying the program. The occlusion counts, unless the command processor added them.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -949,32 +685,10 @@ pub fn render(
     let none = Some(vec![0; occ.len()]);
     let Some((w, h)) = extent(color, zimg, simg, area) else { return none };
     let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
-    if color.is_some_and(|c| !image_backed(c, w, h))
+    if !placed || color.is_some_and(|c| !image_backed(c, w, h))
         || extra.iter().any(|e| !image_backed(e, w, h)) {
         return none;
     }
-    let zimg = zimg.filter(|z| image_backed(z, w, h));
-    let simg = simg.filter(|s| image_backed(s, w, h));
-    let fmt = color.map_or(0, |c| att_format(c, !extra.is_empty()));
-    let cpx = flush_bytes(fmt);
-    let d32 = zimg.is_some_and(|z| depth_is_d32(z.vk.format));
-    let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);
-    let ms = if per_sample(samples, wp, hp, !extra.is_empty()) { 4 } else { 1 };
-    let l = Layout { w, h, wp, fmt, cpx, d32, zpx: if d32 { 4 } else { 2 }, ms };
-    // In place nothing is copied: the attachments are not read, which would fetch them.
-    let t = Targets {
-        color: color.filter(|_| !placed).map(Surface::new),
-        extra: extra.iter().filter(|_| !placed).map(|e| Surface::new(e)).collect(),
-        z: zimg.filter(|_| !placed).map(Surface::new),
-        s: simg.filter(|_| !placed).map(Surface::new),
-    };
-    let npx = (w * h) as usize;
-    let n = npx * ms as usize;
-    // In place, the GPU renders at the attachments: nothing goes in or comes back.
-    let n = if placed { 0 } else { n };
-    let mut b = Before { c: vec![0; n * 16], z: vec![0; n * 4], s: vec![0; n],
-        e: vec![0; if placed { 0 } else { npx * 3 }] };
-
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
     let hw = direct.is_none();
     let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
@@ -983,33 +697,26 @@ pub fn render(
         s.stop();
         return none;
     }
-    // Nothing waits for a pass in place: it runs with the submit's end.
+    // Nothing waits for a pass: it runs with the submit's end.
     let on_cp = ring(&mut s).is_some();
-    let defer = on_cp && placed && cp.is_some() && !prog.write_mem(None);
+    let defer = on_cp && cp.is_some() && !prog.write_mem(None);
     if on_cp && !defer && !finish(&mut s) {
         lose("the command processor failed");
         s.stop();
         return none;
     }
-    if !placed {
-        copy_in(&s, &l, 0..h, &t, &mut b);
-    }
     let counts = if on_cp {
-        if !cp_pass(&mut s, &l, &t, prog, cp, placed, defer) {
+        if !cp_pass(&mut s, prog, cp, defer) {
             lose("the command processor failed");
             s.stop();
             return none;
         }
-        if defer {
-            return None;
-        }
         None
     } else if hw {
         if let Some(i) = shadow_due() {
-            shadow(i, &l, &t, prog, wp, hp, placed);
+            shadow(i, prog, wp, hp);
         }
-        crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, placed))
-            .or(Some(Vec::new()))
+        crate::dev::with(|d| run_on_device(d, prog)).or(Some(Vec::new()))
     } else if let Some(c) = run_sim(&mut s, prog) {
         Some(c)
     } else {
@@ -1017,11 +724,6 @@ pub fn render(
         s.stop();
         return none;
     };
-    let changed = if placed { 0 } else { copy_out(&s, &l, 0..h, &t, &b) };
-    if std::env::var_os("BORGVK_DEBUG").is_some() {
-        log(MESA_LOG_INFO,
-            format!("borgvk: pass changed {changed} of {npx} pixels (format {fmt})"));
-    }
     counts.map(|counts| occ.iter()
         .map(|&o| counts.iter().rev().find(|c| c.0 == o).map_or(0, |c| c.1 as u64)).collect())
 }
@@ -1044,7 +746,7 @@ fn shadow_due() -> Option<u32> {
     (i < n).then_some(i)
 }
 
-fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed: bool) {
+fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
     let Some(bin) = std::env::var_os("BORGVK_SHADOW_SIM") else { return };
     let out = std::env::var("BORGVK_SHADOW_OUT").unwrap_or_else(|_| "/tmp/borg-shadow".into());
     let heap = crate::heap::get().and_then(|h| Some((h.fd(), h.host(BORG_DEVICE_BASE)?)));
@@ -1081,12 +783,6 @@ fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed
             mem: low, memfd: lfd, ..Server::new() };
         sh.child = Some(child);
         if sh.set_size(wp, hp) {
-            if !placed {
-                let n = (l.w * l.h * l.ms) as usize;
-                let mut b = Before { c: vec![0; n * 16], z: vec![0; n * 4],
-                    s: vec![0; n], e: vec![0; (l.w * l.h) as usize * 3] };
-                copy_in(&sh, l, 0..l.h, t, &mut b);
-            }
             ok = run_sim(&mut sh, prog).is_some();
         }
         sh.stop();
@@ -1101,24 +797,3 @@ fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed
         "borgvk: shadow pass {i} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
         bin.to_string_lossy(), if ok { "done" } else { "failed" }, t0.elapsed().as_secs_f32()));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tiled_addresses() {
-        assert_eq!(tiled(0, 8, 0, 0, 64, 4), 0);
-        assert_eq!(tiled(0, 8, 1, 0, 64, 4), 4);
-        assert_eq!(tiled(0, 8, 0, 1, 64, 4), 16);
-        assert_eq!(tiled(0, 8, 4, 0, 64, 4), 64);
-        assert_eq!(tiled(100, 8, 5, 6, 64, 4), 100 + 3 * 64 + (1 | 2 << 2) * 4);
-    }
-
-    #[test]
-    fn rgb565() {
-        assert_eq!(to565(&[1.0, 1.0, 1.0, 1.0]), 0xFFFF);
-        assert_eq!(to565(&[1.0, 0.0, 0.0, 1.0]), 0xF800);
-    }
-}
-
