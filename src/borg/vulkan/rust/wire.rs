@@ -105,10 +105,6 @@ pub fn send_target(flush_format: u8, clear: &[f32; 4]) {
     emit(Cmd::Target(flush_format, *clear));
 }
 
-pub fn send_mem(off: u32, data: &[u8]) {
-    emit(Cmd::Mem(off, data.to_vec()));
-}
-
 pub fn send_vattr(slot: u32, fmt: u32, base: u32, count: u32, stride: u32, swz: u32) {
     emit(Cmd::Vattr([slot, fmt, base, count, stride, swz]));
 }

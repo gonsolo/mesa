@@ -49,7 +49,6 @@ const SHIFT_MIN: u32 = 8;
 const SHIFT_MAX: u32 = 10;
 const LIST_MAX_REGS: usize = 40;
 const TEX_SLOTS: u32 = 32;
-const MEM_DATA: u32 = 256;
 pub const PUSH_MAX_WORDS: u32 = 32;
 
 /// What the driver records for the list builder.
@@ -61,7 +60,6 @@ pub enum Cmd {
     State([u32; 5]),
     Viewport([f32; 6], [u32; 4]),
     Target(u8, [f32; 4]),
-    Mem(u32, Vec<u8>),
     Vattr([u32; 6]),
     Draw(Draw),
     Att(u8, [u8; 3]),
@@ -839,14 +837,8 @@ impl Builder {
                     x0 | x1 << 13, y0 | y1 << 13 | 1 << 26]);
             }
             &Cmd::Occ(on, off) => {
-                if off & 3 != 0 || off >= BORG_HEAP_BYTES {
-                    return false;
-                }
-                self.occ = (on, BORG_HEAP_SPI + off);
+                self.occ = (on, off);
                 g.op(&[OCC_BEGIN]);
-                if on {
-                    g.mem(self.occ.1, 0);
-                }
                 g.reg(r!(occ_ctrl), if on { 3 } else { 0 });
             }
             &Cmd::Bias(k, s) => self.bias = [k, s],
@@ -902,17 +894,7 @@ impl Builder {
                 g.reg(r!(depth_format), (flags >> 2 & 1) as u32 | ((flags >> 5 & 1) as u32) << 1);
                 g.reg(r!(attach_ms), self.ms);
             }
-            Cmd::Mem(off, data) => {
-                let (off, nb) = (*off, data.len() as u32);
-                if nb > MEM_DATA || off & 3 != 0 || off + nb > BORG_HEAP_BYTES {
-                    return false;
-                }
-                for i in (0..nb).step_by(4) {
-                    g.mem(BORG_HEAP_SPI + off + i, word(data, i as usize));
-                }
-            }
             &Cmd::Vattr([slot, fmt, base, count, stride, swz]) => {
-                let base = BORG_HEAP_SPI.wrapping_add(base);
                 if slot >= BORG_MAX_VATTRS || fmt == 0 || fmt > 51
                     || count < 1 || count > 4096 * 4096 || stride == 0 || stride > 16 {
                     return false;
@@ -950,8 +932,8 @@ impl Builder {
                     first_instance: w[3],
                     vertex_offset: w[4] as i32,
                     index_base: if d.index_type != 0 { w[5] } else { 0 },
-                    ubo_base: if w[6] != 0 { BORG_HEAP_SPI + w[6] - 1 } else { 0 },
-                    table: if w[7] != 0 { BORG_HEAP_SPI + w[7] - 1 } else { 0 },
+                    ubo_base: w[6].saturating_sub(1),
+                    table: w[7].saturating_sub(1),
                 };
                 self.vertex_count = w[0];
                 (self.tex_slot, self.samp_slot, self.tex_base) = (0, 0, 0);
@@ -1013,8 +995,8 @@ const LIST_MAX_TRIS: u32 = 60000;
 const OCC_BEGIN: u32 = 3;
 const OCC: u32 = 4;
 
-/// What the builder writes, kept with the command buffer: memory, registers, the renders of the
-/// tile windows and the occlusion counts. A device replays it as one strip of tile rows.
+/// What the builder writes, kept with the command buffer: registers, the renders of the tile
+/// windows, the occlusion counts and the texels of textures copied at submit.
 pub struct Prog {
     buf: VkBuf,
     at: u32,
@@ -1097,11 +1079,11 @@ impl Prog {
         self.put(w);
     }
 
-    /// Replays on `g`.
-    pub fn run(&self, g: &mut dyn Gpu) {
+    /// Replays on `g`: each occlusion count's word and the count.
+    pub fn run(&self, g: &mut dyn Gpu) -> Vec<(u32, u32)> {
         let b = self.buf.as_slice();
         let w = |i: usize| le32(&b[4 * i..]);
-        let (mut i, mut occ) = (0, 0u32);
+        let (mut i, mut occ, mut counts) = (0, 0u32, Vec::new());
         let mut win = 0u32;
         while 4 * i < b.len() {
             match w(i) {
@@ -1165,12 +1147,13 @@ impl Prog {
                 }
                 _ => {
                     occ = occ.wrapping_add(g.read(r!(occ_count)));
-                    g.mem(w(i + 1), occ);
+                    counts.push((w(i + 1), occ));
                     g.reg(r!(occ_ctrl), 3);
                     i += 2;
                 }
             }
         }
+        counts
     }
 }
 

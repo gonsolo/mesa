@@ -35,7 +35,6 @@ struct Server {
     fb: u32,
     zb: u32,
     sb: u32,
-    heap: u32,
     att: [u32; 4],
 }
 
@@ -56,7 +55,6 @@ impl Server {
             fb: 0,
             zb: 0,
             sb: 0,
-            heap: 0,
             att: [0; 4],
         }
     }
@@ -124,8 +122,7 @@ impl Server {
         if (self.w, self.h) == (w, h) {
             return true;
         }
-        (self.fb, self.zb, self.sb, self.heap) =
-            (DRAM_OUT_BASE_SPI, BORG_ZB_SPI, BORG_SB_SPI, BORG_HEAP_SPI);
+        (self.fb, self.zb, self.sb) = (DRAM_OUT_BASE_SPI, BORG_ZB_SPI, BORG_SB_SPI);
         for a in 1..4u32 {
             self.att[a as usize] = BORG_ATT_SPI + (a - 1) * BORG_ATT_STRIDE;
         }
@@ -583,20 +580,20 @@ impl crate::list::Gpu for Raw<'_> {
     }
 }
 
-/// The simulator renders the lists; whether it answered.
-fn run_sim(s: &mut Server, prog: &Prog) -> bool {
+/// The simulator renders the lists: the occlusion counts, None when it stopped answering.
+fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
     let mut g = Raw { s, regs: Vec::new(), n: 0, ok: true };
-    prog.run(&mut g);
+    let counts = prog.run(&mut g);
     g.send();
     let mut sync = [0u8];
-    g.ok && g.s.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
-        && g.s.from.as_mut().is_some_and(|f| f.read_exact(&mut sync).is_ok())
+    (g.ok && g.s.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
+        && g.s.from.as_mut().is_some_and(|f| f.read_exact(&mut sync).is_ok())).then_some(counts)
 }
 
 /// The device: upload the attachments (unless the pass renders in place), run the lists,
-/// download them, the writebacks and the occlusion counters.
+/// download them and the writebacks; the occlusion counts.
 fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
-    prog: &Prog, wb: &[Writeback], occ: &[u32], placed: bool) {
+    prog: &Prog, wb: &[Writeback], placed: bool) -> Vec<(u32, u32)> {
     let tiles16 = (l.wp >> 2) * (l.h.next_multiple_of(4) >> 2) * 16 * l.ms;
     let mut ranges = Vec::new();
     if !placed {
@@ -619,18 +616,17 @@ fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
         heap.inspect(|h| h.to_board(d));
         hw_upload(d, s, &ranges);
     }
-    {
+    let counts = {
         let _s = Span::new(Kind::Run);
-        prog.run(d);
-    }
+        prog.run(d)
+    };
     let _s = Span::new(Kind::Fetch);
     hw_download(d, s, &ranges);
     heap.inspect(|h| h.from_board(d));
     for r in wb {
-        let (a0, a1) = ((s.heap + r.off) & !3, (s.heap + r.off + r.size + 3) & !3);
-        hw_download(d, s, &[(a0, a1 - a0)]);
+        heap.inspect(|h| h.access(r.off, r.size as usize));
     }
-    hw_download(d, s, &occ.iter().map(|&o| (s.heap + o, 4)).collect::<Vec<_>>());
+    counts
 }
 
 /// A copy list in a job of its own: on the board the heap's changes go first and what Borg wrote
@@ -734,21 +730,23 @@ pub fn run_pass(
     if !placed {
         copy_in(&s, &l, 0..h, &t, &mut b);
     }
-    if hw {
+    let counts = if hw {
         if let Some(i) = shadow_due() {
             shadow(i, &l, &t, prog, wp, hp, placed);
         }
-        crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, wb, occ, placed));
-    } else if !run_sim(&mut s, prog) {
+        crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, wb, placed)).unwrap_or_default()
+    } else if let Some(c) = run_sim(&mut s, prog) {
+        c
+    } else {
         lose("the simulator stopped answering");
         s.stop();
         return none;
-    }
+    };
     let changed = if placed { 0 } else { copy_out(&s, &l, 0..h, &t, &b) };
     for r in wb {
         crate::heap::get().inspect(|h| h.wrote(r.host, r.host_size()));
         let host = unsafe { std::slice::from_raw_parts_mut(r.host, r.host_size()) };
-        let win = unsafe { std::slice::from_raw_parts(s.mem(s.heap + r.off), r.size as usize) };
+        let win = unsafe { std::slice::from_raw_parts(r.win, r.size as usize) };
         if r.pf == PIPE_FORMAT_NONE {
             host.copy_from_slice(win);
             continue;
@@ -767,7 +765,7 @@ pub fn run_pass(
         log(MESA_LOG_INFO,
             format!("borgvk: pass changed {changed} of {npx} pixels (format {fmt})"));
     }
-    occ.iter().map(|&o| unsafe { s.mem(s.heap + o).cast::<u32>().read_unaligned() } as u64)
+    occ.iter().map(|&o| counts.iter().rev().find(|c| c.0 == o).map_or(0, |c| c.1 as u64))
         .collect()
 }
 
@@ -832,7 +830,7 @@ fn shadow(i: u32, l: &Layout, t: &Targets, prog: &Prog, wp: u32, hp: u32, placed
                     s: vec![0; n], e: vec![0; (l.w * l.h) as usize * 3] };
                 copy_in(&sh, l, 0..l.h, t, &mut b);
             }
-            ok = run_sim(&mut sh, prog);
+            ok = run_sim(&mut sh, prog).is_some();
         }
         sh.stop();
     }

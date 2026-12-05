@@ -98,6 +98,13 @@ impl Arena {
         let cur = self.blocks.get(self.cur).and_then(|b| b.host(gpu));
         cur.or_else(|| self.blocks.iter().find_map(|b| b.host(gpu)))
     }
+
+    /// `data` at `gpu`, which the arena holds.
+    pub fn write(&self, gpu: u32, data: &[u8]) {
+        if let Some(p) = self.host(gpu) {
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len()) };
+        }
+    }
 }
 
 #[cfg(test)]

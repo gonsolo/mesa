@@ -4,6 +4,7 @@
 //! Draws: the bound pipeline, vertex, index and descriptor state, and each draw as commands into
 //! the open batch's lists, which the simulator runs at submit.
 
+use crate::arena::Arena;
 use crate::cmd_buffer::CommandBuffer;
 use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash, hash_image};
 use crate::entrypoint::{entrypoint, Handle};
@@ -21,8 +22,8 @@ use crate::format::{depth_is_d32, flush_format, raw32, vertex_fetch, Fetch};
 use crate::hw::{enabled, serves_extent};
 use crate::image::blocks;
 use crate::list::Cmd;
-use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_mem,
-    send_pass, send_place, send_target, send_texture_slot, send_vattr, Draw};
+use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_pass, send_place,
+    send_target, send_texture_slot, send_vattr, Draw};
 use crate::sim::{extent, per_sample, run_pass};
 use crate::state_upload::{send_draw_state, send_shaders, DEFAULT_SAMPLER};
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
@@ -113,7 +114,6 @@ entrypoint! {
     }
 }
 
-const HEAP_BYTES: u32 = 0x200_0000;
 const POINT_SLOT: u32 = 16;
 const PUSH_WINDOW_SLOT: u32 = 33; // borgc: PUSH_WINDOW_WORDS
 const SPILL_SLOT: u32 = 34; // borgc: spill.rs SCRATCH_WORDS
@@ -223,7 +223,7 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
     c.nocc = 0;
     c.nwb = 0;
     c.region_set = null_mut();
-    (c.heap_top, c.batch_draws, c.batch_img, c.batch_nextra) = (0, 0, null_mut(), 0);
+    (c.batch_draws, c.batch_img, c.batch_nextra) = (0, null_mut(), 0);
     Some(r)
 }
 
@@ -284,27 +284,15 @@ pub fn run(r: &Run) {
     }
 }
 
-struct Heap {
-    top: u32,
-}
-
-impl Heap {
-    fn upload(&mut self, data: &[u8]) -> Result<u32, Reject> {
-        let n = data.len() as u32;
-        let padded = (n + 3) & !3;
-        if self.top as u64 + padded as u64 + 16 > HEAP_BYTES as u64 {
-            return Err(Reject::Upload);
-        }
-        let off = self.top;
-        for i in (0..padded).step_by(256) {
-            let mut tmp = [0u8; 256];
-            let c = 256.min(n.saturating_sub(i)) as usize;
-            tmp[..c].copy_from_slice(&data[i as usize..i as usize + c]);
-            send_mem(off + i, &tmp[..256.min(padded - i) as usize]);
-        }
-        self.top += padded + 16; // slack for the typed fetch's over-read
-        Ok(off)
-    }
+/// `data` into the command buffer's device memory, padded to words: its address.
+fn upload(a: &mut Arena, data: &[u8]) -> Result<u32, Reject> {
+    let n = data.len() as u32;
+    let padded = (n + 3) & !3;
+    // Slack for the typed fetch's over-read.
+    let at = a.alloc(padded + 16, 16).ok_or(Reject::Upload)?;
+    a.write(at, data);
+    a.write(at + n, &[0; 3][..(padded - n) as usize]);
+    Ok(at)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -350,7 +338,6 @@ struct Ctx<'a> {
     state_same: bool,
     load: u32,
     pairs: Vec<[u32; 2]>,
-    heap: Heap,
     idx_off: u32,
     index_code: u32,
     voff_out: u32,
@@ -362,13 +349,13 @@ struct Ctx<'a> {
 
 /// A binding's entry in the draw's binding table: base address and offset limit (borgc reads
 /// `base + min(offset, limit)`).
-/// The binding table into the draw heap; the draw's word (its offset + 1, 0 for none).
-fn send_table(heap: &mut Heap, table: &[[u32; 2]]) -> Result<u32, Reject> {
+/// The binding table into device memory; the draw's word (its address + 1, 0 for none).
+fn send_table(a: &mut Arena, table: &[[u32; 2]]) -> Result<u32, Reject> {
     if table.is_empty() {
         return Ok(0);
     }
     let words: Vec<u32> = table.iter().flatten().copied().collect();
-    Ok(heap.upload(bytes_of(&words))? + 1)
+    Ok(upload(a, bytes_of(&words))? + 1)
 }
 
 fn set_entry(table: &mut Vec<[u32; 2]>, slot: u32, e: [u32; 2]) {
@@ -568,27 +555,9 @@ impl Ctx<'_> {
         if reads {
             crate::render::load_clears(self.c);
         }
-        let (p, pl, x) = (self.p, self.pl, self.x as u64);
-        let mut need = if p.indexed { p.count as u64 * p.index_size as u64 + 32 } else { 0 };
-        for b in 0..VB {
-            if !pl.attrs[..pl.attr_count as usize].iter().any(|a| a.binding as usize == b) {
-                continue;
-            }
-            let (r0, r1) = if pl.binding_instance[b] { (self.imin, self.imax) }
-                else { (self.vmin, self.vmax) };
-            need = need.wrapping_add(((r1 - r0 + 1) as u64).wrapping_mul(x)
-                .wrapping_mul(pl.binding_stride[b] as u64) + 32);
-        }
-        if self.points {
-            need = need.wrapping_add(((self.vmax - self.vmin + 1) as u64)
-                .wrapping_mul(x * 16) + 32);
-        }
-        if self.lines {
-            need = self.pairs.len() as u64 * 6 * (16 + 2 * 16 * pl.attr_count as u64) + 64;
-        }
         let c = &mut *self.c;
         let full = !c.occ_pool.is_null() && !c.occ_open && c.nocc as usize == c.occ.len();
-        if c.batch_draws != 0 && (c.heap_top as u64 + need + 4 > HEAP_BYTES as u64 || full) {
+        if c.batch_draws != 0 && full {
             flush_draws(c);
         }
     }
@@ -756,7 +725,7 @@ impl Ctx<'_> {
                         copy(dst, self.pairs[r / 6][LINE_END[r % 6] ^ other] as u64 * stride
                             + at.offset as u64);
                     }
-                    let off = self.heap.upload(&tight)?;
+                    let off = upload(self.c.arena(), &tight)?;
                     let slot = at.location + if other != 0 { BORGVK_LINE_OTHER } else { 0 };
                     send_vattr(slot, f.code, off, nrows_lines, f.read_bytes, f.swz);
                 }
@@ -774,7 +743,7 @@ impl Ctx<'_> {
                 let row = if expand { (e0 + r as i64) / x as i64 } else { row0 + r as i64 };
                 copy(dst, (row as u64).wrapping_mul(stride).wrapping_add(at.offset as u64));
             }
-            let off = self.heap.upload(&tight)?;
+            let off = upload(self.c.arena(), &tight)?;
             send_vattr(at.location, f.code, off.wrapping_sub((e0 as u32)
                 .wrapping_mul(f.read_bytes)), e1 as u32 + 1, f.read_bytes, f.swz);
         }
@@ -796,7 +765,7 @@ impl Ctx<'_> {
                 [k[0] * 2.0 / self.w as f32, k[1] * 2.0 / self.h as f32, k[0] + 0.5, k[1] + 0.5]
             })
             .collect();
-        let off = self.heap.upload(bytes_of(&c))?;
+        let off = upload(self.c.arena(), bytes_of(&c))?;
         send_vattr(POINT_SLOT, f.code, off.wrapping_sub((e0 as u32).wrapping_mul(f.read_bytes)),
             e1 as u32 + 1, f.read_bytes, f.swz);
         Ok(())
@@ -808,7 +777,7 @@ impl Ctx<'_> {
         if fb.ncdata > 0 {
             let mut words = vec![0u32; fb.ncdata.next_multiple_of(4) as usize];
             words[..fb.ncdata as usize].copy_from_slice(&fb.cdata[..fb.ncdata as usize]);
-            let off = self.heap.upload(bytes_of(&words))?;
+            let off = upload(self.c.arena(), bytes_of(&words))?;
             let f = fetch(VK_FORMAT_R32G32B32A32_UINT)?;
             send_vattr(if vert { BORGVK_VCDATA_SLOT } else { BORGVK_CDATA_SLOT },
                 f.code, off, words.len() as u32 / 4, f.read_bytes, f.swz);
@@ -825,7 +794,7 @@ impl Ctx<'_> {
         let (w, h, n) = (self.w as f32, self.h as f32, self.pairs.len() as u32 * 6);
         let c: Vec<f32> = (0..n as usize)
             .flat_map(|r| [LINE_SIDE[r % 6] / w, LINE_SIDE[r % 6] / h, w, h]).collect();
-        let off = self.heap.upload(bytes_of(&c))?;
+        let off = upload(self.c.arena(), bytes_of(&c))?;
         send_vattr(BORGVK_LINE_SLOT, f.code, off, n, f.read_bytes, f.swz);
         Ok(())
     }
@@ -845,9 +814,9 @@ impl Ctx<'_> {
                     (0..x).map(move |k| (v * x as i64 + k as i64) as u32)
                 })
                 .collect();
-            let off = self.heap.upload(bytes_of(&ex));
+            let off = upload(self.c.arena(), bytes_of(&ex));
             (self.index_code, self.voff_out) = (2, 0);
-            self.idx_off = BORG_HEAP_SPI + off?;
+            self.idx_off = off?;
         } else if self.c.index_gpu != 0 {
             // The hardware reads the indices where they are.
             self.idx_off = self.c.index_gpu + self.idx_base as u32;
@@ -863,7 +832,7 @@ impl Ctx<'_> {
         if self.table == 0 && !vbe.is_empty() {
             let mut table = Vec::new();
             vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
-            self.table = send_table(&mut self.heap, &table)?;
+            self.table = send_table(self.c.arena(), &table)?;
         }
         Ok(())
     }
@@ -899,18 +868,14 @@ impl Ctx<'_> {
             self.table = c.region_table;
             if !reuse {
                 let mut table = Vec::new();
-                base = (self.heap.top + 3) & !3;
-                if base as u64 + slots as u64 * SLOT_BYTES as u64 + 16 > HEAP_BYTES as u64 {
-                    return Err(Reject::Upload);
-                }
-                self.heap.top = base + slots * SLOT_BYTES + 16;
+                base = c.arena().alloc(slots * SLOT_BYTES + 16, 64).ok_or(Reject::Upload)?;
                 for (si, ds) in sets.iter().enumerate() {
                     let Some(ds) = ds else { continue };
                     for b in 0..BINDINGS {
                         let fb = pl.set_base[si] as u32 + b as u32;
                         if let Some(bv) = storage_texels(ds, b) {
                             let at = base + window_slot(fb) * SLOT_BYTES;
-                            match texels_in_place(bv, at) {
+                            match texels_in_place(c.arena(), bv, at) {
                                 Some(e) => set_entry(&mut table, fb, e),
                                 None => upload_storage_texels(c, bv, at),
                             }
@@ -918,7 +883,7 @@ impl Ctx<'_> {
                         }
                         if let Some(simg) = storage_image(ds, b) {
                             let at = base + window_slot(fb) * SLOT_BYTES;
-                            if let Some(e) = image_in_place(ds, b, simg, at) {
+                            if let Some(e) = image_in_place(c.arena(), ds, b, simg, at) {
                                 set_entry(&mut table, fb, e);
                                 continue;
                             }
@@ -928,9 +893,7 @@ impl Ctx<'_> {
                             let at = base + window_slot(fb) * SLOT_BYTES;
                             let mut win = simg.vk.extent.width.to_ne_bytes().to_vec();
                             host.with_bytes(0, n as usize * 4, |b| win.extend_from_slice(b));
-                            for (i, chunk) in win.chunks(256).enumerate() {
-                                send_mem(at + i as u32 * 256, chunk);
-                            }
+                            c.arena().write(at, &win);
                             if let Some(p) = host.ptr(0, n as usize * 4) {
                                 push_writeback(c, at + 4, n * 4, p, PIPE_FORMAT_NONE);
                             }
@@ -961,10 +924,11 @@ impl Ctx<'_> {
                     }
                 }
                 if pl.push_window {
-                    send_mem(base + PUSH_WINDOW_SLOT * SLOT_BYTES, bytes_of(&c.pc));
+                    let pc = c.pc;
+                    c.arena().write(base + PUSH_WINDOW_SLOT * SLOT_BYTES, bytes_of(&pc));
                 }
                 vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
-                self.table = send_table(&mut self.heap, &table)?;
+                self.table = send_table(c.arena(), &table)?;
                 (c.region_set, c.region_base, c.region_table) = (set, base, self.table);
             }
             self.ubo_base = base + 1;
@@ -993,16 +957,16 @@ impl Ctx<'_> {
                 set_entry(&mut table, b as u32,
                     entry(gpu + (ub.offset + off) as u32, len.min(size - off)));
                 vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
-                self.table = send_table(&mut self.heap, &table)?;
+                self.table = send_table(c.arena(), &table)?;
                 break;
             }
             let len = len.min((size - off).min(65536)) as usize;
-            let at = uhost.with_bytes(off as usize, len, |b| self.heap.upload(b))
+            let at = uhost.with_bytes(off as usize, len, |b| upload(c.arena(), b))
                 .ok_or(Reject::Upload)??;
             self.ubo_base = at + 1;
-            set_entry(&mut table, b as u32, entry(BORG_HEAP_SPI + at, len as u64));
+            set_entry(&mut table, b as u32, entry(at, len as u64));
             vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
-            self.table = send_table(&mut self.heap, &table)?;
+            self.table = send_table(c.arena(), &table)?;
             break;
         }
         Ok(())
@@ -1099,8 +1063,8 @@ impl Ctx<'_> {
             (c.load_clear, c.batch_clears) = (None, true);
         }
         if !c.occ_pool.is_null() && !c.occ_open && (c.nocc as usize) < c.occ.len() {
-            let off = self.heap.top;
-            self.heap.top += 4;
+            // Its count's word; the replay sums it on the host for now.
+            let off = c.arena().alloc(4, 4).unwrap_or(u32::MAX - c.nocc);
             c.occ[c.nocc as usize] = OccRun { off, pool: c.occ_pool,
                 query: c.occ_query, end: false };
             (c.nocc, c.occ_open) = (c.nocc + 1, true);
@@ -1112,7 +1076,6 @@ impl Ctx<'_> {
             b.sent = state;
         }
         b.pending.extend(bytes);
-        c.heap_top = self.heap.top;
         c.batch_draws += 1;
         (c.batch_img, c.batch_nextra, c.batch_extra) = (self.color, self.nextra as u32, self.extra);
         (c.batch_depth, c.batch_stencil) = (c.rendering.depth, c.rendering.stencil);
@@ -1131,8 +1094,9 @@ pub fn close_query(c: &mut CommandBuffer, end: bool) {
 }
 
 fn push_writeback(c: &mut CommandBuffer, off: u32, size: u32, host: *mut u8, pf: pipe_format) {
-    if c.nwb < BORGVK_MAX_WRITEBACKS {
-        c.wb[c.nwb as usize] = Writeback { off, size, host, pf };
+    let win = c.arena().host(off).unwrap_or(std::ptr::null_mut());
+    if c.nwb < BORGVK_MAX_WRITEBACKS && !win.is_null() {
+        c.wb[c.nwb as usize] = Writeback { off, size, host, pf, win };
         c.nwb += 1;
     }
 }
@@ -1164,7 +1128,7 @@ fn storage_texels(set: &DescriptorSet, b: usize) -> Option<&vk_buffer_view> {
 
 /// A storage texel buffer the shader addresses itself (borgc: borg_lower_image_in_place): its
 /// window holds the descriptor, base and element count.
-fn texels_in_place(bv: &vk_buffer_view, at: u32) -> Option<[u32; 2]> {
+fn texels_in_place(a: &Arena, bv: &vk_buffer_view, at: u32) -> Option<[u32; 2]> {
     let pf = fmt::pipe(bv.format);
     let bs = fmt::blocksize(pf);
     if bs == 0 || !unsafe { borg_lower_image_in_place(pf) } {
@@ -1173,8 +1137,8 @@ fn texels_in_place(bv: &vk_buffer_view, at: u32) -> Option<[u32; 2]> {
     let tb = bv.buffer()?;
     let gpu = tb.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
     let n = (bv.range / bs as u64).min(u32::MAX as u64) as u32;
-    send_mem(at, bytes_of(&[gpu + (tb.offset + bv.offset) as u32, 0, 0, n, 1, 1]));
-    Some(entry(BORG_HEAP_SPI + at, 24))
+    a.write(at, bytes_of(&[gpu + (tb.offset + bv.offset) as u32, 0, 0, n, 1, 1]));
+    Some(entry(at, 24))
 }
 
 /// A storage texel buffer's window: RGBA32 per texel, encoded back after the pass.
@@ -1188,9 +1152,7 @@ fn upload_storage_texels(c: &mut CommandBuffer, bv: &vk_buffer_view, at: u32) {
         crate::dispatch::unpack(pf, &mut win[t * 16..], &host,
             bv.offset as usize + t * bs as usize);
     }
-    for (i, chunk) in win.chunks(256).enumerate() {
-        send_mem(at + i as u32 * 256, chunk);
-    }
+    c.arena().write(at, &win);
     if let Some(p) = host.ptr(bv.offset as usize, n * bs as usize) {
         push_writeback(c, at, n as u32 * 16, p, pf);
     }
@@ -1214,7 +1176,8 @@ fn in_place_format(set: &DescriptorSet, b: usize, img: &Image) -> bool {
 /// A storage image the fragment shader addresses itself (borgc: borg_lower_image_in_place): its
 /// window holds the view's descriptor, base, row stride, layer stride, width, height, layers, x
 /// stride and tile shift (texels::storage_layout). The binding table entry.
-fn image_in_place(set: &DescriptorSet, b: usize, img: &Image, at: u32) -> Option<[u32; 2]> {
+fn image_in_place(a: &Arena, set: &DescriptorSet, b: usize, img: &Image,
+    at: u32) -> Option<[u32; 2]> {
     if !in_place_format(set, b, img) {
         return None;
     }
@@ -1223,9 +1186,9 @@ fn image_in_place(set: &DescriptorSet, b: usize, img: &Image, at: u32) -> Option
     let mip = |e: u32| (e >> lvl).max(1);
     let (w, h) = (mip(img.vk.extent.width), mip(img.vk.extent.height));
     let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-    send_mem(at, bytes_of(&[gpu + (img.offset + off) as u32, row as u32,
+    a.write(at, bytes_of(&[gpu + (img.offset + off) as u32, row as u32,
         step as u32, w, h, 1, xs as u32, shift as u32]));
-    Some(entry(BORG_HEAP_SPI + at, 32))
+    Some(entry(at, 32))
 }
 
 fn draw_one(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
@@ -1293,7 +1256,6 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
         state_same: false,
         load: 0,
         pairs: Vec::new(),
-        heap: Heap { top: 0 },
         idx_off: 0,
         index_code: 0,
         voff_out: 0,
@@ -1311,7 +1273,6 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
     g.first_of_batch = g.c.batch_draws == 0;
     g.state();
     g.begin_pass();
-    g.heap = Heap { top: g.c.heap_top };
     let nwb = g.c.nwb;
     let r = g.record();
     if r.is_err() {

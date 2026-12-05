@@ -58,6 +58,7 @@ pub struct Writeback {
     pub size: u32,
     pub host: *mut u8,
     pub pf: pipe_format, // not NONE: the window holds RGBA32 per texel, the host this format
+    pub win: *mut u8,    // the window's mapping
 }
 
 impl Writeback {

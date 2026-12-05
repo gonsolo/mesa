@@ -62,7 +62,6 @@ pub struct CommandBuffer {
     pub list: Option<Box<crate::list::Batch>>, // the open batch
     pub mem: Option<Box<Mem>>,
 
-    pub heap_top: u32,
     pub batch_draws: u32,
     pub batch_img: *mut Image,
     pub batch_extra: [*mut Image; 3], // colour attachments 1-3 of the batch
@@ -319,7 +318,7 @@ unsafe extern "C" fn reset(vk: *mut vk_command_buffer, flags: VkCommandBufferRes
 
 /// The state commands set, as a replay starts.
 pub fn clear_state(c: &mut CommandBuffer) {
-    (c.heap_top, c.batch_draws) = (0, 0);
+    c.batch_draws = 0;
     (c.occ_pool, c.occ_open, c.nocc) = (null(), false, 0);
     (c.batch_img, c.index_ptr, c.gfx_pipeline, c.desc_set, c.cs_pipeline) =
         (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
