@@ -673,6 +673,13 @@ pub fn cp_push(w: &[u32]) -> bool {
     s.ring.as_mut().is_some_and(|r| r.push(w))
 }
 
+/// Whether the simulator or the device has a command processor.
+pub fn cp_on() -> bool {
+    let direct = std::env::var_os("BORGVK_SIM_DIRECT");
+    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    s.start(direct.as_deref()) && ring(&mut s).is_some()
+}
+
 /// `f` on the device with the command processor's ring, idle, if there is one.
 pub fn on_device<R>(f: impl FnOnce(&mut Dev, Option<&mut crate::cp::Ring>) -> R) -> Option<R> {
     let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());

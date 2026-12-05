@@ -43,7 +43,7 @@ impl Job<'_> {
 }
 
 /// A compute job on the device: the buffers' bytes after it, in job order.
-pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
+pub fn compute(job: &[u8], indirect: Option<&Indirect>) -> Option<Vec<u8>> {
     crate::sim::on_device(|d, ring| {
         use crate::stats::{Kind, Span};
         let heap = crate::heap::get();
@@ -52,7 +52,7 @@ pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
         heap.inspect(|h| h.to_board(d));
         drop(s);
         let s = Span::new(Kind::Run);
-        let out = run_job(d, ring, job);
+        let out = run_job(d, ring, job, indirect);
         drop(s);
         let _s = Span::new(Kind::Fetch);
         heap.inspect(|h| h.from_board(d));
@@ -61,10 +61,17 @@ pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
     .flatten()
 }
 
+/// An indirect dispatch's group counts in device memory, and the presets that take them: each a
+/// register and the count's index.
+pub struct Indirect {
+    pub addr: u32,
+    pub regs: Vec<(u32, u32)>,
+}
+
 /// The job as memory accesses and commands: the buffers in, the program's address, presets and
 /// one dispatch through the command processor's ring (else by register writes), the buffers out.
-pub fn run_job(d: &mut crate::dev::Dev, ring: Option<&mut crate::cp::Ring>, job: &[u8])
-    -> Option<Vec<u8>> {
+pub fn run_job(d: &mut crate::dev::Dev, ring: Option<&mut crate::cp::Ring>, job: &[u8],
+    indirect: Option<&Indirect>) -> Option<Vec<u8>> {
     if job.len() < 48 {
         return None;
     }
@@ -106,19 +113,24 @@ pub fn run_job(d: &mut crate::dev::Dev, ring: Option<&mut crate::cp::Ring>, job:
         Some(r) => {
             let mut w = crate::cp::Words::default();
             w.regs(&regs);
-            w.run_compute(None);
+            for &(r, k) in indirect.iter().flat_map(|i| &i.regs) {
+                w.mem_to_regs(indirect.unwrap().addr + 4 * k, GPR + 4 * r, 1);
+            }
+            w.run_compute(indirect.map(|i| i.addr));
             if !r.push(&w.0) || !r.finish(d) {
                 return None;
             }
             d.read(C_CTRL)
         }
-        None => {
+        None if indirect.is_none() => {
             regs.iter().for_each(|&[o, v]| d.reg(o, v));
             d.reg(C_CTRL, 1);
             d.wait(C_CTRL, 1, 1)
         }
+        None => return None,
     };
-    if st & 1 == 0 || st & 8 != 0 || !d.ok {
+    // An indirect dispatch of zero groups never starts.
+    if st & 1 == 0 && indirect.is_none() || st & 8 != 0 || !d.ok {
         return None;
     }
     let mut out = Vec::new();

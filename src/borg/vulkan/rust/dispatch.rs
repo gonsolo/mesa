@@ -371,7 +371,7 @@ fn part_headers(pl: &Pipeline, g: [u32; 3], job: &[u8]) -> Vec<[u32; HDR]> {
 /// Runs the parts one after the other, on a simulator or the device. Each answer is the buffers'
 /// bytes after the part, in job order.
 fn run_parts(direct: Option<&std::ffi::OsStr>, hdrs: &[[u32; HDR]],
-    job: &[u8]) -> Vec<Option<Vec<u8>>> {
+    job: &[u8], indirect: Option<&crate::hw::Indirect>) -> Vec<Option<Vec<u8>>> {
     let part = |hdr: &[u32; HDR]| {
         let mut p = job.to_vec();
         for (i, w) in hdr.iter().enumerate() {
@@ -384,9 +384,10 @@ fn run_parts(direct: Option<&std::ffi::OsStr>, hdrs: &[[u32; HDR]],
             // A simulator of its own, with a ring of its own.
             Some(d) => crate::dev::spawn(d).and_then(|mut dv| {
                 let mut r = crate::cp::Ring::new(-1, &mut dv);
-                crate::hw::run_job(&mut dv, Some(&mut r).filter(|r| r.on), &part(h))
+                let r = Some(&mut r).filter(|r| r.on);
+                crate::hw::run_job(&mut dv, r, &part(h), indirect)
             }),
-            None => crate::hw::compute(&part(h)),
+            None => crate::hw::compute(&part(h), indirect),
         })
         .collect()
 }
@@ -455,6 +456,13 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdDispatchIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
         offset: VkDeviceSize) {
+        // The command processor reads the counts; a packed program splits them on the host.
+        let packed = c.cs_pipeline().is_some_and(|p| p.cs_flags & 4 != 0);
+        let addr = buffer.and_then(|b| Some(b.memory()?.gpu).filter(|&g| g != 0)
+            .map(|g| g + (b.offset + offset) as u32));
+        if let Some(addr) = addr.filter(|_| !packed && crate::sim::cp_on()) {
+            return run(c, [1; 3], Some(addr));
+        }
         for d in crate::draw::indirect::<VkDispatchIndirectCommand>(buffer, offset, 1, 0) {
             dispatch(c, d.x, d.y, d.z);
         }
@@ -462,16 +470,27 @@ entrypoint! {
 }
 
 fn dispatch(c: &mut CommandBuffer, gx: u32, gy: u32, gz: u32) {
+    if gx != 0 && gy != 0 && gz != 0 {
+        run(c, [gx, gy, gz], None);
+    }
+}
+
+/// A dispatch of `g` groups, or of the counts at `indirect` in device memory.
+fn run(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
     let direct = std::env::var_os("BORGVK_SIM_DIRECT").filter(|d| !d.is_empty());
     let Some(pl) = c.cs_pipeline().filter(|p| p.cs_ok && p.cs_code != 0) else { return };
-    if gx == 0 || gy == 0 || gz == 0 || (direct.is_none() && !crate::hw::enabled()) {
+    if direct.is_none() && !crate::hw::enabled() {
         return;
     }
     let Some(bufs) = gather(c, pl) else { return };
-    let g = [gx, gy, gz];
     let job = build_job(pl, g, &bufs);
+    // NumWorkGroups' presets (build_job) take the counts too.
+    let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
+    let indirect = indirect.map(|addr| crate::hw::Indirect { addr, regs: (0..pl.cs_nregs as usize)
+        .map(|i| pl.cs_regs[2 * i]).filter(|&r| nwg != 0 && r <= nwg && r + 2 >= nwg)
+        .map(|r| (r, nwg - r)).collect() });
     let mut ran = true;
-    let outs = run_parts(direct.as_deref(), &part_headers(pl, g, &job), &job);
+    let outs = run_parts(direct.as_deref(), &part_headers(pl, g, &job), &job, indirect.as_ref());
     let merged = merge(&bufs, &outs, &mut ran);
     if borgvk_corpus_on() {
         let out = merged.iter().zip(&bufs).fold(hash(BORGVK_CORPUS_SEED as u64, &[ran as u8]),
