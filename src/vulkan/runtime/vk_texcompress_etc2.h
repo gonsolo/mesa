@@ -17,6 +17,8 @@ extern "C" {
 #endif
 
 struct nir_shader_compiler_options;
+struct nir_builder;
+struct nir_def;
 
 struct vk_texcompress_etc2_state {
    /* these are specified by the driver */
@@ -61,6 +63,12 @@ struct vk_texcompress_etc2_state {
    VkPipeline pipeline;
    VkPipeline indirect_pipeline;
 };
+
+/* The texel at pixel_coord (0-3 in x and y) of the block payload (four words; ETC2 RGB8,
+ * RGB8A1 and EAC R11 use the first two) as RGBA float.
+ */
+struct nir_def *vk_texcompress_etc2_decode(struct nir_builder *b, struct nir_def *payload,
+                                           struct nir_def *pixel_coord, struct nir_def *format);
 
 void vk_texcompress_etc2_init(struct vk_device *device, struct vk_texcompress_etc2_state *etc2);
 
