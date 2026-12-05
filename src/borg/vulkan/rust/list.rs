@@ -449,17 +449,20 @@ impl Builder {
     /// The lists copy the descriptors into their own tables (`draw_part`).
     fn tex_desc_store(&mut self, d: &[u32; 16]) {
         let s = self.tex_slot;
-        self.tex_desc[s as usize] = *d;
-        self.tex_n = self.tex_n.max(s + 1);
-        self.vtab_dirty = true;
-        self.ftab_dirty = true;
+        if self.tex_desc[s as usize] != *d || s >= self.tex_n {
+            self.tex_desc[s as usize] = *d;
+            self.tex_n = self.tex_n.max(s + 1);
+            (self.vtab_dirty, self.ftab_dirty) = (true, true);
+        }
     }
 
     fn sampler_store(&mut self, samp: &[u32; 4]) {
         let s = self.samp_slot;
-        self.samp[s as usize] = *samp;
-        self.samp_n = self.samp_n.max(s + 1);
-        self.ftab_dirty = true;
+        if self.samp[s as usize] != *samp || s >= self.samp_n {
+            self.samp[s as usize] = *samp;
+            self.samp_n = self.samp_n.max(s + 1);
+            self.ftab_dirty = true;
+        }
     }
 
     fn root_table(g: &mut Out, at: u32, ls: u32, tex: u32, samp: u32, table: u32) -> u32 {
@@ -905,9 +908,11 @@ impl Builder {
                 let rows = count.div_ceil(4096);
                 let w1 = 4095 | (rows - 1) << 16 | 1 << 28 | 1 << 30;
                 let words = [base, w1, fmt << 14 | (swz & 0xFFF0_0000), stride << 12];
-                self.vtab[slot as usize] = words;
-                self.vtab_dirty = true;
-                self.ftab_dirty |= slot == BORGVK_CDATA_SLOT;
+                if self.vtab[slot as usize] != words {
+                    self.vtab[slot as usize] = words;
+                    self.vtab_dirty = true;
+                    self.ftab_dirty |= slot == BORGVK_CDATA_SLOT;
+                }
             }
             Cmd::Draw(d) => {
                 if d.topology > 2 || d.index_type > 2 || d.restart > 255 {
