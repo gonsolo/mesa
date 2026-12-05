@@ -296,7 +296,8 @@ pub(crate) fn quantize16(d: f32) -> u16 {
 /// when that stores the bytes the CPU's clear would: there the CPU's clear (Linux on Hutt) or the
 /// upload of what it wrote (USB) costs more than the pass.
 pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearValue,
-    rect: VkRect2D, base_layer: u32, layers: u32, alloc: *const VkAllocationCallbacks) -> bool {
+    rect: VkRect2D, base_layer: u32, layers: u32, alloc: *const VkAllocationCallbacks,
+    arena: &mut crate::arena::Arena) -> bool {
     use crate::list::Cmd;
     let Some(img) = view.image() else { return false };
     let (w, h) = (img.vk.extent.width, img.vk.extent.height);
@@ -357,8 +358,8 @@ pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearV
     let mut b = crate::list::Batch::new();
     b.pending = cmds;
     b.pending.insert(1, Cmd::Place(at, pitch));
-    b.build(Some(((w + 3) & !3, (h + 3) & !3)), alloc);
-    let (Some(prog), _) = b.end() else { return false };
+    b.build(Some(((w + 3) & !3, (h + 3) & !3)), alloc, arena);
+    let (Some(prog), _) = b.end(arena) else { return false };
     if !prog.ok {
         return false;
     }

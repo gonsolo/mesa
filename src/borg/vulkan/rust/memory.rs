@@ -193,13 +193,13 @@ impl Default for DeviceMemory {
 }
 
 /// Backing for `size` bytes, its GEM handle (0 for malloc'd memory) and GPU address (0 for none); a
-/// GEM object for a dma-buf export.
-fn back(dev: &Device, size: usize, export: bool) -> Result<(*mut c_void, u32, u32), VkResult> {
+/// GEM object for a dma-buf export. `fd`: the DRM device, or -1.
+pub(crate) fn back(fd: i32, size: usize, export: bool)
+    -> Result<(*mut c_void, u32, u32), VkResult> {
     if let Some(h) = crate::heap::get().filter(|_| !export) {
         let (map, gpu) = h.alloc(size).ok_or(VK_ERROR_OUT_OF_DEVICE_MEMORY)?;
         return Ok((map.cast(), 0, gpu));
     }
-    let fd = dev.drm_fd;
     if fd < 0 {
         let map = unsafe { malloc(size as _) };
         return if map.is_null() { Err(VK_ERROR_OUT_OF_HOST_MEMORY) } else { Ok((map, 0, 0)) };
@@ -222,6 +222,20 @@ fn back(dev: &Device, size: usize, export: bool) -> Result<(*mut c_void, u32, u3
     Ok((map, create.handle, create.gpu))
 }
 
+/// Gives back what `back` returned.
+pub(crate) fn unback(fd: i32, map: *mut c_void, size: usize, gem: u32, gpu: u32) {
+    unsafe {
+        if let Some(h) = crate::heap::get().filter(|_| gpu != 0 && gem == 0) {
+            h.free(gpu, size);
+        } else if gem != 0 {
+            munmap(map, size as _);
+            gem_close(fd, gem);
+        } else {
+            free(map);
+        }
+    }
+}
+
 pointee!(VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryFdPropertiesKHR,
     VkMemoryMapInfo, VkBufferCreateInfo, VkBufferViewCreateInfo, VkDeviceBufferMemoryRequirements,
     VkMemoryRequirements2, *mut c_void);
@@ -240,7 +254,8 @@ entrypoint! {
                 && (*s.cast::<VkExportMemoryAllocateInfo>()).handleTypes
                     & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT != 0
         });
-        let (map, gem_handle, gpu) = back(device, size, export).map_err(|r| vk_error!(device, r))?;
+        let (map, gem_handle, gpu) =
+            back(device.drm_fd, size, export).map_err(|r| vk_error!(device, r))?;
         (mem.map, mem.size, mem.gem_handle, mem.gpu) = (map, size, gem_handle, gpu);
         *out = VkDeviceMemory::from_object(mem.keep());
         Ok(())
@@ -251,17 +266,8 @@ entrypoint! {
     fn borgvk_FreeMemory(device: &Device, memory: Option<&mut DeviceMemory>,
         alloc: *const VkAllocationCallbacks) {
         let Some(mem) = memory else { return };
-        unsafe {
-            if let Some(h) = crate::heap::get().filter(|_| mem.gpu != 0) {
-                h.free(mem.gpu, mem.size);
-            } else if mem.gem_handle != 0 {
-                munmap(mem.map, mem.size as _);
-                gem_close(device.drm_fd, mem.gem_handle);
-            } else {
-                free(mem.map);
-            }
-            vk_device_memory_destroy(device.vk_ptr(), alloc, &mut mem.vk);
-        }
+        unback(device.drm_fd, mem.map, mem.size, mem.gem_handle, mem.gpu);
+        unsafe { vk_device_memory_destroy(device.vk_ptr(), alloc, &mut mem.vk) };
     }
 }
 

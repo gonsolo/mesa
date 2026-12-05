@@ -205,7 +205,7 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
         close_query(c, false);
     }
     build(c);
-    let (prog, key) = c.list.take().unwrap().end();
+    let (prog, key) = c.list.take().unwrap().end(c.arena());
     let r = Run {
         prog,
         key,
@@ -234,8 +234,9 @@ fn build(c: &mut CommandBuffer) {
     let size = extent(img, depth, stencil, c.batch_area).filter(|_| c.batch_serve)
         .map(|(w, h)| ((w + 3) & !3, (h + 3) & !3));
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
-    if let Some(l) = c.list.as_mut() {
-        l.build(size, alloc);
+    if let Some(mut l) = c.list.take() {
+        l.build(size, alloc, c.arena());
+        c.list = Some(l);
     }
 }
 

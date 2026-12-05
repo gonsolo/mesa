@@ -8,6 +8,7 @@ use crate::clear::{clear_rect, quantize16};
 use crate::cmd_buffer::{CommandBuffer, Placed, Rendering, Step};
 use crate::format::{depth_is_d32, flush_format, FLUSH_SRGB};
 use crate::hw::serves_extent;
+use crate::arena::Arena;
 use crate::list::{fp16_of_byte, fp16_of_srgb, Batch, Cmd, TileClear};
 use crate::sim::{extent, placement, run_pass};
 use crate::texel::{pack_clear_color, write_depth_stencil, Texel};
@@ -100,10 +101,11 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
 }
 
 /// A load op's clear: on Borg where that pays, else on the CPU.
-fn load_clear(c: &CommandBuffer, view: &vk_image_view, aspect: VkImageAspectFlags,
+fn load_clear(c: &mut CommandBuffer, view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, layers: u32) {
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
-    if !crate::clear::on_gpu(view, aspect, value, c.render_area, 0, layers, alloc) {
+    let area = c.render_area;
+    if !crate::clear::on_gpu(view, aspect, value, area, 0, layers, alloc, c.arena()) {
         clear_rect(view, aspect, value, c.render_area, 0, layers);
     }
 }
@@ -128,15 +130,15 @@ pub struct LoadClear {
 
 impl LoadClear {
     /// On Borg when the cleared attachments are in device memory, else on the CPU.
-    pub fn run(&self) {
-        if !self.on_gpu() {
+    pub fn run(&self, arena: &mut Arena) {
+        if !self.on_gpu(arena) {
             for a in &self.atts {
                 clear_rect(unsafe { &*a.view }, a.aspect, &a.value, self.rect, 0, 1);
             }
         }
     }
 
-    fn on_gpu(&self) -> bool {
+    fn on_gpu(&self, arena: &mut Arena) -> bool {
         let img = |k: usize| unsafe { self.images[k].as_ref() }
             .filter(|_| self.tile.aspects >> k & 1 != 0);
         let (color, z, s) = (img(0), img(1), img(2));
@@ -149,8 +151,8 @@ impl LoadClear {
         let f = color.map_or(0, |i| flush_format(i.vk.format));
         let mut b = Batch::new();
         b.pending = vec![Cmd::Pass(f, flags), Cmd::Place(at, pitch), Cmd::Clear(self.tile)];
-        b.build(Some(((w + 3) & !3, (h + 3) & !3)), self.alloc);
-        let (Some(prog), _) = b.end() else { return false };
+        b.build(Some(((w + 3) & !3, (h + 3) & !3)), self.alloc, arena);
+        let (Some(prog), _) = b.end(arena) else { return false };
         if prog.ok {
             run_pass(&prog, color, &[], z, s, &[], [w, h], &[], true);
         }
@@ -162,7 +164,7 @@ impl LoadClear {
 pub fn load_clears(c: &mut CommandBuffer) {
     let Some(lc) = c.load_clear.take() else { return };
     if !c.recording() {
-        return lc.run();
+        return lc.run(c.arena());
     }
     let r = c.rec();
     if r.active {

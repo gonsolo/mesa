@@ -4,6 +4,7 @@
 //! Command buffers: the runtime's, with the open batch's lists and draw state, and the C
 //! recorders; push constants.
 
+use crate::arena::Arena;
 use crate::entrypoint::{entrypoint, handle, pointee};
 use crate::descriptor_set::DescriptorSet;
 use crate::draw::Run;
@@ -59,6 +60,7 @@ pub struct CommandBuffer {
     pub cs_pipeline: *const Pipeline,
     pub dispatched: bool, // ran a compute dispatch at replay
     pub list: Option<Box<crate::list::Batch>>, // the open batch
+    pub mem: Option<Box<Mem>>,
 
     pub heap_top: u32,
     pub batch_draws: u32,
@@ -93,6 +95,13 @@ pub struct CommandBuffer {
     pub cs_dyn_offs: [[VkDeviceSize; BORGVK_MAX_BINDINGS as usize]; 4],
     pub desc_sets: [*mut DescriptorSet; 4], // [0] is desc_set; dyn_offs[0] is unused (dyn_off)
     pub dyn_offs: [[VkDeviceSize; BORGVK_MAX_BINDINGS as usize]; 4],
+}
+
+/// Device memory for lists and their data: built while recording, kept until a reset; built at
+/// submit, kept for that submit.
+pub struct Mem {
+    pub rec: Arena,
+    pub run: Arena,
 }
 
 /// Passes built while recording (record.rs), and the one replay runs.
@@ -136,13 +145,13 @@ pub enum Step {
 }
 
 impl Step {
-    pub fn run(&self) {
+    pub fn run(&self, arena: &mut Arena) {
         match self {
             Step::Run(r) => crate::draw::run(r),
             Step::Clear { view, aspect, value, rect, layer, layers } => {
                 crate::clear::clear_rect(unsafe { &**view }, *aspect, value, *rect, *layer, *layers)
             }
-            Step::Load(l) => l.run(),
+            Step::Load(l) => l.run(arena),
             Step::Avail(pool, q) => {
                 if let Some(s) = unsafe { &**pool }.slot(*q) {
                     s.avail.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -175,6 +184,15 @@ impl CommandBuffer {
 
     pub fn rec(&mut self) -> &mut Recorded {
         self.record.get_or_insert_with(Default::default)
+    }
+
+    /// Device memory for what is built now: while recording, or at submit.
+    pub fn arena(&mut self) -> &mut Arena {
+        let rec = self.recording();
+        let fd = unsafe { (*self.vk.base.device.cast::<Device>()).drm_fd };
+        let m = self.mem.get_or_insert_with(|| Box::new(Mem { rec: Arena::new(fd),
+            run: Arena::new(fd) }));
+        if rec { &mut m.rec } else { &mut m.run }
     }
 
     /// The push-constant words written so far and the first one's index.
@@ -284,9 +302,16 @@ unsafe extern "C" fn create(pool: *mut vk_command_pool, level: VkCommandBufferLe
     VK_SUCCESS
 }
 
-unsafe extern "C" fn reset(vk: *mut vk_command_buffer, _flags: VkCommandBufferResetFlags) {
+const RELEASE_RESOURCES: u32 = 1; // VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT
+
+unsafe extern "C" fn reset(vk: *mut vk_command_buffer, flags: VkCommandBufferResetFlags) {
     let c = unsafe { cmd(vk) };
     drop((c.record.take(), c.list.take(), c.load_clear.take()));
+    // Recorded again, the lists take the same addresses: on the board unchanged pages stay.
+    match c.mem.as_mut() {
+        Some(m) if flags & RELEASE_RESOURCES == 0 => m.rec.reset(),
+        _ => c.mem = None,
+    }
     crate::render::free_targets(c);
     clear_state(c);
     unsafe { vk_command_buffer_reset(vk) };
@@ -299,6 +324,9 @@ pub fn clear_state(c: &mut CommandBuffer) {
     (c.batch_img, c.index_ptr, c.gfx_pipeline, c.desc_set, c.cs_pipeline) =
         (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
     (c.index_gpu, c.push_lo, c.push_hi) = (0, 0, 0);
+    if let Some(m) = c.mem.as_mut() {
+        m.run.reset();
+    }
     (c.in_rendering, c.has_clear, c.dispatched) = (false, false, false);
     (c.load_clear, c.batch_clears) = (None, false);
     unsafe { (c.vb, c.vb_avail, c.vb_gpu, c.cs_sets, c.desc_sets) =
@@ -311,7 +339,7 @@ unsafe extern "C" fn destroy(vk: *mut vk_command_buffer) {
     let c = unsafe { cmd(vk) };
     unsafe {
         vk_command_buffer_finish(&mut c.vk);
-        drop((c.record.take(), c.list.take(), c.load_clear.take()));
+        drop((c.record.take(), c.list.take(), c.load_clear.take(), c.mem.take()));
         crate::render::free_targets(c);
         vk_free(&(*c.vk.pool).alloc, (c as *mut CommandBuffer).cast());
     }

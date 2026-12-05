@@ -6,6 +6,7 @@ mod ffi {
     pub use borgvk_bindings_rs::*;
 }
 
+mod arena;
 #[deny(unsafe_code)]
 mod clear;
 mod cmd_buffer;

@@ -3,9 +3,11 @@
 
 //! Render lists built in the driver (docs/B1_geometry_front_end.md, "Render lists";
 //! docs/B13_device_memory.md, step 2), as `software/borg/borg_core.c` built them, with the state
-//! in a struct. They are built when a batch ends, into a `Prog` the command buffer keeps, which a
-//! device replays at submit.
+//! in a struct. They are built while a batch records, into device memory the command buffer
+//! keeps, and a `Prog` of the renders' registers and tile windows, which a device replays at
+//! submit.
 
+use crate::arena::Arena;
 use crate::ffi::*;
 use crate::types::BORGVK_CDATA_SLOT;
 use crate::object::VkBuf;
@@ -214,13 +216,13 @@ struct DrawParams {
 #[derive(Default)]
 struct List {
     n: u32,
-    top: u32,
     state: Vec<[u32; 2]>,
     state_addr: u32,
     /// The state blocks, written at the end with the registers they all share left out.
     blocks: Vec<Vec<[u32; 2]>>,
     block_of: Vec<u32>,
-    block_bytes: u32,
+    /// Each draw's parameter block.
+    params: Vec<u32>,
     shared: Vec<[u32; 2]>,
     table: u32,
     state_ftab: u32,
@@ -329,7 +331,7 @@ impl Builder {
             push_used: false,
             push: [0; PUSH_MAX_WORDS as usize],
             push_at: 0,
-            list: List { top: BORG_LIST_ENTRY_BYTES, ..Default::default() },
+            list: List::default(),
             occ: (false, 0),
             tile_clear: None,
         }
@@ -345,7 +347,7 @@ impl Builder {
             * if self.ms != 0 { 4 } else { 1 } + 1
     }
 
-    fn apply_layout(&mut self, g: &mut Prog) {
+    fn apply_layout(&mut self, g: &mut Out) {
         let stride = self.frame_stride_words();
         g.reg(r!(flush_fb_base),
             if self.place[0] != 0 { self.place[0] } else { DRAM_SPI_BASE + DRAM_OUT_OFFSET });
@@ -368,14 +370,14 @@ impl Builder {
     }
 
     /// The target size.
-    pub fn init(&mut self, g: &mut Prog, w: u32, h: u32) {
+    pub fn init(&mut self, g: &mut Out, w: u32, h: u32) {
         self.flush_format = 0;
         (self.fb_w, self.fb_h, self.place, self.pitch) = (w, h, [0; 6], 0);
         (self.half_w, self.half_h) = (float_from_uint(w / 2), float_from_uint(h / 2));
         self.apply_layout(g);
     }
 
-    fn stage_shader(&mut self, g: &mut Prog, stage: usize, blob: &[u8]) {
+    fn stage_shader(&mut self, g: &mut Out, stage: usize, blob: &[u8]) {
         let n = blob_instrs(blob);
         let max = if stage == 0 { DRAW_VERT_SHADER_MAX_WORDS } else { DRAW_FRAG_SHADER_MAX_WORDS };
         if n > max {
@@ -405,7 +407,7 @@ impl Builder {
         }
     }
 
-    fn tex_desc_store(&mut self, g: &mut Prog, d: &[u32; 16]) {
+    fn tex_desc_store(&mut self, g: &mut Out, d: &[u32; 16]) {
         let s = self.tex_slot;
         self.tex_desc[s as usize] = *d;
         for (w, &v) in d.iter().enumerate() {
@@ -417,7 +419,7 @@ impl Builder {
         self.ftab_dirty = true;
     }
 
-    fn sampler_store(&mut self, g: &mut Prog, samp: &[u32; 4]) {
+    fn sampler_store(&mut self, g: &mut Out, samp: &[u32; 4]) {
         let s = self.samp_slot;
         self.samp[s as usize] = *samp;
         self.samp_n = self.samp_n.max(s + 1);
@@ -428,7 +430,7 @@ impl Builder {
         g.reg(r!(desc_flush), 0);
     }
 
-    fn root_table(g: &mut Prog, at: u32, ls: u32, tex: u32, samp: u32, table: u32) -> u32 {
+    fn root_table(g: &mut Out, at: u32, ls: u32, tex: u32, samp: u32, table: u32) -> u32 {
         for (i, v) in [ls, tex, samp, table].into_iter().enumerate() {
             g.mem(at + 4 * i as u32, v);
         }
@@ -447,20 +449,8 @@ impl Builder {
         }
     }
 
-    fn alloc(&mut self, bytes: u32) -> u32 {
-        let a = BORG_LIST_SPI + self.list.top;
-        self.list.top += (bytes + 3) & !3;
-        a
-    }
-
-    /// The sampler caches a descriptor by its 64-byte line.
-    fn alloc_desc(&mut self, bytes: u32) -> u32 {
-        self.list.top = (self.list.top + 63) & !63;
-        self.alloc(bytes)
-    }
-
-    fn block(&mut self, g: &mut Prog, regs: &[[u32; 2]]) -> u32 {
-        let a = self.alloc(4 + regs.len() as u32 * 8);
+    fn block(&mut self, g: &mut Out, regs: &[[u32; 2]]) -> u32 {
+        let a = g.alloc(4 + regs.len() as u32 * 8, 4);
         g.mem(a, regs.len() as u32);
         for (i, [o, v]) in regs.iter().enumerate() {
             g.mem(a + 4 + i as u32 * 8, *o);
@@ -469,7 +459,7 @@ impl Builder {
         a
     }
 
-    fn list_stage(&mut self, g: &mut Prog, stage: usize) {
+    fn list_stage(&mut self, g: &mut Out, stage: usize) {
         if self.sh[stage].code != 0 {
             return;
         }
@@ -488,14 +478,14 @@ impl Builder {
             blob: std::mem::take(&mut self.sh[stage].blob) };
     }
 
-    fn list_code(&mut self, g: &mut Prog, stage: usize, n: u32) -> (u32, u32) {
+    fn list_code(&mut self, g: &mut Out, stage: usize, n: u32) -> (u32, u32) {
         let words = if stage == 0 { DRAW_VS_CONST_MAX_WORDS } else { DRAW_FS_CONST_WORDS };
-        let a = self.alloc((n + 1) * 4);
+        let a = g.alloc((n + 1) * 4, 4);
         for i in 0..n {
             g.mem(a + i * 4, le32(&self.sh[stage].blob[BLOB_HEADER + 4 * i as usize..]));
         }
         g.mem(a + n * 4, 0);
-        let c = self.alloc(words * 4);
+        let c = g.alloc(words * 4, 4);
         for i in 0..words {
             g.mem(c + i * 4, 0);
         }
@@ -508,7 +498,7 @@ impl Builder {
     }
 
     fn list_reset(&mut self) {
-        self.list = List { top: BORG_LIST_ENTRY_BYTES, ..Default::default() };
+        self.list = List::default();
         self.sh[0].code = 0;
         self.sh[1].code = 0;
         self.vtab_dirty = true;
@@ -518,7 +508,7 @@ impl Builder {
 
     /// Queues the draw the last `Cmd::Draw` described; a list draw larger than the setup records'
     /// room goes in parts.
-    pub fn draw(&mut self, g: &mut Prog) {
+    pub fn draw(&mut self, g: &mut Out) {
         let (n, dp, bias) = (self.vertex_count, self.dp, self.bias);
         let room = self.vert.and_then(record_shift).map_or(0, |s| self.setup_room_tris(s) / 3 * 3);
         // A triangle list's indices split like its vertices: the triangle index is 16 bits.
@@ -537,7 +527,7 @@ impl Builder {
         (self.vertex_count, self.dp) = (n, dp);
     }
 
-    fn draw_part(&mut self, g: &mut Prog) {
+    fn draw_part(&mut self, g: &mut Out) {
         let (bias_c, bias_s) = (self.bias[0], self.bias[1]);
         self.bias = [0; 2];
         let Some(shift) = self.vert.and_then(record_shift) else { return };
@@ -548,12 +538,11 @@ impl Builder {
         let tris = self.vertex_count * self.dp.instance_count.max(1);
         let l = &self.list;
         if l.n != 0 && (shift != l.shift || l.tris + tris > self.setup_room_tris(shift)
-            || l.n >= BORG_LIST_ENTRY_BYTES / 8 - 1
-            || l.top + l.block_bytes + 0x4000 > BORG_LIST_BYTES) {
+            || l.n >= BORG_LIST_ENTRY_BYTES / 8 - 1) {
             self.flush(g);
         }
         if self.push_used && self.push_at == 0 {
-            let a = self.alloc(PUSH_MAX_WORDS * 4);
+            let a = g.alloc(PUSH_MAX_WORDS * 4, 4);
             for (i, &w) in self.push.iter().enumerate() {
                 g.mem(a + 4 * i as u32, w);
             }
@@ -566,7 +555,7 @@ impl Builder {
         self.list_stage(g, 0);
         self.list_stage(g, 1);
         if self.vtab_dirty || self.list.vtab_addr == 0 {
-            let a = self.alloc_desc((BORG_MAX_VATTRS + self.tex_n) * 64);
+            let a = g.alloc((BORG_MAX_VATTRS + self.tex_n) * 64, 64);
             for s in 0..BORG_MAX_VATTRS {
                 for w in 0..16 {
                     g.mem(a + s * 64 + w * 4,
@@ -589,7 +578,7 @@ impl Builder {
             let cdata = self.vtab[BORGVK_CDATA_SLOT as usize];
             let ci = BORG_VATTR_SLOT0 + BORGVK_CDATA_SLOT;
             let nt = if cdata[0] != 0 { self.tex_n.max(ci + 1) } else { self.tex_n };
-            let a = self.alloc_desc(nt * 64 + self.samp_n * 16);
+            let a = g.alloc(nt * 64 + self.samp_n * 16, 64);
             for k in 0..self.tex_n {
                 for w in 0..16 {
                     g.mem(a + k * 64 + w * 4, self.tex_desc[k as usize][w as usize]);
@@ -665,13 +654,12 @@ impl Builder {
         if self.list.state_addr == 0 || self.list.state != st || self.list.table != dp.table
             || self.list.state_ftab != ftex {
             (self.list.state, self.list.table, self.list.state_ftab) = (st.clone(), dp.table, ftex);
-            let at = self.alloc(16);
+            let at = g.alloc(16, 4);
             st[root_i][1] = Self::root_table(g, at, self.ls_base(1), ftex, fsamp, dp.table);
-            self.list.block_bytes += 4 + st.len() as u32 * 8;
             self.list.blocks.push(st);
             self.list.state_addr = self.list.blocks.len() as u32;
         }
-        let at = self.alloc(16);
+        let at = g.alloc(16, 4);
         let root = Self::root_table(g, at, self.ls_base(0),
             self.list.vtab_addr - BORG_VATTR_SLOT0 * 64, fsamp, dp.table);
         let pr = [
@@ -686,11 +674,11 @@ impl Builder {
         ];
         let params = self.block(g, &pr);
         self.list.block_of.push(self.list.state_addr - 1);
-        g.mem(BORG_LIST_SPI + self.list.n * 8 + 4, params);
+        self.list.params.push(params);
         self.list.n += 1;
     }
 
-    fn trigger(&mut self, g: &mut Prog, list: u32, load: u32) {
+    fn trigger(&mut self, g: &mut Out, list: u32, load: u32) {
         let tc = self.tile_clear.take();
         // Cleared aspects do not load, and every tile of the area starts from the clear.
         let load = tc.map_or(load, |t| load & !(t.aspects | 8));
@@ -750,7 +738,7 @@ impl Builder {
     }
 
     /// PLANE_CLEAR, CLEAR_DEPTH and attachment 0's RAW64 and RAW128 clear words.
-    fn clear_regs(&self, g: &mut Prog, plane: u32, depth: u32, words: [u32; 3]) {
+    fn clear_regs(&self, g: &mut Out, plane: u32, depth: u32, words: [u32; 3]) {
         g.reg(r!(plane_clear), plane);
         g.reg(r!(clear_depth), depth);
         let regs = [r!(att_clear_ext0), r!(att_clear_w2_0), r!(att_clear_w3_0)];
@@ -760,18 +748,17 @@ impl Builder {
     }
 
     /// A clear no draw took: an empty list renders it.
-    fn clear_only(&mut self, g: &mut Prog) {
+    fn clear_only(&mut self, g: &mut Out) {
         if self.tile_clear.is_some() {
-            g.mem(BORG_LIST_SPI, 0);
-            g.mem(BORG_LIST_SPI + 4, 0);
-            self.trigger(g, BORG_LIST_SPI, self.dp.load);
+            let list = g.empty_list();
+            self.trigger(g, list, self.dp.load);
         }
     }
 
-    /// Renders what is queued.
+    /// The list: each draw's state and parameter block, then the end.
     /// A register every block sets to the same value is written once before the trigger: a draw
     /// switch plays fewer. DESC_FLUSH is a strobe, ROOT differs from the params block's.
-    fn write_blocks(&mut self, g: &mut Prog) {
+    fn write_blocks(&mut self, g: &mut Out) -> u32 {
         let blocks = std::mem::take(&mut self.list.blocks);
         let keep = |&[o, _]: &[u32; 2]| o == r!(desc_flush) || o == r!(root);
         let shared: Vec<[u32; 2]> = blocks[0].iter().copied()
@@ -780,20 +767,23 @@ impl Builder {
             let own: Vec<[u32; 2]> = b.iter().copied().filter(|p| !shared.contains(p)).collect();
             self.block(g, &own)
         }).collect();
-        for (k, &b) in self.list.block_of.iter().enumerate() {
-            g.mem(BORG_LIST_SPI + k as u32 * 8, addrs[b as usize]);
+        let list = g.alloc(self.list.n * 8 + 8, 4);
+        for (k, (&b, &p)) in self.list.block_of.iter().zip(&self.list.params).enumerate() {
+            g.mem(list + k as u32 * 8, addrs[b as usize]);
+            g.mem(list + k as u32 * 8 + 4, p);
         }
+        g.mem(list + self.list.n * 8, 0);
+        g.mem(list + self.list.n * 8 + 4, 0);
         self.list.shared = shared;
+        list
     }
 
-    pub fn flush(&mut self, g: &mut Prog) {
+    pub fn flush(&mut self, g: &mut Out) {
         if self.list.n == 0 {
             return;
         }
-        self.write_blocks(g);
-        g.mem(BORG_LIST_SPI + self.list.n * 8, 0);
-        g.mem(BORG_LIST_SPI + self.list.n * 8 + 4, 0);
-        self.trigger(g, BORG_LIST_SPI, self.list.load);
+        let list = self.write_blocks(g);
+        self.trigger(g, list, self.list.load);
         self.list_reset();
         if self.occ.0 {
             g.op(&[OCC, self.occ.1]);
@@ -801,7 +791,7 @@ impl Builder {
     }
 
     /// One command; false when it is malformed.
-    pub fn apply(&mut self, g: &mut Prog, c: &Cmd) -> bool {
+    pub fn apply(&mut self, g: &mut Out, c: &Cmd) -> bool {
         if matches!(c, Cmd::TexChunk(..) | Cmd::Target(..) | Cmd::Pass(..)
             | Cmd::Att(..) | Cmd::Occ(..) | Cmd::Place(..) | Cmd::Clear(..)) {
             self.flush(g);
@@ -971,9 +961,8 @@ impl Builder {
                 self.flush(g);
                 g.reg(r!(plane_clear), planes);
                 g.reg(r!(clear_depth), depth);
-                g.mem(BORG_LIST_SPI, 0);
-                g.mem(BORG_LIST_SPI + 4, 0);
-                self.trigger(g, BORG_LIST_SPI, 0);
+                let list = g.empty_list();
+                self.trigger(g, list, 0);
                 // The draws' passes clear to opaque and FP16_MAX_DEPTH, as before CLEAR_DEPTH was
                 // written.
                 g.reg(r!(plane_clear), 0xff00);
@@ -1035,6 +1024,45 @@ pub struct Prog {
 
 // Shared only to be read, by the threads of the strips.
 unsafe impl Sync for Prog {}
+
+/// Where the builder writes: lists, blocks and tables into device memory, registers and renders
+/// into the program.
+pub struct Out<'a> {
+    prog: &'a mut Prog,
+    arena: &'a mut Arena,
+}
+
+impl Out<'_> {
+    /// Device memory for the lists; a program without it does not run.
+    fn alloc(&mut self, bytes: u32, align: u32) -> u32 {
+        self.arena.alloc(bytes, align).unwrap_or_else(|| {
+            self.prog.ok = false;
+            0
+        })
+    }
+
+    fn mem(&mut self, addr: u32, v: u32) {
+        match self.arena.host(addr) {
+            Some(p) => unsafe { p.cast::<u32>().write_unaligned(v) },
+            None => self.prog.mem(addr, v),
+        }
+    }
+
+    fn reg(&mut self, off: u32, v: u32) {
+        self.prog.reg(off, v);
+    }
+
+    fn op(&mut self, w: &[u32]) {
+        self.prog.op(w);
+    }
+
+    fn empty_list(&mut self) -> u32 {
+        let a = self.alloc(8, 4);
+        self.mem(a, 0);
+        self.mem(a + 4, 0);
+        a
+    }
+}
 
 impl Prog {
     fn put(&mut self, w: &[u32]) {
@@ -1161,9 +1189,10 @@ impl Batch {
             key: BORGVK_CORPUS_SEED as u64 })
     }
 
-    /// The pending commands into the lists of a `w` x `h` pass, in a buffer from `alloc`; without
-    /// a size the pass is not rendered.
-    pub fn build(&mut self, size: Option<(u32, u32)>, alloc: *const VkAllocationCallbacks) {
+    /// The pending commands into the lists of a `w` x `h` pass, in a buffer from `alloc` and
+    /// device memory from `arena`; without a size the pass is not rendered.
+    pub fn build(&mut self, size: Option<(u32, u32)>, alloc: *const VkAllocationCallbacks,
+        arena: &mut Arena) {
         if crate::corpus::borgvk_corpus_on() {
             self.key = self.pending.iter().fold(self.key,
                 |h, c| crate::corpus::hash(h, format!("{c:?}").as_bytes()));
@@ -1171,10 +1200,11 @@ impl Batch {
         if let (None, Some((w, h))) = (&self.lists, size) {
             let (mut b, mut g) = (Builder::new(),
                 Prog { buf: unsafe { VkBuf::new(alloc) }, at: 0, run: Vec::new(), ok: true });
-            b.init(&mut g, w, h);
+            b.init(&mut Out { prog: &mut g, arena: &mut *arena }, w, h);
             self.lists = Some((b, g));
         }
-        if let Some((b, g)) = self.lists.as_mut() {
+        if let Some((b, prog)) = self.lists.as_mut() {
+            let g = &mut Out { prog, arena };
             for c in &self.pending {
                 if b.apply(g, c) && matches!(c, Cmd::Draw(_)) {
                     b.draw(g);
@@ -1184,12 +1214,13 @@ impl Batch {
         self.pending.clear();
     }
 
-    pub fn end(self) -> (Option<Prog>, u64) {
-        let prog = self.lists.map(|(mut b, mut g)| {
-            b.flush(&mut g);
-            b.clear_only(&mut g);
-            g.end_mem();
-            g
+    pub fn end(self, arena: &mut Arena) -> (Option<Prog>, u64) {
+        let prog = self.lists.map(|(mut b, mut prog)| {
+            let g = &mut Out { prog: &mut prog, arena };
+            b.flush(g);
+            b.clear_only(g);
+            prog.end_mem();
+            prog
         });
         (prog, self.key)
     }
