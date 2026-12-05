@@ -420,6 +420,9 @@ fn buffer_gpu(b: &Buffer) -> Option<u64> {
 /// One region between an image and a buffer as a copy on the engine, every layer or slice.
 fn region_copy(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) -> Option<Copy> {
     let sub = reg.sub;
+    if engine::is_d24(img.vk.format) && sub.aspect == VK_IMAGE_ASPECT_DEPTH_BIT {
+        return None;
+    }
     let (_, b) = engine::plane(img, sub.aspect)?;
     let is3d = img.vk.image_type == VK_IMAGE_TYPE_3D;
     let [ox, oy, oz] = reg.offset.map(|o| o as u32);
@@ -437,6 +440,38 @@ fn region_copy(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) -
     Some(Copy { lbs, src, dst, extent: [w * k, h, n], fill: None })
 }
 
+/// A D24 depth region between a buffer's X8_D24 words and the image's FP32 depth plane,
+/// converted by a kernel on Borg. Whether it ran.
+fn d24_copy(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) -> bool {
+    let sub = reg.sub;
+    if !engine::is_d24(img.vk.format) || sub.aspect != VK_IMAGE_ASPECT_DEPTH_BIT
+        || img.vk.samples > 1 {
+        return false;
+    }
+    let (Some((t, _)), Some(bg), Some(gpu)) = (crate::texels::tiled_of(img), buffer_gpu(buf),
+        img.memory().map(|m| m.gpu as u64).filter(|&g| g != 0)) else { return false };
+    let Some(k) = crate::meta::kernel(crate::meta::Kind::D24(!to_buffer), 0) else { return false };
+    let [ox, oy, oz] = reg.offset.map(|o| o.max(0) as u32);
+    let [w, h, _] = reg.extent;
+    let row = if reg.row_length != 0 { reg.row_length } else { w } as u64 * 4;
+    let rows = if reg.image_height != 0 { reg.image_height } else { h } as u64;
+    let is3d = img.vk.image_type == VK_IMAGE_TYPE_3D;
+    let n = if is3d { reg.extent[2].max(1) } else { layers(&img.vk, &sub) };
+    let tiles = img.vk.extent.width.checked_shr(sub.level).unwrap_or(0).max(1).div_ceil(4);
+    let rects: Option<Vec<_>> = (0..n).map(|l| {
+        let (layer, z) = if is3d { (0, oz + l) } else { (sub.layer + l, 0) };
+        let plane = gpu + img.offset + t.texel(0, sub.level, layer, [0, 0, z], 0);
+        let b = bg + reg.buffer_offset + l as u64 * rows * row;
+        let u = |v: u64| u32::try_from(v).ok();
+        // Each side: base, pitch, tiled, a spare word, x0 | y0 << 16.
+        let image = [u(plane)?, tiles, 1, 0, ox | oy << 16];
+        let buffer = [u(b)?, u(row)?, 0, 0, 0];
+        let (s, d) = if to_buffer { (image, buffer) } else { (buffer, image) };
+        Some(([0, 0, w, h], [s, d].concat()))
+    }).collect();
+    rects.is_some_and(|r| crate::meta::run_free(&k, [w, h], &r))
+}
+
 fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_buffer: bool) {
     if to_buffer && crate::scanout::presenting_in_place() {
         return;
@@ -444,11 +479,28 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
     if blocks(img.vk.format).bd > 1 {
         return;
     }
-    let copies: Vec<_> = regions.iter().map(|r| region_copy(img, buf, r, to_buffer)).collect();
-    let on: Vec<Copy> = copies.iter().flatten().copied().collect();
-    let ran = !on.is_empty() && engine::run(&on, &[]);
-    let cpu: Vec<_> = regions.iter().zip(&copies).filter(|(_, c)| !ran || c.is_none())
-        .map(|(r, _)| r).collect();
+    // In order, as regions may overlap: the engine takes runs of regions, a D24 depth region
+    // its kernel.
+    let d24 = |r: &BufferRegion| engine::is_d24(img.vk.format)
+        && r.sub.aspect == VK_IMAGE_ASPECT_DEPTH_BIT;
+    let (mut cpu, mut i) = (Vec::new(), 0);
+    while i < regions.len() {
+        if d24(&regions[i]) {
+            if !d24_copy(img, buf, &regions[i], to_buffer) {
+                cpu.push(&regions[i]);
+            }
+            i += 1;
+            continue;
+        }
+        let j = regions[i..].iter().position(d24).map_or(regions.len(), |k| i + k);
+        let copies: Vec<_> =
+            regions[i..j].iter().map(|r| region_copy(img, buf, r, to_buffer)).collect();
+        let on: Vec<Copy> = copies.iter().flatten().copied().collect();
+        let ran = !on.is_empty() && engine::run(&on, &[]);
+        cpu.extend(regions[i..j].iter().zip(&copies).filter(|(_, c)| !ran || c.is_none())
+            .map(|(r, _)| r));
+        i = j;
+    }
     if !cpu.is_empty() {
         let (Some(_), Some(_)) = (img.host(), buf.host()) else { return };
         for r in cpu {

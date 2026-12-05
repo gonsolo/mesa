@@ -21,6 +21,8 @@ pub enum Kind {
     Fill,
     /// The texel of an ETC2 or EAC level (a VkFormat) at the fragment.
     Etc2(u32),
+    /// A D24 texel between X8_D24 words and its depth plane's FP32, towards the plane if set.
+    D24(bool),
 }
 
 /// A kernel's vertex and fragment shader, compiled with the fragment options `opt`.
@@ -85,6 +87,7 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
                 borgvk_meta_blit_fs(is3d, out, lo.as_ptr(), hi.as_ptr()),
             Kind::Fill => borgvk_meta_fill_fs(),
             Kind::Etc2(f) => borgvk_meta_etc2_fs(f),
+            Kind::D24(to_plane) => borgvk_meta_d24_fs(to_plane),
         }
     };
     let no_flatten = matches!(kind, Kind::Etc2(_));
@@ -150,6 +153,30 @@ fn render(mut b: Box<Batch>, size: (u32, u32), target: Option<&Image>, area: [u3
     })
 }
 
+/// Draws the rectangles with `k` in a `w` x `h` pass without attachments: its fragments load
+/// and store memory themselves. Whether it ran.
+pub fn run_free(k: &Kernel, [w, h]: [u32; 2], rects: &[Rect]) -> bool {
+    if !crate::hw::serves_extent(w, h, false) {
+        return false;
+    }
+    let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
+    let mut b = Batch::new();
+    b.pending = vec![Cmd::Pass(0, 8), Cmd::State([0, 0, 0, 7, 0]), Cmd::Shader(0, k.code[0]),
+        Cmd::Shader(1, k.code[1])];
+    for &([x0, y0, x1, y1], ref push) in rects {
+        let r = [x0, y0, x1.min(w), y1.min(h)];
+        if r[0] >= r[2] || r[1] >= r[3] {
+            continue;
+        }
+        b.pending.push(Cmd::Viewport([x0 as f32, y0 as f32, (r[2] - x0) as f32,
+            (r[3] - y0) as f32, 0.0, 1.0], r));
+        b.pending.push(Cmd::Push(0, push.clone()));
+        b.pending.push(Cmd::Draw(Draw { topology: 0, index_type: 0, restart: 2 << 5,
+            words: [6, 1, 0, 0, 0, 0, k.spills as u32, 0] }));
+    }
+    render(b, (wp, hp), None, [w, h])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,7 +184,8 @@ mod tests {
     #[cfg(borgc)]
     #[test]
     fn kernels_compile() {
-        for kind in [Kind::Fill, Kind::Etc2(VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK),
+        for kind in [Kind::Fill, Kind::D24(true), Kind::D24(false),
+            Kind::Etc2(VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK),
             Kind::Etc2(VK_FORMAT_EAC_R11G11_SNORM_BLOCK),
             Kind::Blit { is3d: false, out: nir_type_float32 as u32, lo: [0; 4], hi: [0; 4] },
             Kind::Blit { is3d: true, out: nir_type_uint32 as u32, lo: [0; 4], hi: [255; 4] }] {

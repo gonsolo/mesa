@@ -88,6 +88,39 @@ borgvk_meta_fill_fs(void)
    return b.shader;
 }
 
+/* The address of texel x, y of a side pushed from byte `at` as base, pitch, tiled, a spare word
+ * and x0 | y0 << 16: a tiled side's pitch counts tiles of 4-byte texels, a linear one's bytes. */
+static nir_def *
+side_address(nir_builder *b, unsigned at, nir_def *x, nir_def *y)
+{
+   nir_def *p = pushed(b, 4, at), *t = nir_channel(b, p, 2);
+   nir_def *o = pushed(b, 1, at + 16);
+   nir_def *tx = nir_iadd(b, x, nir_iand_imm(b, o, 0xffff));
+   nir_def *ty = nir_iadd(b, y, nir_ushr_imm(b, o, 16));
+   nir_def *tile = nir_iadd(b, nir_imul(b, nir_ushr_imm(b, ty, 2), nir_channel(b, p, 1)),
+                            nir_ushr_imm(b, tx, 2));
+   nir_def *in = nir_ior(b, nir_iand_imm(b, tx, 3), nir_ishl_imm(b, nir_iand_imm(b, ty, 3), 2));
+   nir_def *tiled = nir_iadd(b, nir_imul_imm(b, tile, 64), nir_imul_imm(b, in, 4));
+   nir_def *linear = nir_iadd(b, nir_imul(b, ty, nir_channel(b, p, 1)), nir_imul_imm(b, tx, 4));
+   return nir_iadd(b, nir_channel(b, p, 0), nir_bcsel(b, nir_ine_imm(b, t, 0), tiled, linear));
+}
+
+/* A D24 texel between a buffer's X8_D24 words and the FP32 its depth plane holds, at the
+ * fragment: the source side pushed at byte 0, the destination at 20. */
+struct nir_shader *
+borgvk_meta_d24_fs(bool to_plane)
+{
+   nir_builder b = init(MESA_SHADER_FRAGMENT, "borgvk_meta_d24");
+   nir_def *fc = nir_load_frag_coord(&b);
+   nir_def *x = nir_f2u32(&b, nir_channel(&b, fc, 0)), *y = nir_f2u32(&b, nir_channel(&b, fc, 1));
+   nir_def *v = nir_load_global(&b, 1, 32, side_address(&b, 0, x, y), .align_mul = 4);
+   nir_def *w = to_plane
+      ? nir_fmul_imm(&b, nir_u2f32(&b, nir_iand_imm(&b, v, 0xffffff)), 1.0 / 16777215.0)
+      : nir_iand_imm(&b, nir_f2u32(&b, nir_fmul_imm(&b, nir_fsat(&b, v), 16777215.0)), 0xffffff);
+   nir_store_global(&b, w, side_address(&b, 20, x, y), .align_mul = 4, .write_mask = 1);
+   return b.shader;
+}
+
 /* Bitfield extracts as shifts: borgc has none. */
 static bool
 lower_bfe(nir_builder *b, nir_alu_instr *alu, void *data)

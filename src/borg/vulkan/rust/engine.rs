@@ -88,17 +88,20 @@ impl Copy {
     }
 }
 
-/// The plane an aspect lives in and its blocks, where its bytes are the format's: colour, D16 and
-/// D32 depth and stencil (D24 is FP32 in its plane).
+/// Whether `f`'s depth is D24, which its plane holds as FP32.
+pub fn is_d24(f: VkFormat) -> bool {
+    matches!(f, VK_FORMAT_X8_D24_UNORM_PACK32 | VK_FORMAT_D24_UNORM_S8_UINT)
+}
+
+/// The plane an aspect lives in and its blocks: colour, depth and stencil; D24 depth's bytes are
+/// its plane's FP32, not the format's.
 pub fn plane(img: &Image, aspect: VkImageAspectFlags)
     -> Option<(usize, borg_layout::image::Blocks)> {
     use crate::texels::Planes;
     let f = img.vk.format;
-    let d16_d32 = matches!(f, VK_FORMAT_D16_UNORM | VK_FORMAT_D16_UNORM_S8_UINT
-        | VK_FORMAT_D32_SFLOAT | VK_FORMAT_D32_SFLOAT_S8_UINT);
     let p = match (aspect, crate::texels::tiled_of(img).map(|t| t.1)) {
         (VK_IMAGE_ASPECT_COLOR_BIT, None | Some(Planes::Color)) => 0,
-        (VK_IMAGE_ASPECT_DEPTH_BIT, Some(Planes::Depth { .. })) if d16_d32 => 0,
+        (VK_IMAGE_ASPECT_DEPTH_BIT, Some(Planes::Depth { .. })) => 0,
         (VK_IMAGE_ASPECT_STENCIL_BIT, Some(Planes::Depth { stencil: true, .. })) => 1,
         (VK_IMAGE_ASPECT_STENCIL_BIT, Some(Planes::Stencil)) => 0,
         _ => return None,
