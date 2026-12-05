@@ -16,8 +16,6 @@ pub const BORGVK_MAX_VERTEX_BINDINGS: u32 = 16;
 pub const BORGVK_MAX_VERTEX_ATTRS: u32 = 16;
 pub const BORGVK_MAX_BINDINGS: u32 = 64;
 pub const BORGVK_SSBO_SLOT_BYTES: u32 = 65536;
-// 40 binding slots, the push constants, the root table and textures
-pub const BORGVK_CS_MAX_BUFS: u32 = 88;
 pub const BORGVK_CS_WORDS_MAX: u32 = 16384;
 pub const BORGVK_CORPUS_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 pub const BORGVK_TEXG_CHUNK: u32 = 256;

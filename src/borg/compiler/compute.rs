@@ -10,7 +10,7 @@ use crate::Loc;
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 use crate::HashMap;
-use crate::opcodes::{Op, CSR_GROUP_ID_X};
+use crate::opcodes::{Op, CSR_GROUP_ID_X, CSR_ROOT};
 use crate::Mnem;
 
 pub(crate) const SLOT_BASE_WORDS: u32 = 0x40000;
@@ -22,14 +22,15 @@ const LANES: u32 = 4; // BorgConfig.Simt: fragLanes
 const MAX_WORDS: usize = 16379; // the code at 0xF0000 up to the root
                                 // table at 0xFFFF0, with its HALT
 pub(crate) const WG_BASE_REG: u32 = 12;
-/// Binding windows, enough for Vulkan 1.0's per-stage limits (12 uniform, 4 storage buffers, 16
-/// sampled and 4 storage images); the push constants, shared memory and the spill slots follow.
+/// Binding slots, enough for Vulkan 1.0's per-stage limits (12 uniform, 4 storage buffers, 16
+/// sampled and 4 storage images); shared memory and the spill slots follow the windows they had.
 pub(crate) const WINDOWS: u32 = 40;
-/// Each binding slot's buffer size in bytes, after the 32 push constant words in slot WINDOWS.
-const SIZES_BASE: u32 = SLOT_BASE + WINDOWS * SLOT_BYTES + 128;
-/// Each binding's base address and offset limit (range - 4), after the sizes: the driver points a
-/// binding at its buffer in device memory or at a staged window.
-pub(crate) const TABLE_BASE: u32 = SIZES_BASE + 4 * WINDOWS;
+/// The dispatch's block in device memory at CSR root (borgvk dispatch.rs): the root table, the
+/// 32 push constant words, each slot's buffer size in bytes, then each slot's base address and
+/// offset limit (range - 4).
+const PUSH_OFF: u32 = 16;
+const SIZES_OFF: u32 = PUSH_OFF + 128;
+const TABLE_OFF: u32 = SIZES_OFF + 4 * WINDOWS;
 
 pub(crate) struct Out {
     pub words: Vec<u32>,
@@ -57,6 +58,7 @@ pub struct ComputeState {
     ws: [u32; 3],
     pub(crate) slots: HashMap<u32, (u32, u32)>, // binding slot -> base and limit
                                                 // vregs, loaded in the prologue
+    root: Option<u32>, // the dispatch block's address, read in the prologue
     pub(crate) prologue: Vec<BorgInstr>,
 }
 
@@ -446,13 +448,26 @@ impl Selection<'_> {
             return r;
         }
         let start = self.prog.instrs.len();
-        let base = self.load(Val::K(TABLE_BASE + 8 * slot));
-        let lim = self.load(Val::K(TABLE_BASE + 8 * slot + 4));
+        let root = Val::R(self.root(), 0);
+        let base = self.load_at(root, (TABLE_OFF + 8 * slot) / 4);
+        let lim = self.load_at(root, (TABLE_OFF + 8 * slot + 4) / 4);
         let moved: Vec<BorgInstr> = self.prog.instrs.drain(start..).collect();
         self.cs.prologue.extend(moved);
         let (Val::R(b, _), Val::R(l, _)) = (base, lim) else { unreachable!() };
         self.cs.slots.insert(slot, (b, l));
         (b, l)
+    }
+
+    /// The dispatch block's address, from CSR root at the start.
+    fn root(&mut self) -> u32 {
+        if let Some(r) = self.cs.root {
+            return r;
+        }
+        let r = self.prog.fresh();
+        self.cs.prologue.push(BorgInstr { mnem: Op::Csrrs.into(), dst: r, srcs: vec![],
+            swz: vec![], imm: CSR_ROOT });
+        self.cs.root = Some(r);
+        r
     }
 
     /// Address of an access of `n` words at the byte offset `off` in the buffer named by `idx`,
@@ -575,7 +590,8 @@ impl Selection<'_> {
             }
             nir_intrinsic_get_ssbo_size => {
                 let Some(slot) = self.slot(i.get_src(0)) else { return };
-                let v = self.load(Val::K(SIZES_BASE + 4 * slot));
+                let root = Val::R(self.root(), 0);
+                let v = self.load_at(root, SIZES_OFF / 4 + slot);
                 self.set(d, &[v]);
             }
             nir_intrinsic_barrier => {
@@ -648,36 +664,27 @@ impl Selection<'_> {
         self.set(d, &v);
     }
 
-    /// Push constant words, loaded from the job's slot WINDOWS.
+    /// Push constant words, loaded from the dispatch block.
     unsafe fn cs_push_constant(&mut self, i: &nir_intrinsic_instr) {
         let d = i.def.index;
         let o = self.val(i.get_src(0), 0);
         let base_b = i.base() as u32;
-        let pbase = SLOT_BASE + WINDOWS * SLOT_BYTES;
+        let root = Val::R(self.root(), 0);
         let mut v = vec![];
         for c in 0..i.def.num_components as u32 {
-            let a = match o {
+            let x = match o {
                 Val::K(x) => {
-                    // Small steps from one base keep the distinct constants few.
-                    let mut r = (((x & !3) + base_b) & (SLOT_BYTES - 1)) + 4 * c;
-                    let rb = self.konst(pbase);
-                    let mut a = Val::R(rb, 0);
-                    while r >= 16 {
-                        a = self.bin(Op::Add, a, Val::K(16));
-                        r -= 16;
-                    }
-                    if r > 0 {
-                        a = self.bin(Op::Add, a, Val::K(r));
-                    }
-                    a
+                    let r = ((x & !3) + base_b + 4 * c) & 127;
+                    self.load_at(root, (PUSH_OFF + r) / 4)
                 }
                 _ => {
                     let w2 = self.add(o, Val::K(base_b + 4 * c));
-                    let w2 = self.bin(Op::And, w2, Val::K(SLOT_BYTES - 1));
-                    self.add(Val::K(pbase), w2)
+                    let w2 = self.bin(Op::And, w2, Val::K(124));
+                    let a = self.add(root, w2);
+                    self.load_at(a, PUSH_OFF / 4)
                 }
             };
-            v.push(self.load(a));
+            v.push(x);
         }
         self.set(d, &v);
     }

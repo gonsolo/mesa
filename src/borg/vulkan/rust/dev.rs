@@ -130,18 +130,6 @@ fn open() -> Option<Dev> {
     Some(Dev::new(link))
 }
 
-/// A `direct_sim` of its own: its memory private, the device heap shared.
-pub fn spawn(bin: &std::ffi::OsStr) -> Option<Dev> {
-    let mut c = Command::new(bin);
-    c.arg("-1");
-    if let Some(h) = crate::heap::get() {
-        c.arg(h.fd().to_string());
-    }
-    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
-    let (to, from) = (c.stdin.take()?, c.stdout.take()?);
-    Some(Dev::new(Link::Pipe(Box::new(to), Box::new(from), c)))
-}
-
 impl Dev {
     fn new(link: Link) -> Self {
         Dev { link, regs: Vec::with_capacity(MAX_REGS), mem: Vec::with_capacity(MAX_MEM),

@@ -156,6 +156,45 @@ pub fn lost() -> bool {
     LOST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `f` on the simulator that renders the passes (BORGVK_SIM_DIRECT) or on the device, with the
+/// heap mirrored around it; None without either.
+pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
+    let Some(direct) = std::env::var_os("BORGVK_SIM_DIRECT").filter(|d| !d.is_empty()) else {
+        use crate::stats::{Kind, Span};
+        if !crate::hw::enabled() {
+            return None;
+        }
+        return crate::dev::with(|d| {
+            let heap = crate::heap::get();
+            crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let s = Span::new(Kind::Up);
+            heap.inspect(|h| h.to_board(d));
+            drop(s);
+            let s = Span::new(Kind::Run);
+            let r = f(d);
+            drop(s);
+            let _s = Span::new(Kind::Fetch);
+            heap.inspect(|h| h.from_board(d));
+            r
+        });
+    };
+    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !s.start(Some(&direct)) {
+        lose("cannot start the simulator");
+        s.stop();
+        return None;
+    }
+    let mut g = Raw { s: &mut s, regs: Vec::new(), n: 0, ok: true };
+    let r = f(&mut g);
+    g.send();
+    if !g.ok {
+        lose("the simulator stopped answering");
+        s.stop();
+        return None;
+    }
+    Some(r)
+}
+
 
 
 fn hw_upload(d: &mut Dev, s: &Server, ranges: &[(u32, u32)]) {
@@ -678,24 +717,6 @@ pub fn cp_on() -> bool {
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
     let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     s.start(direct.as_deref()) && ring(&mut s).is_some()
-}
-
-/// `f` on the device with the command processor's ring, idle, if there is one.
-pub fn on_device<R>(f: impl FnOnce(&mut Dev, Option<&mut crate::cp::Ring>) -> R) -> Option<R> {
-    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    if !s.start(None) {
-        return None;
-    }
-    if !finish(&mut s) {
-        lose("the command processor failed");
-        s.stop();
-        return None;
-    }
-    let _ = ring(&mut s);
-    let mut r = s.ring.take();
-    let out = crate::dev::with(|d| f(d, r.as_mut().filter(|r| r.on)));
-    s.ring = r;
-    out
 }
 
 /// The simulator renders the lists: the occlusion counts, None when it stopped answering.

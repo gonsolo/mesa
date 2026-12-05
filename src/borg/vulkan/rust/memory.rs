@@ -168,13 +168,6 @@ impl ViewBuffer for vk_buffer_view {
     }
 }
 
-/// The driver reads or writes `m` now (heap::Heap::access).
-pub fn driver_access(m: &DeviceMemory) {
-    if m.gpu != 0 {
-        crate::heap::get().inspect(|h| h.access(m.gpu, m.size));
-    }
-}
-
 /// The host reads `m` from now on (heap::Heap::touch).
 pub fn host_reads(m: &DeviceMemory) {
     if m.gpu != 0 {

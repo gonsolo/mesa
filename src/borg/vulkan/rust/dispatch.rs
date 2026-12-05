@@ -1,76 +1,59 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 
-//! vkCmdDispatch: the bound buffers and images as one compute job (`hw::run_job`) on the device or
-//! on raw simulators, split along one axis; what the shader wrote goes back.
+//! vkCmdDispatch: the dispatch's block (root table, push constants, binding sizes and table),
+//! its descriptors and textures written into device memory, then register writes that start it
+//! on the simulator or the device. Buffers and images are read and written where they are.
 
 use crate::cmd_buffer::CommandBuffer;
 use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash};
 use crate::entrypoint::entrypoint;
 use crate::ffi::*;
 use crate::fmt;
-use crate::memory::{Buffer, DeviceMemory};
+use crate::list::Gpu;
+use crate::memory::Buffer;
 use crate::pipeline::Pipeline;
 use crate::descriptor_set::{find_flat, DescriptorSet, NO_SET};
 use crate::state_upload::DEFAULT_SAMPLER;
 use crate::texture_upload::{buffer_in_place, generic_texture, in_place};
 
-const SLOT_BYTES: u32 = 0x80000 * 4;
-const BASE_BYTES: u32 = 0x40000 * 4;
-// The filtered texture: its descriptor, the sampler's at +64, the texels at +256.
-const WINDOWS: u32 = 40; // borgc's compute.rs
-const TEX_BYTES: u32 = BASE_BYTES + (WINDOWS + 4) * SLOT_BYTES;
-const TEX_DESC_BASE: u32 = 0x378 / 4;
-const SAMPLER_DESC_BASE: u32 = 0x37C / 4;
-/// ISA v2 root table (docs/B8_isa_v2.md): LW/SW base (0: compute addresses are absolute), the
-/// texture and the sampler descriptor tables; below the windows, after the program.
-const ROOT: u32 = 0x3F8 / 4;
-const ROOT_BYTES: u32 = 0xFFFF0;
-const SAMPLERS: u32 = 64 * BORGVK_TEX_PAIRS as u32;
-const TEXELS: u32 = SAMPLERS + 16 * BORGVK_TEX_PAIRS as u32;
-const HDR: usize = 12;
-
-/// One window of the job: a buffer, descriptor words, or the push constants.
-struct CsBuf {
-    host: *mut u8,
-    decoded: Option<Vec<u8>>,
-    size: u32,
-    addr: u32,
-    /// A buffer the shader reads and writes in device memory: not in the job.
-    in_place: bool,
+macro_rules! r {
+    ($f:ident) => {
+        std::mem::offset_of!(borg_gpu_t, $f) as u32
+    };
 }
 
-impl CsBuf {
-    fn data(&self) -> &[u8] {
-        match &self.decoded {
-            Some(d) => &d[..self.size as usize],
-            None => unsafe { std::slice::from_raw_parts(self.host, self.size as usize) },
-        }
-    }
+const WINDOWS: usize = 40; // borgc: compute.rs
+/// The block (borgc: compute.rs PUSH_OFF, SIZES_OFF, TABLE_OFF): root table, push constants,
+/// each slot's size, each slot's base address and offset limit.
+const PUSH_OFF: usize = 16;
+const SIZES_OFF: usize = PUSH_OFF + 128;
+const TABLE_OFF: usize = SIZES_OFF + 4 * WINDOWS;
+const BLOCK_BYTES: usize = TABLE_OFF + 8 * WINDOWS;
+/// An unbound slot reads zeros here, after the table.
+const ZEROS_OFF: usize = BLOCK_BYTES;
+const WG_BASE_REG: u32 = 12; // borgc: compute.rs
 
-    fn padded(&self) -> u32 {
-        self.size.next_multiple_of(4)
-    }
+/// A texture of the dispatch: its descriptor where it is, or texels converted for the sampler.
+enum Tex {
+    None,
+    Desc([u32; 16]),
+    Texels([u32; 16], Vec<u8>),
 }
 
-fn decoded(addr: u32, data: Vec<u8>, size: u32) -> CsBuf {
-    CsBuf { host: std::ptr::null_mut(), decoded: Some(data), size, addr, in_place: false }
+/// What a dispatch writes into device memory, gathered from the bound sets.
+struct Gathered {
+    block: Vec<u32>,
+    descs: Vec<(usize, [u32; 8])>, // slot, storage image or texel buffer descriptor
+    texs: Vec<(Tex, [u32; 4])>,     // texture and sampler of each pair
+    bufs: Vec<(*const u8, u32)>,    // the bound buffers, for the corpus
 }
 
-fn mapped(mem: Option<&DeviceMemory>) -> Option<*mut u8> {
-    mem.filter(|m| !m.map.is_null()).map(|m| {
-        crate::memory::driver_access(m);
-        m.map.cast()
-    })
-}
-
-/// The windows of the bound sets, and the push constants and buffer sizes (slot WINDOWS).
-fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
-    let mut bufs = Vec::new();
-    let mut sizes = [0u32; WINDOWS as usize];
-    // Each binding's base and offset limit (borgc's TABLE_BASE): its buffer, else its window.
-    let mut table: Vec<u32> =
-        (0..WINDOWS).flat_map(|w| [BASE_BYTES + w * SLOT_BYTES, SLOT_BYTES - 4]).collect();
+fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Gathered> {
+    let mut block = vec![0u32; BLOCK_BYTES / 4 + 16];
+    let push = &mut block[PUSH_OFF / 4..][..32];
+    push.copy_from_slice(&c.pc);
+    let (mut descs, mut bufs) = (Vec::new(), Vec::new());
     for si in 0..4 {
         let Some(set) = c.cs_set(si).filter(|_| pl.set_base[si] != NO_SET) else { continue };
         let dyn_off = &c.cs_dyn_offs[si];
@@ -79,18 +62,13 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
             let flat = base + b as u32;
             let window = if pl.cs_compact {
                 pl.cs_windows[..pl.cs_nwindows as usize].iter().position(|&f| f as u32 == flat)
-                    .map(|p| p as u32)
             } else {
-                Some(flat)
+                Some(flat as usize)
             };
             let Some(window) = window.filter(|&w| w < WINDOWS) else { continue };
-            if bufs.len() >= BORGVK_CS_MAX_BUFS as usize - 3 {
-                break;
-            }
-            let addr = BASE_BYTES + window * SLOT_BYTES;
             let (buf, bv, img) = (set.buffer(b), set.buffer_view(b), set.image(b));
-            // A storage texel buffer or image: its descriptor words, read and written where it
-            // is; uniform texel buffers and sampled images are textures (textures).
+            // A storage texel buffer or image: its descriptor words; uniform texel buffers and
+            // sampled images are textures.
             if buf.is_none() && (bv.is_some() || img.is_some()) {
                 let words = match (bv, img) {
                     (Some(bv), _) if set.storage_mask >> b & 1 != 0 =>
@@ -104,189 +82,150 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                     _ => None,
                 };
                 if let Some(w) = words {
-                    let mut data: Vec<u8> = w.iter().flat_map(|v| v.to_ne_bytes()).collect();
-                    data.resize(64, 0);
-                    bufs.push(decoded(addr, data, 64));
+                    descs.push((window, w));
                 }
                 continue;
             }
             let Some(b_) = buf else { continue };
-            let Some(map) = mapped(b_.memory()) else { continue };
             let off = set.offsets[b] + dyn_off[b];
             let avail = b_.vk.size.saturating_sub(off);
             let r = set.ranges[b];
             let whole = if r == VK_WHOLE_SIZE as u64 || r > avail { avail } else { r };
-            let host = unsafe { map.add((b_.offset + off) as usize) };
-            // The shader reads and writes the buffer where it is.
             let gpu = b_.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
             let (addr, size) = (gpu + (b_.offset + off) as u32,
                 whole.min(u32::MAX as u64 - 3) as u32);
-            sizes[window as usize] = size;
-            table[2 * window as usize..][..2].copy_from_slice(&[addr, (size.max(1) - 1) & !3]);
-            bufs.push(CsBuf { host, decoded: None, size, addr, in_place: true });
+            block[SIZES_OFF / 4 + window] = size;
+            block[TABLE_OFF / 4 + 2 * window..][..2]
+                .copy_from_slice(&[addr, (size.max(1) - 1) & !3]);
+            if let Some(m) = b_.memory().filter(|m| !m.map.is_null()) {
+                let host = m.map.cast::<u8>().wrapping_add((b_.offset + off) as usize);
+                bufs.push((host.cast_const(), size));
+            }
         }
     }
-
-    let pc: Vec<u8> = c.pc.iter().chain(&sizes).chain(&table)
-        .flat_map(|w| w.to_ne_bytes()).collect();
-    let n = pc.len() as u32;
-    bufs.push(decoded(BASE_BYTES + WINDOWS * SLOT_BYTES, pc, n));
-    let root: Vec<u8> = [0, TEX_BYTES, TEX_BYTES + SAMPLERS, 0].iter()
-        .flat_map(|w: &u32| w.to_ne_bytes()).collect();
-    bufs.push(decoded(ROOT_BYTES, root, 16));
-    if pl.tex_npairs != 0 && bufs.len() < BORGVK_CS_MAX_BUFS as usize {
-        let n = textures(c, pl);
-        let len = n.len() as u32;
-        bufs.push(decoded(TEX_BYTES, n, len));
-    }
-    Some(bufs)
+    Some(Gathered { block, descs, texs: textures(c, pl), bufs })
 }
 
-/// The texture window: descriptor k at 64 k, sampler k at SAMPLERS + 16 k, then each texture's
-/// texels.
-fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<u8> {
+/// Each texture pair's texture and sampler.
+fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<(Tex, [u32; 4])> {
     let sets: [Option<&DescriptorSet>; 4] = std::array::from_fn(|i| c.cs_set(i));
-    let mut data = vec![0u8; TEXELS as usize];
-    for (k, &[ft, fs]) in pl.tex_pairs[..pl.tex_npairs as usize].iter().enumerate() {
-        let sampler = find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER,
+    pl.tex_pairs[..pl.tex_npairs as usize].iter().map(|&[ft, fs]| {
+        let sampler = *find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER,
             |(s, b)| s.sampler(b));
         let at = find_flat(&sets, &pl.set_base, ft);
         let tex = at.and_then(|(s, b)| s.view(b).zip(s.image(b)));
-        for (w, v) in sampler.iter().enumerate() {
-            data[(SAMPLERS + 16 * k as u32) as usize + 4 * w..][..4]
-                .copy_from_slice(&v.to_ne_bytes());
-        }
-        let put = |data: &mut Vec<u8>, words: &mut dyn Iterator<Item = u32>| {
-            for (w, v) in words.enumerate() {
-                data[64 * k + 4 * w..][..4].copy_from_slice(&v.to_ne_bytes());
-            }
-        };
         let texels = at.and_then(|(s, b)| s.buffer_view(b)).and_then(buffer_in_place);
         if let Some(d) = tex.and_then(|(v, i)| in_place(v, i)).or(texels) {
-            put(&mut data, &mut d.into_iter());
-            continue;
+            return (Tex::Desc(d), sampler);
         }
-        let Some(t) = tex.and_then(|(v, i)| generic_texture(v, i)) else { continue };
+        // Not where the sampler reads it: converted, as for a draw (texture_upload.rs).
+        let Some(t) = tex.and_then(|(v, i)| generic_texture(v, i)) else {
+            return (Tex::None, sampler);
+        };
         let offs = if t.desc.levels > 1 { t.offs } else { [0; 12] };
         let d = t.desc.pack();
-        let at = TEX_BYTES + data.len() as u32;
-        put(&mut data, &mut [at, d[0], d[1], d[2]].into_iter().chain(offs));
-        data.extend_from_slice(&t.data);
-        data.resize(data.len().next_multiple_of(256), 0);
-    }
-    data
+        let mut words = [0u32; 16];
+        words[1..4].copy_from_slice(&d);
+        words[4..].copy_from_slice(&offs);
+        (Tex::Texels(words, t.data), sampler)
+    }).collect()
 }
 
-/// Header (the program's address, groups, local size, presets, windows, group base), register
-/// presets with the group count where the program reads it, windows.
-fn build_job(pl: &Pipeline, g: [u32; 3], bufs: &[CsBuf]) -> Vec<u8> {
-    fn put(job: &mut Vec<u8>, v: u32) {
-        job.extend_from_slice(&v.to_ne_bytes());
+fn bytes(w: &[u32]) -> Vec<u8> {
+    w.iter().flat_map(|v| v.to_ne_bytes()).collect()
+}
+
+/// Writes the gathered data into the command buffer's device memory: the block's address.
+fn place(c: &mut CommandBuffer, mut g: Gathered) -> Option<u32> {
+    let a = c.arena();
+    let at = a.alloc(g.block.len() as u32 * 4, 16)?;
+    let zeros = at + ZEROS_OFF as u32;
+    for w in 0..WINDOWS {
+        let e = &mut g.block[TABLE_OFF / 4 + 2 * w..][..2];
+        if e[0] == 0 {
+            e.copy_from_slice(&[zeros, 60]);
+        }
     }
-    let mut job = Vec::new();
-    let tex = bufs.iter().any(|b| b.addr == TEX_BYTES);
-    let nregs = pl.cs_nregs + if tex { 2 } else { 0 } + 1;
-    let staged = bufs.iter().filter(|b| !b.in_place).count() as u32;
-    for v in [pl.cs_code, g[0], g[1], g[2], pl.cs_local[0], pl.cs_local[1],
-        pl.cs_local[2], nregs, staged, 0, 0, 0] {
-        put(&mut job, v);
+    for (w, d) in &g.descs {
+        let da = a.alloc(32, 16)?;
+        a.write(da, &bytes(d));
+        g.block[TABLE_OFF / 4 + 2 * w..][..2].copy_from_slice(&[da, 28]);
     }
+    let n = g.texs.len() as u32;
+    if n != 0 {
+        let tt = a.alloc(80 * n, 64)?;
+        let st = tt + 64 * n;
+        for (k, (t, s)) in g.texs.iter().enumerate() {
+            let k = k as u32;
+            a.write(st + 16 * k, &bytes(s));
+            let d = match t {
+                Tex::None => continue,
+                Tex::Desc(d) => *d,
+                Tex::Texels(d, data) => {
+                    let ta = a.alloc(data.len() as u32, 256)?;
+                    a.write(ta, data);
+                    let mut d = *d;
+                    d[0] = ta;
+                    d
+                }
+            };
+            a.write(tt + 64 * k, &bytes(&d));
+        }
+        g.block[1..3].copy_from_slice(&[tt, st]);
+    }
+    g.block[3] = at + TABLE_OFF as u32;
+    a.write(at, &bytes(&g.block));
+    Some(at)
+}
+
+/// The register writes of one run: the program, its presets, the block, the grid; the group
+/// base `wg` and size `local` of a packed program's parts.
+fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3],
+    wg: u32) -> Vec<[u32; 2]> {
+    let mut r = vec![[r!(code_base), pl.cs_code], [r!(root), root], [r!(desc_flush), 0]];
     let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
     for i in 0..pl.cs_nregs as usize {
-        let (r, mut v) = (pl.cs_regs[2 * i], pl.cs_regs[2 * i + 1]);
-        if nwg != 0 && r <= nwg && r + 2 >= nwg {
-            v = g[(nwg - r) as usize];
+        let (reg, mut v) = (pl.cs_regs[2 * i], pl.cs_regs[2 * i + 1]);
+        if nwg != 0 && reg <= nwg && reg + 2 >= nwg {
+            v = g[(nwg - reg) as usize];
         }
-        put(&mut job, r);
-        put(&mut job, v);
-    }
-    put(&mut job, ROOT);
-    put(&mut job, ROOT_BYTES);
-    if tex {
-        for (r, v) in [(TEX_DESC_BASE, TEX_BYTES), (SAMPLER_DESC_BASE, TEX_BYTES + SAMPLERS)] {
-            put(&mut job, r);
-            put(&mut job, v);
+        if reg == WG_BASE_REG {
+            v = wg;
         }
+        r.push([4 * reg, v]);
     }
-    for b in bufs.iter().filter(|b| !b.in_place) {
-        put(&mut job, b.addr);
-        put(&mut job, b.size);
-        job.extend_from_slice(b.data());
-        job.resize(job.len() + (b.padded() - b.size) as usize, 0);
-    }
-    job
+    let [lx, ly, lz] = local;
+    r.extend([[r!(compute_pc), 0], [r!(compute_groups_xy), groups[0] | groups[1] << 16],
+        [r!(compute_groups_z), groups[2]],
+        [r!(compute_local), lx | ly << 8 | lx.wrapping_mul(ly).wrapping_mul(lz) << 16]]);
+    r
 }
 
-/// The headers of the parts: a packed program runs four one-invocation workgroups along x in a
+/// The runs of a dispatch: a packed program runs four one-invocation workgroups along x in a
 /// quad, so gx / 4 groups of four, then the gx % 4 left over in one group of that size.
-fn part_headers(pl: &Pipeline, g: [u32; 3], job: &[u8]) -> Vec<[u32; HDR]> {
-    let gx = g[0];
-    let (px, rem) = if pl.cs_flags & 4 != 0 { (gx / 4, gx % 4) } else { (gx, 0) };
-    let head: [u32; HDR] =
-        std::array::from_fn(|i| u32::from_ne_bytes(job[i * 4..i * 4 + 4].try_into().unwrap()));
-    let mut hdrs = Vec::new();
+fn runs(pl: &Pipeline, g: [u32; 3], root: u32) -> Vec<Vec<[u32; 2]>> {
+    if pl.cs_flags & 4 == 0 {
+        return vec![regs(pl, g, root, g, pl.cs_local, 0)];
+    }
+    let (px, rem) = (g[0] / 4, g[0] % 4);
+    let mut v = Vec::new();
     if px != 0 {
-        let mut h = head;
-        h[1] = px;
-        hdrs.push(h);
+        v.push(regs(pl, g, root, [px, g[1], g[2]], pl.cs_local, 0));
     }
     if rem != 0 {
-        let mut h = head;
-        (h[1], h[4], h[9]) = (1, rem, px);
-        hdrs.push(h);
+        v.push(regs(pl, g, root, [1, g[1], g[2]], [rem, 1, 1], px));
     }
-    hdrs
+    v
 }
 
-/// Runs the parts one after the other, on a simulator or the device. Each answer is the buffers'
-/// bytes after the part, in job order.
-fn run_parts(direct: Option<&std::ffi::OsStr>, hdrs: &[[u32; HDR]],
-    job: &[u8], indirect: Option<&crate::hw::Indirect>) -> Vec<Option<Vec<u8>>> {
-    let part = |hdr: &[u32; HDR]| {
-        let mut p = job.to_vec();
-        for (i, w) in hdr.iter().enumerate() {
-            p[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
-        }
-        p
-    };
-    hdrs.iter()
-        .map(|h| match direct {
-            // A simulator of its own, with a ring of its own.
-            Some(d) => crate::dev::spawn(d).and_then(|mut dv| {
-                let mut r = crate::cp::Ring::new(-1, &mut dv);
-                let r = Some(&mut r).filter(|r| r.on);
-                crate::hw::run_job(&mut dv, r, &part(h), indirect)
-            }),
-            None => crate::hw::compute(&part(h), indirect),
-        })
-        .collect()
-}
-
-/// Every window as the job had it, with each byte a part changed.
-fn merge(bufs: &[CsBuf], outs: &[Option<Vec<u8>>], ran: &mut bool) -> Vec<Vec<u8>> {
-    let mut merged: Vec<Vec<u8>> = bufs.iter().map(|b| b.data().to_vec()).collect();
-    for out in outs {
-        let Some(out) = out else {
-            crate::sim::lose("compute sim failed");
-            *ran = false;
-            continue;
-        };
-        let mut at = 0;
-        for (b, m) in bufs.iter().zip(merged.iter_mut()).filter(|(b, _)| !b.in_place) {
-            if let Some(new) = out.get(at..at + b.size as usize) {
-                for ((t, o), m) in new.iter().zip(b.data()).zip(m.iter_mut()) {
-                    if t != o {
-                        *m = *t;
-                    }
-                }
-            }
-            at += b.size as usize;
-        }
+/// One run on `gpu`: its registers, the start, the wait; whether it finished cleanly.
+pub fn run(gpu: &mut dyn Gpu, regs: &[[u32; 2]]) -> bool {
+    for &[o, v] in regs {
+        gpu.reg(o, v);
     }
-    for (b, m) in bufs.iter().zip(merged.iter_mut()).filter(|(b, _)| b.in_place) {
-        *m = b.data().to_vec();
-    }
-    merged
+    gpu.reg(r!(compute_ctrl), 1);
+    let st = gpu.wait(r!(compute_ctrl), 1, 1);
+    st & 1 != 0 && st & 8 == 0
 }
 
 entrypoint! {
@@ -298,13 +237,6 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdDispatchIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
         offset: VkDeviceSize) {
-        // The command processor reads the counts; a packed program splits them on the host.
-        let packed = c.cs_pipeline().is_some_and(|p| p.cs_flags & 4 != 0);
-        let addr = buffer.and_then(|b| Some(b.memory()?.gpu).filter(|&g| g != 0)
-            .map(|g| g + (b.offset + offset) as u32));
-        if let Some(addr) = addr.filter(|_| !packed && crate::sim::cp_on()) {
-            return run(c, [1; 3], Some(addr));
-        }
         for d in crate::draw::indirect::<VkDispatchIndirectCommand>(buffer, offset, 1, 0) {
             dispatch(c, d.x, d.y, d.z);
         }
@@ -312,37 +244,33 @@ entrypoint! {
 }
 
 fn dispatch(c: &mut CommandBuffer, gx: u32, gy: u32, gz: u32) {
-    if gx != 0 && gy != 0 && gz != 0 {
-        run(c, [gx, gy, gz], None);
-    }
-}
-
-/// A dispatch of `g` groups, or of the counts at `indirect` in device memory.
-fn run(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
-    let direct = std::env::var_os("BORGVK_SIM_DIRECT").filter(|d| !d.is_empty());
     let Some(pl) = c.cs_pipeline().filter(|p| p.cs_ok && p.cs_code != 0) else { return };
-    if direct.is_none() && !crate::hw::enabled() {
+    let pl: *const Pipeline = pl;
+    // The pipeline stays alive while the command buffer runs.
+    let pl = unsafe { &*pl };
+    let g = [gx, gy, gz];
+    if gx == 0 || gy == 0 || gz == 0 {
         return;
     }
-    let Some(bufs) = gather(c, pl) else { return };
-    let job = build_job(pl, g, &bufs);
-    // NumWorkGroups' presets (build_job) take the counts too.
-    let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
-    let indirect = indirect.map(|addr| crate::hw::Indirect { addr, regs: (0..pl.cs_nregs as usize)
-        .map(|i| pl.cs_regs[2 * i]).filter(|&r| nwg != 0 && r <= nwg && r + 2 >= nwg)
-        .map(|r| (r, nwg - r)).collect() });
-    let mut ran = true;
-    let outs = run_parts(direct.as_deref(), &part_headers(pl, g, &job), &job, indirect.as_ref());
-    let merged = merge(&bufs, &outs, &mut ran);
-    if borgvk_corpus_on() {
-        let out = merged.iter().zip(&bufs).fold(hash(BORGVK_CORPUS_SEED as u64, &[ran as u8]),
-            |h, (m, b)| hash(h, &m[..b.size as usize]));
-        // The program by its words, not where it is.
-        let words: Vec<u8> =
-            pl.cs_words[..pl.cs_nwords as usize].iter().flat_map(|w| w.to_ne_bytes()).collect();
-        borgvk_corpus_log(b'D' as _, hash(hash(BORGVK_CORPUS_SEED as u64, &words), &job[4..]), out);
+    let Some(gathered) = gather(c, pl) else { return };
+    let bufs = gathered.bufs.clone();
+    let Some(root) = place(c, gathered) else {
+        crate::sim::lose("compute: device memory is out");
+        return;
+    };
+    let runs = runs(pl, g, root);
+    let ran = crate::sim::on_gpu(|gpu| runs.iter().all(|r| run(gpu, r)));
+    match ran {
+        Some(true) => c.dispatched = true,
+        Some(false) => crate::sim::lose("compute dispatch failed"),
+        None => return,
     }
-    if ran {
-        c.dispatched = true;
+    if borgvk_corpus_on() {
+        let out = bufs.iter().fold(hash(BORGVK_CORPUS_SEED as u64, &[ran.is_some() as u8]),
+            |h, &(p, n)| hash(h, unsafe { std::slice::from_raw_parts(p, n as usize) }));
+        // The program by its words, not where it is.
+        let words: Vec<u8> = bytes(&pl.cs_words[..pl.cs_nwords as usize]);
+        let key = hash(hash(BORGVK_CORPUS_SEED as u64, &words), &bytes(&[gx, gy, gz]));
+        borgvk_corpus_log(b'D' as _, hash(key, &bytes(&c.pc)), out);
     }
 }
