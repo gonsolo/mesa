@@ -86,8 +86,39 @@ fn size(i: &VkImageCreateInfo, tiling: VkImageTiling) -> u64 {
     match crate::texels::planes(i.format, tiling, i.usage, i.flags) {
         Some(p) => crate::texels::tiled_layout(Shape { levels: s.levels.max(1), ..s },
             i.format, p).size(),
-        None => s.size(blocks(i.format)),
+        None => {
+            let n = s.size(blocks(i.format));
+            let Some(d) = decoded_format(i.format) else { return n };
+            let t = crate::texels::tiled_layout(Shape { levels: s.levels.max(1), ..s }, d,
+                crate::texels::Planes::Color);
+            n.next_multiple_of(256) + t.size()
+        }
     }
+}
+
+/// The format an ETC2 or EAC image's texels are decoded to for the texture unit, tiled after its
+/// blocks; sRGB views read it as R8G8B8A8_SRGB.
+pub fn decoded_format(f: VkFormat) -> Option<VkFormat> {
+    Some(match f {
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK..=VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK =>
+            VK_FORMAT_R8G8B8A8_UNORM,
+        VK_FORMAT_EAC_R11_UNORM_BLOCK => VK_FORMAT_R16_UNORM,
+        VK_FORMAT_EAC_R11_SNORM_BLOCK => VK_FORMAT_R16_SNORM,
+        VK_FORMAT_EAC_R11G11_UNORM_BLOCK => VK_FORMAT_R16G16_UNORM,
+        VK_FORMAT_EAC_R11G11_SNORM_BLOCK => VK_FORMAT_R16G16_SNORM,
+        _ => return None,
+    })
+}
+
+/// An ETC2 or EAC image's decoded copy as an image of its own.
+pub fn decoded(img: &Image) -> Option<Image> {
+    let d = decoded_format(img.vk.format)?;
+    let off = shape(img).size(blocks(img.vk.format)).next_multiple_of(256);
+    let mut i = unsafe { std::ptr::read(img) };
+    (i.offset, i.size) = (img.offset + off, img.size.checked_sub(off)?);
+    (i.vk.format, i.vk.tiling, i.vk.create_flags) = (d, VK_IMAGE_TILING_OPTIMAL, 0);
+    i.vk.usage = (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) as u64;
+    Some(i)
 }
 
 /// The modifier an image of `info` with DRM format modifier tiling is laid out in: the first of

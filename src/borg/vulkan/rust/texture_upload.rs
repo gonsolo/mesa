@@ -221,6 +221,16 @@ fn swizzle(view: &vk_image_view, fsw: [u32; 4]) -> [u32; 4] {
 /// The descriptor of a view the sampler reads where it is: a tiled colour image of one sample
 /// in device memory, in a format it takes unconverted.
 pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
+    if let Some(d) = crate::image::decoded(img) {
+        // An ETC2 or EAC view reads the decoded copy.
+        let mut v = *view;
+        v.format = match view.format {
+            f if crate::image::decoded_format(f).is_none() => return None,
+            f if fmt::is_srgb(fmt::pipe(f)) => VK_FORMAT_R8G8B8A8_SRGB,
+            _ => d.vk.format,
+        };
+        return in_place(&v, &d);
+    }
     let gpu = img.memory()?.gpu;
     if gpu == 0 || img.vk.samples > 1 || !img.backed() {
         return None;

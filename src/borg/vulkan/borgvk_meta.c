@@ -5,6 +5,7 @@
 #include "borgvk_meta.h"
 #include "borg_nir_passes.h"
 #include "nir_builder.h"
+#include "vk_texcompress_etc2.h"
 
 static nir_builder
 init(mesa_shader_stage stage, const char *name)
@@ -74,5 +75,47 @@ borgvk_meta_fill_fs(void)
 {
    nir_builder b = init(MESA_SHADER_FRAGMENT, "borgvk_meta_fill");
    output(&b, pushed(&b, 4, 0), FRAG_RESULT_DATA0, nir_type_uint32);
+   return b.shader;
+}
+
+/* Bitfield extracts as shifts: borgc has none. */
+static bool
+lower_bfe(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   if (alu->op != nir_op_ubfe && alu->op != nir_op_ibfe)
+      return false;
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *v = nir_ssa_for_alu_src(b, alu, 0), *off = nir_ssa_for_alu_src(b, alu, 1);
+   nir_def *bits = nir_ssa_for_alu_src(b, alu, 2);
+   nir_def *up = nir_ishl(b, v, nir_isub(b, nir_isub_imm(b, 32, off), bits));
+   nir_def *down = nir_isub_imm(b, 32, bits);
+   nir_def *r = alu->op == nir_op_ubfe ? nir_ushr(b, up, down) : nir_ishr(b, up, down);
+   nir_def_replace(&alu->def, r);
+   return true;
+}
+
+/* The texel of an ETC2 or EAC level at the fragment, decoded: its block from memory (pushed:
+ * the level's address and the bytes of a row of blocks). */
+struct nir_shader *
+borgvk_meta_etc2_fs(uint32_t format)
+{
+   nir_builder b = init(MESA_SHADER_FRAGMENT, "borgvk_meta_etc2");
+   const bool wide = (format >= VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK &&
+                      format <= VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK) ||
+                     format >= VK_FORMAT_EAC_R11G11_UNORM_BLOCK;
+   nir_def *p = pushed(&b, 2, 0);
+   nir_def *fc = nir_load_frag_coord(&b);
+   nir_def *x = nir_f2u32(&b, nir_channel(&b, fc, 0)), *y = nir_f2u32(&b, nir_channel(&b, fc, 1));
+   nir_def *row = nir_imul(&b, nir_ushr_imm(&b, y, 2), nir_channel(&b, p, 1));
+   nir_def *col = nir_imul_imm(&b, nir_ushr_imm(&b, x, 2), wide ? 16 : 8);
+   nir_def *at = nir_iadd(&b, nir_channel(&b, p, 0), nir_iadd(&b, row, col));
+   nir_def *w[4];
+   for (unsigned i = 0; i < 4; i++)
+      w[i] = i >= (wide ? 4 : 2) ? nir_imm_int(&b, 0)
+             : nir_load_global(&b, 1, 32, nir_iadd_imm(&b, at, 4 * i), .align_mul = 4);
+   nir_def *pixel = nir_vec2(&b, nir_iand_imm(&b, x, 3), nir_iand_imm(&b, y, 3));
+   nir_def *c = vk_texcompress_etc2_decode(&b, nir_vec(&b, w, 4), pixel, nir_imm_int(&b, format));
+   output(&b, c, FRAG_RESULT_DATA0, nir_type_float32);
+   nir_shader_alu_pass(b.shader, lower_bfe, nir_metadata_control_flow, NULL);
    return b.shader;
 }

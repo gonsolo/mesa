@@ -25,6 +25,7 @@ mod dispatch;
 mod draw;
 mod drm;
 mod engine;
+mod etc2;
 mod entrypoint;
 mod event;
 mod fmt;

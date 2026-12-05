@@ -297,6 +297,13 @@ fn copy_images(src: &Image, dst: &Image, regions: &[Region]) {
     for (r, _) in regions.iter().zip(&copies).filter(|(_, c)| !ran || c.is_none()) {
         copy_image(src, dst, r);
     }
+    // The extent is in the source's texels: in blocks of the destination's.
+    let (sb, db) = (blocks(src.vk.format), blocks(dst.vk.format));
+    for r in regions {
+        let e = [r.extent[0].div_ceil(sb.bw) * db.bw, r.extent[1].div_ceil(sb.bh) * db.bh,
+            r.extent[2]];
+        decode(dst, &r.dst, r.dst_offset, e);
+    }
 }
 
 entrypoint! {
@@ -378,6 +385,21 @@ fn buffer_image(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) 
     }
 }
 
+/// What copies wrote into an ETC2 or EAC image, decoded for the texture unit.
+fn decode(img: &Image, sub: &Sub, offset: [i32; 3], extent: [u32; 3]) {
+    if crate::image::decoded_format(img.vk.format).is_none() {
+        return;
+    }
+    let [x, y, z] = offset.map(|o| o.max(0) as u32);
+    let (first, n) = if img.vk.image_type == VK_IMAGE_TYPE_3D { (z, extent[2].max(1)) }
+        else { (sub.layer, layers(&img.vk, sub)) };
+    if !crate::etc2::decode(img, sub.level, first, n,
+        [x, y, x.saturating_add(extent[0]), y.saturating_add(extent[1])]) {
+        crate::util::log(crate::util::MESA_LOG_WARN,
+            "borgvk: an ETC2 or EAC region was not decoded".into());
+    }
+}
+
 /// The engine's texel size for `bs`-byte blocks between two sides: a power of two up to 16, or
 /// for two linear sides the largest of 4, 2 and 1 that divides `bs`; and the width it multiplies.
 fn engine_texels(bs: u32, linear: bool) -> Option<(u32, u32)> {
@@ -433,6 +455,9 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
         for r in cpu {
             buffer_image(img, buf, r, to_buffer);
         }
+    }
+    for r in regions.iter().filter(|_| !to_buffer) {
+        decode(img, &r.sub, r.offset, r.extent);
     }
     if to_buffer && crate::hw::enabled() && regions.len() == 1 && regions[0].offset == [0; 3] {
         let r = &regions[0];

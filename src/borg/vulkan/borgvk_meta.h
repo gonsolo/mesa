@@ -18,6 +18,7 @@ extern "C" {
 struct nir_shader *borgvk_meta_rect_vs(void);
 struct nir_shader *borgvk_meta_blit_fs(bool is3d, uint32_t out_type);
 struct nir_shader *borgvk_meta_fill_fs(void);
+struct nir_shader *borgvk_meta_etc2_fs(uint32_t format);
 
 #ifdef __cplusplus
 }

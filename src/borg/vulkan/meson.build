@@ -241,7 +241,7 @@ borgvk_rs_deps = []
 if with_borgc
   borgvk_rs_args += ['--cfg', 'borgc']
   borgvk_rs_link += [libborgc_rs, static_library('borgvk_meta', files('borgvk_meta.c'),
-    dependencies : [idep_borg_nir_passes, idep_nir],
+    dependencies : [idep_borg_nir_passes, idep_nir, idep_vulkan_runtime],
     gnu_symbol_visibility : 'hidden')]
   borgvk_rs_deps += [idep_compiler_rs]
 endif

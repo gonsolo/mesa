@@ -18,6 +18,8 @@ pub enum Kind {
     Blit { is3d: bool, out: u32 },
     /// The pushed words into a raw attachment.
     Fill,
+    /// The texel of an ETC2 or EAC level (a VkFormat) at the fragment.
+    Etc2(u32),
 }
 
 /// A kernel's vertex and fragment shader, compiled with the fragment options `opt`.
@@ -80,9 +82,10 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
         match kind {
             Kind::Blit { is3d, out } => borgvk_meta_blit_fs(is3d, out),
             Kind::Fill => borgvk_meta_fill_fs(),
+            Kind::Etc2(f) => borgvk_meta_etc2_fs(f),
         }
     };
-    let no_flatten = false;
+    let no_flatten = matches!(kind, Kind::Etc2(_));
     let ((vs, _), (fs, spills)) =
         (compile(unsafe { borgvk_meta_rect_vs() }, 0, false)?, compile(fs, opt, no_flatten)?);
     let code = upload(&vs, &fs)?;
@@ -152,7 +155,9 @@ mod tests {
     #[cfg(borgc)]
     #[test]
     fn kernels_compile() {
-        for kind in [Kind::Fill, Kind::Blit { is3d: false, out: nir_type_float32 as u32 },
+        for kind in [Kind::Fill, Kind::Etc2(VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK),
+            Kind::Etc2(VK_FORMAT_EAC_R11G11_SNORM_BLOCK),
+            Kind::Blit { is3d: false, out: nir_type_float32 as u32 },
             Kind::Blit { is3d: true, out: nir_type_uint32 as u32 }] {
             let k = kernel(kind, 0).unwrap();
             assert!(k.code.iter().all(|c| c.n > 0));
