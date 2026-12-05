@@ -325,8 +325,14 @@ entrypoint! {
 }
 
 entrypoint! {
-    fn borgvk_InvalidateMappedMemoryRanges(_device: VkDevice, _count: u32,
-        _ranges: *const VkMappedMemoryRange) -> VkResult {
+    fn borgvk_InvalidateMappedMemoryRanges(_device: VkDevice, count: u32,
+        ranges: *const VkMappedMemoryRange) -> VkResult {
+        // What Borg wrote there comes from the board.
+        for r in unsafe { crate::entrypoint::slice(ranges, count) } {
+            let Some(m) = (unsafe { r.memory.get() }).filter(|m| m.gpu != 0) else { continue };
+            let n = if r.size == u64::MAX { m.size as u64 - r.offset } else { r.size };
+            crate::heap::get().inspect(|h| h.access(m.gpu + r.offset as u32, n as usize));
+        }
         VK_SUCCESS
     }
 }

@@ -149,6 +149,17 @@ fn upload(d: &mut crate::dev::Dev, gpu: u32, run: &[u8]) {
     }
 }
 
+/// The board's bytes `got` into the host's, but for those the host changed since the board had
+/// them (`copy`): Borg and the host write different bytes between two waits.
+fn merge(host: &mut [u8], copy: &mut [u8], got: &[u8]) {
+    for ((h, c), g) in host.iter_mut().zip(copy.iter_mut()).zip(got) {
+        if *h == *c {
+            *h = *g;
+        }
+        *c = *g;
+    }
+}
+
 fn bit(v: &[u64], p: usize) -> bool {
     v[p / PAGE / 64] >> (p / PAGE % 64) & 1 != 0
 }
@@ -266,6 +277,14 @@ impl Heap {
             }
             missed
         };
+        // A stale page the host changed: Borg's writes come first, the host's stay on top.
+        for (off, len) in self.used() {
+            if (off..off + len).step_by(PAGE).any(|p| bit(&b.stale, p)) {
+                let merge: Vec<bool> = (off..off + len).step_by(PAGE)
+                    .map(|p| bit(&b.stale, p) && changed(&b, p)).collect();
+                self.fetch(d, &mut b, off, len, |_, p| merge[(p - off) / PAGE]);
+            }
+        }
         for (off, len) in self.used() {
             let mut p = off;
             while p < off + len {
@@ -288,8 +307,8 @@ impl Heap {
         b.wrote.iter_mut().for_each(|w| *w = 0);
     }
 
-    /// After a job on the board: the allocated pages Borg wrote, into the heap and the copy where
-    /// the host reads them, else marked stale.
+    /// After a job on the board: the allocated pages Borg wrote are stale, fetched only when the
+    /// host reads them (`host_sync`, `touch`, `access`), as a PCIe BAR is.
     pub fn from_board(&self, d: &mut crate::dev::Dev) {
         let Some(b) = &self.board else { return };
         let mut b = b.lock().unwrap_or_else(|e| e.into_inner());
@@ -299,11 +318,29 @@ impl Heap {
             bits[page / 8] >> (page % 8) & 1 != 0
         };
         for (off, len) in self.used() {
-            let stale: Vec<usize> = (off..off + len).step_by(PAGE)
-                .filter(|&p| dirty(p) && !bit(&b.mirror, p)).collect();
-            stale.into_iter().for_each(|p| set(&mut b.stale, p, true));
-            self.fetch(d, &mut b, off, len, |b, p| dirty(p) && bit(&b.mirror, p));
+            (off..off + len).step_by(PAGE).filter(|&p| dirty(p))
+                .for_each(|p| set(&mut b.stale, p, true));
         }
+    }
+
+    /// The host may read what Borg wrote (a wait for the GPU returned): the stale pages it maps
+    /// come from the board.
+    pub fn host_sync(&self) {
+        let Some(board) = &self.board else { return };
+        let any = {
+            let b = board.lock().unwrap_or_else(|e| e.into_inner());
+            b.stale.iter().zip(&b.mirror).any(|(s, m)| s & m != 0)
+        };
+        if !any {
+            return;
+        }
+        let _s = crate::stats::Span::new(crate::stats::Kind::Fetch);
+        crate::dev::with(|d| {
+            let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
+            for (off, len) in self.used() {
+                self.fetch(d, &mut b, off, len, |b, p| bit(&b.stale, p) && bit(&b.mirror, p));
+            }
+        });
     }
 
     /// The pages of `off..off + len` that `want`, from the board into the heap and the copy, in
@@ -323,14 +360,13 @@ impl Heap {
                 runs.push((start, p - start));
             }
         }
-        let mut reads: Vec<(u32, &mut [u8])> = runs
-            .iter()
-            .map(|&(s, n)| (BORG_DEVICE_BASE + s as u32,
-                unsafe { std::slice::from_raw_parts_mut(self.base.add(s), n) }))
-            .collect();
+        let mut got: Vec<Vec<u8>> = runs.iter().map(|&(_, n)| vec![0u8; n]).collect();
+        let mut reads: Vec<(u32, &mut [u8])> = runs.iter().zip(got.iter_mut())
+            .map(|(&(s, _), g)| (BORG_DEVICE_BASE + s as u32, &mut g[..])).collect();
         d.mem_reads(&mut reads);
-        for &(s, n) in &runs {
-            unsafe { std::ptr::copy_nonoverlapping(self.base.add(s), b.copy.add(s), n) };
+        for (&(s, n), g) in runs.iter().zip(&got) {
+            merge(unsafe { std::slice::from_raw_parts_mut(self.base.add(s), n) },
+                unsafe { std::slice::from_raw_parts_mut(b.copy.add(s), n) }, g);
             (s..s + n).step_by(PAGE).for_each(|q| {
                 set(&mut b.sent, q, true);
                 set(&mut b.stale, q, false);
@@ -448,6 +484,13 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hosts_writes_stay_on_borgs() {
+        let (mut host, mut copy) = ([1u8, 9, 3, 4], [1u8, 2, 3, 4]);
+        merge(&mut host, &mut copy, &[5, 6, 3, 8]);
+        assert_eq!((host, copy), ([5, 9, 3, 8], [5, 6, 3, 8]));
+    }
 
     #[test]
     fn pages_are_reused_and_coalesce() {

@@ -69,6 +69,9 @@ unsafe extern "C" fn wait_many(
     loop {
         let n = waits.iter().filter(|w| unsafe { get(w.sync).signaled }).count();
         if if any { n > 0 } else { n == waits.len() } {
+            drop(g);
+            // The host may now read what the GPU wrote.
+            crate::heap::get().inspect(|h| h.host_sync());
             return VK_SUCCESS;
         }
         if abs_timeout == u64::MAX {
