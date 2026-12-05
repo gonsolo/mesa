@@ -59,22 +59,8 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
         }
         t = target.next;
     }
-    let b = blocks(img.vk.format);
-    if b.bw != 1 || b.bh != 1 {
-        return view;
-    }
-    let level = v.base_mip_level;
-    let (off, plane1) = match crate::texels::tiled_of(img) {
-        Some((t, _)) => {
-            let (layer, z) = if img.vk.image_type == VK_IMAGE_TYPE_3D { (0, v.base_array_layer) }
-                else { (v.base_array_layer, 0) };
-            let off = t.texel(0, level, layer, [0, 0, z], 0);
-            (off, if t.planes[1].bs != 0 { t.texel(1, level, layer,
-                [0, 0, z], 0) - off } else { 0 })
-        }
-        None => (shape(img).level_offset(level, v.base_array_layer,
-            Blocks { bw: 1, bh: 1, bd: 1, ..b }).0, 0),
-    };
+    let Some(image) = at_level(img, v.base_mip_level, v.base_array_layer, v.format)
+        else { return view };
     let alloc = unsafe { &(*c.vk.pool).alloc };
     let p = unsafe { vk_alloc(alloc, size_of::<Target>(), align_of::<Target>(),
         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT) }.cast::<Target>();
@@ -83,21 +69,40 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
             c"render.rs".as_ptr(), line!() as i32) };
         return view;
     }
-    unsafe { p.write(Target { next: c.targets, orig: view, image: std::ptr::read(img),
-        view: std::ptr::read(v) }) };
+    unsafe { p.write(Target { next: c.targets, orig: view, image, view: std::ptr::read(v) }) };
     let t = unsafe { &mut *p };
-    let i = &mut t.image;
+    t.view.image = &mut t.image.vk;
+    (t.view.base_mip_level, t.view.base_array_layer) = (0, 0);
+    c.targets = p;
+    &mut t.view
+}
+
+/// One level and layer (a 3D image's slice) of `img` as the single-level, single-layer image of
+/// `format` placed there.
+pub fn at_level(img: &Image, level: u32, layer: u32, format: VkFormat) -> Option<Image> {
+    let b = blocks(img.vk.format);
+    if b.bw != 1 || b.bh != 1 {
+        return None;
+    }
+    let (off, plane1) = match crate::texels::tiled_of(img) {
+        Some((t, _)) => {
+            let (layer, z) = if img.vk.image_type == VK_IMAGE_TYPE_3D { (0, layer) }
+                else { (layer, 0) };
+            let off = t.texel(0, level, layer, [0, 0, z], 0);
+            (off, if t.planes[1].bs != 0 { t.texel(1, level, layer,
+                [0, 0, z], 0) - off } else { 0 })
+        }
+        None => (shape(img).level_offset(level, layer, Blocks { bw: 1, bh: 1, bd: 1, ..b }).0, 0),
+    };
+    let mut i = unsafe { std::ptr::read(img) };
     (i.offset, i.plane1) = (i.offset + off, plane1);
     i.size = img.size.saturating_sub(off);
     i.vk.extent.width = img.vk.extent.width.checked_shr(level).unwrap_or(0).max(1);
     i.vk.extent.height = img.vk.extent.height.checked_shr(level).unwrap_or(0).max(1);
     (i.vk.mip_levels, i.vk.array_layers, i.vk.extent.depth, i.vk.image_type) =
         (1, 1, 1, VK_IMAGE_TYPE_2D);
-    i.vk.format = v.format;
-    t.view.image = &mut t.image.vk;
-    (t.view.base_mip_level, t.view.base_array_layer) = (0, 0);
-    c.targets = p;
-    &mut t.view
+    i.vk.format = format;
+    Some(i)
 }
 
 /// A load op's clear: on Borg where that pays, else on the CPU.
