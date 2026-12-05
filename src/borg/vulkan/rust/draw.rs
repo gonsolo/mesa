@@ -195,6 +195,10 @@ pub fn flush_draws(c: &mut CommandBuffer) {
         (rec.live, rec.first) = (false, rec.cur);
     } else {
         run(&r);
+        // What a batch built at submit wrote is read only while it runs.
+        if let Some(m) = c.mem.as_mut() {
+            m.run.reset();
+        }
     }
 }
 
