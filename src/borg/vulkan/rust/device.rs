@@ -306,8 +306,9 @@ entrypoint! {
         vk_device_dispatch_table_from_entrypoints(&mut dt, &vk_common_device_entrypoints, false);
 
         // Replay of a recorded queue: borgvk's own entry points, no-ops for the rest.
-        vk_device_dispatch_table_from_entrypoints(&mut d.cmd_dispatch,
-            &borgvk_device_entrypoints, true);
+        let mut replay = borgvk_device_entrypoints;
+        crate::queue::host_steps(&mut replay);
+        vk_device_dispatch_table_from_entrypoints(&mut d.cmd_dispatch, &replay, true);
         let cd = &mut d.cmd_dispatch;
         cd.CmdExecuteCommands = Some(crate::record::replay_execute_commands);
         // Dynamic state goes to the command buffer's vk_dynamic_graphics_state, which draws read.

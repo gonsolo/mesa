@@ -854,7 +854,9 @@ impl Builder {
             }
             &Cmd::Occ(on, off) => {
                 self.occ = (on, off);
-                g.op(&[OCC_BEGIN]);
+                if on {
+                    g.op(&[OCC_BEGIN, off]);
+                }
                 g.reg(r!(occ_ctrl), if on { 3 } else { 0 });
             }
             &Cmd::Bias(k, s) => self.bias = [k, s],
@@ -1089,6 +1091,67 @@ impl Prog {
         self.put(w);
     }
 
+    /// The program as command processor words: registers as REGS, each render as RUN_PASS, each
+    /// occlusion count added to its query's word. Its memory words are the host's (`write_mem`).
+    pub fn stream(&self) -> Vec<u32> {
+        let b = self.buf.as_slice();
+        let w = |i: usize| le32(&b[4 * i..]);
+        let (mut out, mut regs) = (crate::cp::Words::default(), Vec::new());
+        let (mut i, mut list) = (0, 0);
+        while 4 * i < b.len() {
+            match w(i) {
+                MEM => i += 3 + w(i + 2) as usize,
+                // RUN_PASS writes RENDER_LIST, and 0 after the pass.
+                REG if w(i + 1) == r!(render_list) => {
+                    list = w(i + 2);
+                    i += 3;
+                }
+                REG => {
+                    regs.push([w(i + 1), w(i + 2)]);
+                    i += 3;
+                }
+                TILES => {
+                    out.regs(&std::mem::take(&mut regs));
+                    out.run_pass(list, w(i + 3).max(1), w(i + 4).max(1),
+                        [w(i + 5), w(i + 6), w(i + 7), w(i + 8)]);
+                    i += 9;
+                }
+                OCC_BEGIN => i += 2,
+                _ => {
+                    out.regs(&std::mem::take(&mut regs));
+                    out.write_reg(w(i + 1), r!(occ_count), true);
+                    regs.push([r!(occ_ctrl), 3]);
+                    i += 2;
+                }
+            }
+        }
+        out.regs(&regs);
+        out.0
+    }
+
+    /// The memory words the program writes, on `g`; whether there are any.
+    pub fn write_mem(&self, g: Option<&mut dyn Gpu>) -> bool {
+        let b = self.buf.as_slice();
+        let w = |i: usize| le32(&b[4 * i..]);
+        let (mut i, mut any, mut g) = (0, false, g);
+        while 4 * i < b.len() {
+            match w(i) {
+                MEM => {
+                    let (a, m) = (w(i + 1), w(i + 2) as usize);
+                    if let Some(g) = g.as_deref_mut() {
+                        (0..m).for_each(|j| g.mem(a + 4 * j as u32, w(i + 3 + j)));
+                    }
+                    any = true;
+                    i += 3 + m;
+                }
+                TILES => i += 9,
+                REG => i += 3,
+                _ => i += 2,
+            }
+        }
+        any
+    }
+
     /// Replays on `g`: each occlusion count's word and the count.
     pub fn run(&self, g: &mut dyn Gpu) -> Vec<(u32, u32)> {
         let b = self.buf.as_slice();
@@ -1153,7 +1216,7 @@ impl Prog {
                 }
                 OCC_BEGIN => {
                     occ = 0;
-                    i += 1;
+                    i += 2;
                 }
                 _ => {
                     occ = occ.wrapping_add(g.read(r!(occ_count)));
@@ -1265,6 +1328,26 @@ mod tests {
     fn words_pad_with_zeros() {
         assert_eq!(word(&[1, 2, 3, 4, 5], 0), 0x0403_0201);
         assert_eq!(word(&[1, 2, 3, 4, 5], 4), 5);
+    }
+
+    #[test]
+    fn a_program_as_command_processor_words() {
+        let mut p = Prog { buf: unsafe { VkBuf::new(std::ptr::null()) }, at: 0, run: Vec::new(),
+            ok: true };
+        p.mem(0x100, 7);
+        p.reg(r!(seq_fb_base), 5);
+        p.reg(r!(render_list), 0x2000);
+        p.op(&[OCC_BEGIN, 0x3000]);
+        p.op(&[TILES, 16, 8, 4, 0, 0, 0, 16, 8]);
+        p.reg(r!(render_list), 0);
+        p.op(&[OCC, 0x3000]);
+        p.end_mem();
+        let (regs, pass, add) = (crate::cp::REGS, crate::cp::RUN_PASS, crate::cp::WRITE_MEM);
+        assert_eq!(p.stream(), [regs | 3 << 16, 1, r!(seq_fb_base), 5,
+            pass | 4 << 16, 0x2000, 4 | 1 << 16, 0, 16 | 8 << 16,
+            add | 6 << 8 | 2 << 16, 0x3000, r!(occ_count),
+            regs | 3 << 16, 1, r!(occ_ctrl), 3]);
+        assert!(p.write_mem(None));
     }
 
     #[test]

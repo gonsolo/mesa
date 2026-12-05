@@ -103,6 +103,7 @@ fn target_view(c: &mut CommandBuffer, view: Option<&vk_image_view>) -> *mut vk_i
 /// A load op's clear: on Borg where that pays, else on the CPU.
 fn load_clear(c: &mut CommandBuffer, view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, layers: u32) {
+    crate::sim::cp_finish();
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
     let area = c.render_area;
     if !crate::clear::on_gpu(view, aspect, value, area, 0, layers, alloc, c.arena()) {
@@ -131,6 +132,7 @@ pub struct LoadClear {
 impl LoadClear {
     /// On Borg when the cleared attachments are in device memory, else on the CPU.
     pub fn run(&self, arena: &mut Arena) {
+        crate::sim::cp_finish();
         if !self.on_gpu(arena) {
             for a in &self.atts {
                 clear_rect(unsafe { &*a.view }, a.aspect, &a.value, self.rect, 0, 1);
@@ -352,6 +354,7 @@ entrypoint! {
         for i in 0..c.color_attachment_count as usize {
             let (Some(v), Some(r)) = (c.color_view(i), c.resolve_view(i)) else { continue };
             let (Some(src), Some(dst)) = (v.image(), r.image()) else { continue };
+            crate::sim::cp_finish();
             let region = Region {
                 src: layers(v, c.layer_count),
                 src_offset: at,

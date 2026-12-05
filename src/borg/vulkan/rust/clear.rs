@@ -181,6 +181,7 @@ fn discard_cleared(image: &Image, view: &vk_image_view, aspect: VkImageAspectFla
 
 pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
+    crate::sim::cp_finish();
     let Some(image) = view.image() else { return };
     discard_cleared(image, view, aspect, rect, base_layer, layers);
     let Some((t, pf)) = mapped(image) else { return };

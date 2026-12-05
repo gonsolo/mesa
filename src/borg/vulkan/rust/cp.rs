@@ -173,11 +173,10 @@ impl Ring {
         true
     }
 
-    /// Fences the pending commands, starts them and waits once for the fence: false when the CP
-    /// stopped on an error.
-    pub fn finish(&mut self, g: &mut dyn Gpu) -> bool {
+    /// Fences the pending commands and starts them; false when there are none.
+    pub fn kick(&mut self, g: &mut dyn Gpu) -> bool {
         if self.pending == 0 {
-            return true;
+            return false;
         }
         self.seq = self.seq.wrapping_add(1).max(1);
         let mut w = Words::default();
@@ -185,19 +184,35 @@ impl Ring {
         self.push(&w.0);
         self.pending = 0;
         g.reg(r!(cp_tail), self.gpu + 4 * self.tail);
-        let ok = loop {
-            if g.fence(self.fence(), self.seq) {
-                break true;
+        true
+    }
+
+    /// One bounded wait for the kicked commands: whether they finished, and false in it when the
+    /// CP stopped on an error.
+    pub fn poll(&mut self, g: &mut dyn Gpu) -> Option<bool> {
+        if g.fence(self.fence(), self.seq) {
+            g.reg(r!(irq_status), 1);
+            return Some(true);
+        }
+        let st = g.read(r!(irq_status));
+        if st & 2 == 0 {
+            return None;
+        }
+        crate::sim::lose(&format!("the command processor stopped: {st:#x}"));
+        g.reg(r!(cp_base), self.gpu);
+        self.tail = 0;
+        Some(false)
+    }
+
+    /// Kicks the pending commands and waits for them: false when the CP stopped on an error.
+    pub fn finish(&mut self, g: &mut dyn Gpu) -> bool {
+        if !self.kick(g) {
+            return true;
+        }
+        loop {
+            if let Some(ok) = self.poll(g) {
+                return ok;
             }
-            let st = g.read(r!(irq_status));
-            if st & 2 != 0 {
-                crate::sim::lose(&format!("the command processor stopped: {st:#x}"));
-                g.reg(r!(cp_base), self.gpu);
-                self.tail = 0;
-                break false;
-            }
-        };
-        g.reg(r!(irq_status), 1);
-        ok
+        }
     }
 }

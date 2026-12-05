@@ -614,16 +614,26 @@ fn finish(s: &mut Server) -> bool {
         true
     } else if s.hw {
         use crate::stats::{Kind, Span};
+        let heap = crate::heap::get();
+        crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let sp = Span::new(Kind::Up);
         crate::dev::with(|d| {
-            let heap = crate::heap::get();
-            crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let s = Span::new(Kind::Up);
             heap.inspect(|h| h.to_board(d));
-            drop(s);
-            let s = Span::new(Kind::Run);
-            let ok = r.finish(d);
-            drop(s);
-            let _s = Span::new(Kind::Fetch);
+            r.kick(d);
+        });
+        drop(sp);
+        // The device is free between polls: a host event the ring waits for gets through.
+        let sp = Span::new(Kind::Run);
+        let ok = loop {
+            match crate::dev::with(|d| r.poll(d).or(Some(false).filter(|_| !d.ok))) {
+                Some(None) => continue,
+                Some(Some(ok)) => break ok,
+                None => break false,
+            }
+        };
+        drop(sp);
+        let _s = Span::new(Kind::Fetch);
+        crate::dev::with(|d| {
             heap.inspect(|h| h.from_board(d));
             ok && d.ok
         }).unwrap_or(false)
@@ -657,10 +667,8 @@ fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
         && g.s.from.as_mut().is_some_and(|f| f.read_exact(&mut sync).is_ok())).then_some(counts)
 }
 
-/// The device: upload the attachments (unless the pass renders in place), run the lists,
-/// download them and the writebacks; the occlusion counts.
-fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
-    prog: &Prog, wb: &[Writeback], placed: bool) -> Vec<(u32, u32)> {
+/// What goes to the board and comes back of a pass not in place: its attachments.
+fn ranges(s: &Server, l: &Layout, t: &Targets, placed: bool) -> Vec<(u32, u32)> {
     let tiles16 = (l.wp >> 2) * (l.h.next_multiple_of(4) >> 2) * 16 * l.ms;
     let mut ranges = Vec::new();
     if !placed {
@@ -675,6 +683,14 @@ fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
             ranges.push((s.sb, tiles16));
         }
     }
+    ranges
+}
+
+/// The device: upload the attachments (unless the pass renders in place), run the lists,
+/// download them and the writebacks; the occlusion counts.
+fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
+    prog: &Prog, wb: &[Writeback], placed: bool) -> Vec<(u32, u32)> {
+    let ranges = ranges(s, l, t, placed);
     use crate::stats::{Kind, Span};
     let heap = crate::heap::get();
     crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -694,6 +710,69 @@ fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
         heap.inspect(|h| h.access(r.off, r.size as usize));
     }
     counts
+}
+
+/// The pass on the command processor: its stream called, or the program's words in the ring.
+/// Deferred, it runs with the submit's end; else the ring is idle and the pass runs now, with the
+/// attachments up and down and its memory words written first. False when the GPU failed.
+fn cp_pass(s: &mut Server, l: &Layout, t: &Targets, prog: &Prog, cp: Option<(u32, u32)>,
+    wb: &[Writeback], placed: bool, defer: bool) -> bool {
+    let words = match cp {
+        Some((a, n)) => {
+            let mut w = crate::cp::Words::default();
+            w.call(a, n);
+            w.0
+        }
+        None => prog.stream(),
+    };
+    let Some(mut r) = s.ring.take() else { return false };
+    if !r.fits(words.len()) && !r.idle() {
+        s.ring = Some(r);
+        if !finish(s) {
+            return false;
+        }
+        r = s.ring.take().unwrap();
+    }
+    if !r.push(&words) {
+        s.ring = Some(r);
+        return false;
+    }
+    if defer {
+        s.ring = Some(r);
+        return true;
+    }
+    let ok = if s.hw {
+        use crate::stats::{Kind, Span};
+        let ranges = ranges(s, l, t, placed);
+        let server = &*s;
+        crate::dev::with(|d| {
+            let heap = crate::heap::get();
+            crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let sp = Span::new(Kind::Up);
+            heap.inspect(|h| h.to_board(d));
+            hw_upload(d, server, &ranges);
+            prog.write_mem(Some(d));
+            drop(sp);
+            let sp = Span::new(Kind::Run);
+            let ok = r.finish(d);
+            drop(sp);
+            let _s = Span::new(Kind::Fetch);
+            hw_download(d, server, &ranges);
+            heap.inspect(|h| h.from_board(d));
+            for w in wb {
+                heap.inspect(|h| h.access(w.off, w.size as usize));
+            }
+            ok && d.ok
+        }).unwrap_or(false)
+    } else {
+        let mut g = Raw { s: &mut *s, regs: Vec::new(), n: 0, ok: true };
+        prog.write_mem(Some(&mut g));
+        let ok = r.finish(&mut g);
+        g.send();
+        ok && g.ok
+    };
+    s.ring = Some(r);
+    ok
 }
 
 /// A copy list in a job of its own: on the board the heap's changes go first and what Borg wrote
@@ -745,8 +824,17 @@ pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn run_pass(
+pub fn run_pass(prog: &Prog, color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
+    simg: Option<&Image>, wb: &[Writeback], area: [u32; 2], occ: &[u32], placed: bool) {
+    render(prog, None, color, extra, zimg, simg, wb, area, occ, placed);
+}
+
+/// Renders a pass: on the command processor its stream (`cp`) or its program's words, else by
+/// replaying the program. The occlusion counts, unless the command processor added them.
+#[allow(clippy::too_many_arguments)]
+pub fn render(
     prog: &Prog,
+    cp: Option<(u32, u32)>,
     color: Option<&Image>,
     extra: &[&Image],
     zimg: Option<&Image>,
@@ -755,8 +843,8 @@ pub fn run_pass(
     area: [u32; 2],
     occ: &[u32],
     placed: bool,
-) -> Vec<u64> {
-    let none = vec![0; occ.len()];
+) -> Option<Vec<u64>> {
+    let none = Some(vec![0; occ.len()]);
     let Some((w, h)) = extent(color, zimg, simg, area) else { return none };
     let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
     if color.is_some_and(|c| !image_backed(c, w, h))
@@ -794,16 +882,35 @@ pub fn run_pass(
         s.stop();
         return none;
     }
+    // Nothing waits for a pass in place without writebacks: it runs with the submit's end.
+    let on_cp = ring(&mut s).is_some();
+    let defer = on_cp && placed && wb.is_empty() && cp.is_some() && !prog.write_mem(None);
+    if on_cp && !defer && !finish(&mut s) {
+        lose("the command processor failed");
+        s.stop();
+        return none;
+    }
     if !placed {
         copy_in(&s, &l, 0..h, &t, &mut b);
     }
-    let counts = if hw {
+    let counts = if on_cp {
+        if !cp_pass(&mut s, &l, &t, prog, cp, wb, placed, defer) {
+            lose("the command processor failed");
+            s.stop();
+            return none;
+        }
+        if defer {
+            return None;
+        }
+        None
+    } else if hw {
         if let Some(i) = shadow_due() {
             shadow(i, &l, &t, prog, wp, hp, placed);
         }
-        crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, wb, placed)).unwrap_or_default()
+        crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, wb, placed))
+            .or(Some(Vec::new()))
     } else if let Some(c) = run_sim(&mut s, prog) {
-        c
+        Some(c)
     } else {
         lose("the simulator stopped answering");
         s.stop();
@@ -832,8 +939,8 @@ pub fn run_pass(
         log(MESA_LOG_INFO,
             format!("borgvk: pass changed {changed} of {npx} pixels (format {fmt})"));
     }
-    occ.iter().map(|&o| counts.iter().rev().find(|c| c.0 == o).map_or(0, |c| c.1 as u64))
-        .collect()
+    counts.map(|counts| occ.iter()
+        .map(|&o| counts.iter().rev().find(|c| c.0 == o).map_or(0, |c| c.1 as u64)).collect())
 }
 
 /// BORGVK_SHADOW=<seconds>[:<passes>]: after that long on the board, the next passes (default 3)

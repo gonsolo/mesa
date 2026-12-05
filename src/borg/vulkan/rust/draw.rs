@@ -23,7 +23,7 @@ use crate::image::blocks;
 use crate::list::Cmd;
 use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_pass, send_place,
     send_shader, send_target, send_texture_slot, send_vattr, Draw};
-use crate::sim::{extent, per_sample, run_pass};
+use crate::sim::{extent, per_sample};
 use crate::state_upload::{send_draw_state, DEFAULT_SAMPLER};
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
 use crate::transport::{borgvk_transport_capture_begin, capture_end};
@@ -169,6 +169,7 @@ fn corpus_state(h: u64, img: Option<&Image>, extra: &[&Image], depth: Option<&Im
 /// A batch of draws, taken at its end: its lists, attachments, writebacks and query runs.
 pub struct Run {
     prog: Option<crate::list::Prog>,
+    cp: Option<(u32, u32)>, // the command processor's stream of it: address and words
     key: u64,
     img: *mut Image,
     extra: Vec<*mut Image>,
@@ -195,6 +196,7 @@ pub fn flush_draws(c: &mut CommandBuffer) {
     } else {
         run(&r);
         // What a batch built at submit wrote is read only while it runs.
+        crate::sim::cp_finish();
         if let Some(m) = c.mem.as_mut() {
             m.run.reset();
         }
@@ -209,8 +211,11 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
     }
     build(c);
     let (prog, key) = c.list.take().unwrap().end(c.arena());
+    let occ = c.occ[..c.nocc as usize].to_vec();
+    let cp = prog.as_ref().filter(|p| p.ok).and_then(|p| stream(c.arena(), p, &occ));
     let r = Run {
         prog,
+        cp,
         key,
         img: c.batch_img,
         extra: c.batch_extra[..c.batch_nextra as usize].to_vec(),
@@ -220,7 +225,7 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
         area: c.batch_area,
         wb: c.wb[..c.nwb as usize].to_vec(),
         placed: c.batch_in_place,
-        occ: c.occ[..c.nocc as usize].to_vec(),
+        occ,
         clears: std::mem::take(&mut c.batch_clears),
     };
     c.nocc = 0;
@@ -228,6 +233,18 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
     c.region_set = null_mut();
     (c.batch_draws, c.batch_img, c.batch_nextra) = (0, null_mut(), 0);
     Some(r)
+}
+
+/// The batch's program as a command processor stream in device memory, then the availability of
+/// the queries that end in it.
+fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun]) -> Option<(u32, u32)> {
+    let mut w = crate::cp::Words(p.stream());
+    for o in occ.iter().filter(|o| o.end) {
+        w.write(unsafe { &*o.pool }.avail(o.query)?, 1);
+    }
+    let at = a.alloc(4 * w.0.len() as u32, 4)?;
+    a.write(at, unsafe { std::slice::from_raw_parts(w.0.as_ptr().cast(), 4 * w.0.len()) });
+    Some((at, w.0.len() as u32))
 }
 
 /// The batch's commands so far into its lists.
@@ -260,12 +277,13 @@ pub fn run(r: &Run) {
     let words: Vec<u32> = r.occ.iter().map(|o| o.off).collect();
     let counts = if r.serve {
         let n = match &r.prog {
-            Some(p) if p.ok => run_pass(p, img, &extra, depth, stencil,
+            Some(p) if p.ok => crate::sim::render(p, r.cp, img, &extra, depth, stencil,
                 &r.wb, r.area, &words, r.placed),
-            _ => vec![0; r.occ.len()],
+            _ => Some(vec![0; r.occ.len()]),
         };
         if let (Some(path), Some(i)) =
             (std::env::var_os("BORGVK_DUMP_PPM").filter(|p| !p.is_empty()), img) {
+            crate::sim::cp_finish();
             dump_ppm(i, std::path::Path::new(&path));
         }
         n
@@ -274,9 +292,10 @@ pub fn run(r: &Run) {
             let (w, h) = img.map_or((0, 0), |i| (i.vk.extent.width, i.vk.extent.height));
             log(MESA_LOG_WARN, format!("borgvk: a pass of {w}x{h} is too large to render"));
         }
-        vec![0; r.occ.len()]
+        Some(vec![0; r.occ.len()])
     };
-    for (o, n) in r.occ.iter().zip(counts) {
+    // Through the command processor the stream added the counts and set the availability.
+    for (o, n) in r.occ.iter().zip(counts.into_iter().flatten()) {
         unsafe { &*o.pool }.add(o.query, n, o.end);
     }
     if rec {

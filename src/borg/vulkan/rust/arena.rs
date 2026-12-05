@@ -78,6 +78,11 @@ impl Arena {
         (self.cur, self.top, self.last) = (0, 0, None);
     }
 
+    /// Whether anything was handed out since the last reset.
+    pub fn used(&self) -> bool {
+        self.cur > 0 || self.top > 0
+    }
+
     /// `bytes` at an `align`ed GPU address; None when device memory is out.
     pub fn alloc(&mut self, bytes: u32, align: u32) -> Option<u32> {
         while let Some(b) = self.blocks.get(self.cur) {

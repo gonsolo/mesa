@@ -42,10 +42,6 @@ pointee!(VkQueryPoolCreateInfo);
 unsafe impl Zeroed for QueryPool {}
 
 impl QueryPool {
-    fn bytes(&self) -> usize {
-        (self.count * SLOT_WORDS * 4) as usize
-    }
-
     /// The GPU address of query `q`'s word `k`.
     pub fn word(&self, q: u32, k: u32) -> Option<u32> {
         (q < self.count && self.gpu != 0).then(|| self.gpu + (q * SLOT_WORDS + k) * 4)
@@ -189,6 +185,7 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdResetQueryPool(c: &mut CommandBuffer, pool: &QueryPool, first: u32, count: u32) {
         crate::draw::flush_draws(c);
+        crate::sim::cp_finish();
         for q in pool.range(first, count) {
             pool.set(q, Some(0), false);
         }
@@ -227,6 +224,7 @@ entrypoint! {
         first: u32, count: u32, buffer: &Buffer, offset: VkDeviceSize,
         stride: VkDeviceSize, flags: VkQueryResultFlags) {
         crate::draw::flush_draws(c);
+        crate::sim::cp_finish();
         let Some(h) = buffer.host() else { return };
         for (i, q) in pool.range(first, count).enumerate() {
             let mut b = [0u8; 16];

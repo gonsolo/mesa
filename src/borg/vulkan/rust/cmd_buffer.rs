@@ -320,6 +320,10 @@ pub fn clear_state(c: &mut CommandBuffer) {
         (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
     (c.index_gpu, c.push_lo, c.push_hi) = (0, 0, 0);
     if let Some(m) = c.mem.as_mut() {
+        // The ring may still read what an earlier replay built.
+        if m.run.used() {
+            crate::sim::cp_finish();
+        }
         m.run.reset();
     }
     (c.in_rendering, c.has_clear, c.dispatched) = (false, false, false);
