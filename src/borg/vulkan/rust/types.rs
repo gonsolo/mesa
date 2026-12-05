@@ -3,7 +3,7 @@
 
 //! The driver's limits and plain data, shared by the modules through `ffi`.
 
-use crate::ffi::{pipe_format, VkFormat, PIPE_FORMAT_NONE};
+use crate::ffi::{pipe_format, PIPE_FORMAT_NONE};
 
 pub const BORGVK_STAGE_VERT: u32 = 0;
 pub const BORGVK_STAGE_FRAG: u32 = 1;
@@ -13,8 +13,6 @@ pub const BORGVK_SHADER_BLOB_MAX: u32 = 65536;
 pub const BORGVK_CDATA_SLOT: u32 = 41;
 pub const BORGVK_VCDATA_SLOT: u32 = 23;
 pub const BORGVK_CDATA_MAX: u32 = 4096;
-pub const BORGVK_LINE_SLOT: u32 = 16;
-pub const BORGVK_LINE_OTHER: u32 = 24;
 pub const BORGVK_MAX_COLOR_ATTACHMENTS: u32 = 8;
 pub const BORGVK_MAX_VERTEX_BINDINGS: u32 = 16;
 pub const BORGVK_MAX_VERTEX_ATTRS: u32 = 16;
@@ -88,10 +86,7 @@ impl Default for DescMap {
 
 #[derive(Clone, Copy)]
 pub struct VertexAttr {
-    pub location: u32,
     pub binding: u32,
-    pub offset: u32,
-    pub format: VkFormat,
 }
 
 /// How a texel converts to the texture unit's format.

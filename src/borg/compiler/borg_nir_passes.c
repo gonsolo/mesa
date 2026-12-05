@@ -13,6 +13,7 @@
 #include "util/format/u_format.h"
 #include "util/ralloc.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 const struct spirv_to_nir_options borg_spirv_options = {
@@ -1181,8 +1182,10 @@ borg_load_words(nir_builder *b, nir_def *addr, unsigned bytes, unsigned align, n
 /* Vertex pulling: what a vertex shader's attribute loads read, built once at its top. */
 struct borg_pull_state {
    const struct borg_vertex_pull *pull;
-   nir_def *vid, *iid;
-   nir_def *buf[16]; /* base address, size */
+   nir_def *raw, *vid, *iid, *other; /* VertexIndex as drawn and as the shader sees it */
+   nir_def *buf[16];                 /* base address, size */
+   nir_def *step, *kill;             /* lines */
+   nir_def *corner;                  /* points: (dx, dy, u, v) */
 };
 
 static nir_def *
@@ -1218,38 +1221,113 @@ borg_pull_attr(nir_builder *b, const struct borg_pull_state *s, const struct bor
    return borg_unpack(b, w, f, n);
 }
 
+/* Vertex `seq` of the draw: firstVertex + seq, or index[firstIndex + seq] + vertexOffset. */
+static nir_def *
+borg_draw_vertex(nir_builder *b, nir_def *dw, nir_def *seq, nir_def **restart)
+{
+   nir_def *at = nir_iadd(b, nir_channel(b, dw, 4), nir_imul(b, seq, nir_channel(b, dw, 3)));
+   nir_def *w = nir_load_global(b, 1, 32, nir_iand_imm(b, at, ~3), .align_mul = 4);
+   nir_def *mask = nir_channel(b, dw, 2);
+   nir_def *i = nir_iand(b, nir_ushr(b, w, nir_ishl_imm(b, nir_iand_imm(b, at, 3), 3)), mask);
+   nir_def *hit = nir_ieq(b, i, mask);
+   *restart = *restart ? nir_ior(b, *restart, hit) : hit;
+   return nir_bcsel(b, nir_ieq_imm(b, mask, 0), seq, nir_iadd(b, i, nir_channel(b, dw, 1)));
+}
+
+/* A point is a triangle around its square and a line two around its parallelogram: the
+ * corner and the vertices from VertexIndex (docs/B1_geometry_front_end.md, Points and lines). */
+static void
+borg_prim_vertices(nir_builder *b, struct borg_pull_state *s)
+{
+   const unsigned prim = s->pull->prim, n = prim == BORG_PRIM_POINTS ? 3 : 6;
+   /* Words FIRST to PIXEL + 1, then the target's size. */
+   nir_def *dw = borg_draw_words(b, BORG_DRAW_FIRST, 8);
+   nir_def *size = borg_draw_words(b, BORG_DRAW_PIXEL + 2, 2);
+   /* raw / 3 and raw / 6, exact for every 32-bit raw */
+   nir_def *p = nir_ushr_imm(b, nir_umul_high(b, s->raw, nir_imm_int(b, 0xaaaaaaab)), n / 3);
+   nir_def *k = nir_isub(b, s->raw, nir_imul_imm(b, p, n));
+   nir_def *first = nir_channel(b, dw, 0), *restart = NULL;
+   if (prim == BORG_PRIM_POINTS) {
+      s->vid = borg_draw_vertex(b, dw, nir_iadd(b, first, p), &restart);
+      nir_def *far = nir_imm_float(b, 1.5f), *near = nir_imm_float(b, -0.5f);
+      nir_def *cx = nir_bcsel(b, nir_ieq_imm(b, k, 1), far, near);
+      nir_def *cy = nir_bcsel(b, nir_ieq_imm(b, k, 2), far, near);
+      s->corner = nir_vec4(b, nir_fmul(b, cx, nir_fmul_imm(b, nir_channel(b, dw, 6), 2.0)),
+                           nir_fmul(b, cy, nir_fmul_imm(b, nir_channel(b, dw, 7), 2.0)),
+                           nir_fadd_imm(b, cx, 0.5), nir_fadd_imm(b, cy, 0.5));
+      return;
+   }
+   /* Corners 0-5 take ends 0, 0, 1, 0, 1, 1 and sides -, +, -, +, +, -. */
+   nir_def *end = nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, 0x34), k), 1);
+   nir_def *side = nir_bcsel(b, nir_ine_imm(b, nir_iand_imm(b, nir_ushr(b, nir_imm_int(b, 0x1a),
+                                                                       k), 1), 0),
+                             nir_imm_float(b, 1.0f), nir_imm_float(b, -1.0f));
+   nir_def *s0 = nir_iadd(b, first, prim == BORG_PRIM_LINE_STRIP ? p : nir_ishl_imm(b, p, 1));
+   nir_def *other = nir_ixor(b, end, nir_imm_int(b, 1));
+   s->vid = borg_draw_vertex(b, dw, nir_iadd(b, s0, end), &restart);
+   s->other = borg_draw_vertex(b, dw, nir_iadd(b, s0, other), &restart);
+   s->step = nir_vec4(b, nir_fmul(b, side, nir_channel(b, dw, 6)),
+                      nir_fmul(b, side, nir_channel(b, dw, 7)), nir_channel(b, size, 0),
+                      nir_channel(b, size, 1));
+   nir_def *dead = nir_iand(b, restart, nir_ine_imm(b, nir_channel(b, dw, 5), 0));
+   s->kill = nir_bcsel(b, dead, nir_imm_float(b, NAN), nir_imm_float(b, 0.0f));
+}
+
 static bool
 borg_vertex_pull(nir_shader *nir, const struct borg_vertex_pull *pull)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    nir_builder b = nir_builder_at(nir_before_impl(impl));
-   struct borg_pull_state s = { .pull = pull, .vid = nir_load_vertex_id(&b),
+   struct borg_pull_state s = { .pull = pull, .raw = nir_load_vertex_id(&b),
                                 .iid = nir_load_instance_id(&b) };
+   s.vid = s.raw;
+   if (pull->prim != BORG_PRIM_TRIANGLES)
+      borg_prim_vertices(&b, &s);
    for (unsigned l = 0; l < 16; l++) {
       const struct borg_vertex_attr *a = &pull->attr[l];
       if (a->format && !s.buf[a->binding])
          s.buf[a->binding] = borg_draw_words(&b, 2 * a->binding, 2);
    }
-   bool progress = false;
    nir_foreach_block(block, impl) {
       nir_foreach_instr_safe(instr, block) {
          if (instr->type != nir_instr_type_intrinsic)
             continue;
          nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic == nir_intrinsic_load_vertex_id && &intr->def != s.raw) {
+            nir_def_replace(&intr->def, s.vid);
+            continue;
+         }
          if (intr->intrinsic != nir_intrinsic_load_input || !nir_src_is_const(intr->src[0]))
             continue;
          const int loc = (int)nir_intrinsic_io_semantics(intr).location - VERT_ATTRIB_GENERIC0 +
                          (int)nir_src_as_uint(intr->src[0]);
-         if (loc < 0 || loc >= 16 || !pull->attr[loc].format)
-            continue;
+         const bool other = s.other && loc >= BORG_LINE_OTHER && loc < BORG_LINE_OTHER + 16;
+         const int l = other ? loc - BORG_LINE_OTHER : loc;
          b.cursor = nir_before_instr(instr);
-         nir_def *v = borg_pull_attr(&b, &s, &pull->attr[loc], s.vid, 4);
+         nir_def *v;
+         if (s.other && loc == BORG_LINE_STEP)
+            v = s.step;
+         else if (s.other && loc == BORG_LINE_KILL)
+            v = nir_vec4(&b, s.kill, s.kill, s.kill, s.kill);
+         else if (s.other && loc == BORG_LINE_VID)
+            v = nir_vec4(&b, s.other, s.other, s.other, s.other);
+         else if (l >= 0 && l < 16 && pull->attr[l].format)
+            v = borg_pull_attr(&b, &s, &pull->attr[l], other ? s.other : s.vid, 4);
+         else
+            continue;
          nir_def_replace(&intr->def, nir_channels(&b, v, BITFIELD_RANGE(
             nir_intrinsic_component(intr), intr->def.num_components)));
-         progress = true;
       }
    }
-   return nir_progress(progress, impl, nir_metadata_control_flow);
+   if (s.corner) {
+      /* The epilogue (borgc epilogue_point_quads) moves the corner and writes gl_PointCoord. */
+      b.cursor = nir_after_impl(impl);
+      nir_store_output(&b, s.corner, nir_imm_int(&b, 0), .base = 31, .write_mask = 0xf,
+                       .src_type = nir_type_float32,
+                       .io_semantics = (nir_io_semantics){ .location = VARYING_SLOT_PNTC,
+                                                           .num_slots = 1 });
+   }
+   return nir_progress(true, impl, nir_metadata_none);
 }
 
 static bool

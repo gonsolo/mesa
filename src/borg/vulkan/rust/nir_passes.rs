@@ -159,13 +159,15 @@ pub fn lower_tex_slots(sc: &Scratch, nir: *mut nir_shader, pairs: &mut Vec<[u8; 
 
 /// Lines as quads: the vertex shader runs a second time for the line's other end, in a copy of
 /// itself, and moves its position along the minor axis by `line_step`, the half width in clip
-/// units. Inputs of per-vertex attributes come from BORGVK_LINE_OTHER slots in the copy.
+/// units. The copy reads per-vertex attributes at BORG_LINE_OTHER locations and its VertexIndex
+/// at BORG_LINE_VID; `line_kill` is added to w (borgc: borg_prim_vertices).
 pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
     use crate::ffi::{
         nir_after_impl, nir_bcsel, nir_before_impl, nir_build_call, nir_builder_at, nir_channel,
         nir_channels, nir_fabs, nir_fadd, nir_fdiv, nir_fge, nir_fmul, nir_fsub,
         nir_function_set_impl, nir_imm_float, nir_load_var, nir_progress, nir_store_var,
-        nir_trim_vector, nir_vec4, BORGVK_LINE_OTHER, BORGVK_LINE_SLOT,
+        nir_trim_vector, nir_vec4, BORG_LINE_KILL, BORG_LINE_OTHER, BORG_LINE_STEP,
+        BORG_LINE_VID,
     };
     unsafe {
         let pos = nir_find_variable_with_location(nir, nir_var_shader_out, VARYING_SLOT_POS);
@@ -181,8 +183,14 @@ pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
         let vec4 = glsl_vec4_type();
         let own = nir_variable_create(nir, nir_var_shader_temp, vec4, c"line_own".as_ptr());
         let other = nir_variable_create(nir, nir_var_shader_temp, vec4, c"line_other".as_ptr());
-        let line = nir_variable_create(nir, nir_var_shader_in, vec4, c"line_step".as_ptr());
-        (*line).data.location = (VERT_ATTRIB_GENERIC0 + BORGVK_LINE_SLOT) as i32;
+        let input = |ty, name: &std::ffi::CStr, loc: u32| {
+            let v = nir_variable_create(nir, nir_var_shader_in, ty, name.as_ptr());
+            (*v).data.location = (VERT_ATTRIB_GENERIC0 + loc) as i32;
+            v
+        };
+        let line = input(vec4, c"line_step", BORG_LINE_STEP);
+        let kill = input(glsl_float_type(), c"line_kill", BORG_LINE_KILL);
+        let other_vid = input(glsl_int_type(), c"line_vid", BORG_LINE_VID);
 
         let f = nir_function_create(nir, c"line_other_end".as_ptr());
         let copy = nir_function_impl_clone(nir, imp);
@@ -196,6 +204,11 @@ pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
                 continue;
             }
             let mode = (*v).data.mode();
+            if mode == nir_var_system_value
+                && (*v).data.location == SYSTEM_VALUE_VERTEX_ID as i32 {
+                (*d).__bindgen_anon_1.var = other_vid;
+                continue;
+            }
             let (is_in, is_out) = (mode == nir_var_shader_in, mode == nir_var_shader_out);
             let loc = (*v).data.location - VERT_ATTRIB_GENERIC0 as i32;
             let per_vertex = is_in && (0..16).contains(&loc) && instance_mask >> loc & 1 == 0;
@@ -208,7 +221,7 @@ pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
                     (*v).type_, c"line_end".as_ptr());
                 if is_in {
                     (*n).data = std::ptr::read(&(*v).data); // a C struct copy, not Copy in Rust
-                    (*n).data.location = (*v).data.location + BORGVK_LINE_OTHER as i32;
+                    (*n).data.location = (*v).data.location + BORG_LINE_OTHER as i32;
                 }
                 n
             });
@@ -252,7 +265,9 @@ pub fn lower_lines(nir: *mut nir_shader, instance_mask: u32) {
         let mx = nir_fmul(&mut b, sx, aw);
         let ax = nir_channel(&mut b, a, 0);
         let px = nir_fadd(&mut b, ax, mx);
-        let out = nir_vec4(&mut b, px, py, az, aw);
+        let k = nir_load_var(&mut b, kill);
+        let kw = nir_fadd(&mut b, aw, k);
+        let out = nir_vec4(&mut b, px, py, az, kw);
         nir_store_var(&mut b, pos, out, 0xf);
         nir_progress(true, imp, nir_metadata_none);
         nir_fixup_deref_modes(nir);

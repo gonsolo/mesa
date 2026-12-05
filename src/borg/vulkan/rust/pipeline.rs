@@ -113,28 +113,6 @@ fn create(dev: &Device, alloc: *const VkAllocationCallbacks) ->
     p.ok_or_else(|| vk_error!(dev, VK_ERROR_OUT_OF_HOST_MEMORY))
 }
 
-/// Vertex fetch options: fetched inputs, instance-rate locations, points as quads, lines.
-fn vertex_fetch(vi: Option<&VkPipelineVertexInputStateCreateInfo>,
-    points: bool, lines: bool) -> u32 {
-    let mut vfetch = 0;
-    if let Some(vi) = vi.filter(|vi| vi.vertexAttributeDescriptionCount > 0) {
-        vfetch = BORGC_VS_FETCH;
-        let (attrs, bindings) = (vi.attributes(), vi.bindings());
-        for vb in bindings.iter().filter(|vb| vb.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE) {
-            for va in attrs.iter().filter(|va| va.binding == vb.binding && va.location < 16) {
-                vfetch |= 1 << va.location;
-            }
-        }
-    }
-    if points {
-        vfetch |= BORGC_VS_FETCH | BORGC_VS_POINT_QUADS;
-    }
-    if lines {
-        vfetch |= BORGC_VS_FETCH | BORGC_VS_LINES_BIT;
-    }
-    vfetch
-}
-
 /// A format the vertex shader converts itself: plain, at most four channels of 1 to 32 bits (16
 /// or 32 for floats), none across a word; sRGB reads as UNORM.
 pub fn pullable(pf: pipe_format) -> bool {
@@ -152,13 +130,23 @@ pub fn pullable(pf: pipe_format) -> bool {
         })
 }
 
-/// Vertex pulling: a triangle pipeline whose attributes all convert in the shader.
+/// Vertex pulling: every pipeline whose attributes all convert in the shader, and every point or
+/// line pipeline.
 fn vertex_pull(vi: Option<&VkPipelineVertexInputStateCreateInfo>,
-    triangles: bool) -> Option<borg_vertex_pull> {
-    let vi = vi.filter(|vi| vi.vertexAttributeDescriptionCount > 0 && triangles)?;
-    let mut p = borg_vertex_pull::default();
-    for va in vi.attributes() {
-        let vb = vi.bindings().iter().find(|b| b.binding == va.binding)?;
+    topology: Topology) -> Option<borg_vertex_pull> {
+    let prim = match topology {
+        Topology::Points => BORG_PRIM_POINTS,
+        Topology::Lines => BORG_PRIM_LINES,
+        Topology::LineStrip => BORG_PRIM_LINE_STRIP,
+        _ => BORG_PRIM_TRIANGLES,
+    };
+    let vi = vi.filter(|vi| vi.vertexAttributeDescriptionCount > 0);
+    if vi.is_none() && prim == BORG_PRIM_TRIANGLES {
+        return None;
+    }
+    let mut p = borg_vertex_pull { prim, ..Default::default() };
+    for va in vi.map_or(&[][..], |vi| vi.attributes()) {
+        let vb = vi?.bindings().iter().find(|b| b.binding == va.binding)?;
         let pf = crate::fmt::pipe(va.format);
         if va.location >= 16 || va.binding as usize >= VB || !pullable(pf) {
             return None;
@@ -305,8 +293,8 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
     let topology = ia.map_or(Topology::Triangles, |ia| topology(ia.topology));
     let points = topology == Topology::Points;
     let lines = matches!(topology, Topology::Lines | Topology::LineStrip);
-    let pull = vertex_pull(vi, !points && !lines);
-    let vfetch = if pull.is_some() { 0 } else { vertex_fetch(vi, points, lines) };
+    let pull = vertex_pull(vi, topology);
+    let vfetch = if points { BORGC_VS_POINT_QUADS } else { 0 };
     sc.lower_opts.front_always = points || lines;
     sc.lower_opts.vertex_pull = pull.as_ref().map_or(null(), |p| p);
     sc.pull = pull.is_some();
@@ -378,8 +366,7 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
             if pl.attr_count >= BORGVK_MAX_VERTEX_ATTRS {
                 break;
             }
-            pl.attrs[pl.attr_count as usize] = VertexAttr { location: va.location,
-                binding: va.binding, offset: va.offset, format: va.format };
+            pl.attrs[pl.attr_count as usize] = VertexAttr { binding: va.binding };
             pl.attr_count += 1;
         }
     }
@@ -669,25 +656,6 @@ mod tests {
         assert!(!mrt(&[VK_FORMAT_R8_UNORM]).0);
         assert_eq!(frag_options(&[VK_FORMAT_R8_UNORM; 3], true, 0),
             BORGC_FS_MULTI_TARGET | 2 << BORGC_FS_TARGETS_SHIFT);
-    }
-
-    #[test]
-    fn instance_rate_locations_are_fetch_bits() {
-        let b = [VkVertexInputBindingDescription { binding: 1,
-            inputRate: VK_VERTEX_INPUT_RATE_INSTANCE, ..Default::default() }];
-        let a = [
-            VkVertexInputAttributeDescription { location: 0, binding: 0, ..Default::default() },
-            VkVertexInputAttributeDescription { location: 3, binding: 1, ..Default::default() },
-        ];
-        let vi = VkPipelineVertexInputStateCreateInfo {
-            vertexBindingDescriptionCount: 1,
-            pVertexBindingDescriptions: b.as_ptr(),
-            vertexAttributeDescriptionCount: 2,
-            pVertexAttributeDescriptions: a.as_ptr(),
-            ..Default::default()
-        };
-        assert_eq!(vertex_fetch(Some(&vi), false, false), BORGC_VS_FETCH | 1 << 3);
-        assert_eq!(vertex_fetch(None, true, false), BORGC_VS_FETCH | BORGC_VS_POINT_QUADS);
     }
 }
 

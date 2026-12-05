@@ -11,7 +11,7 @@ use crate::entrypoint::{entrypoint, Handle};
 use crate::descriptor_set::{find_flat, in_layout, DescriptorSet};
 use crate::ffi::*;
 use crate::fmt;
-use crate::memory::{Buffer, Host, ViewBuffer};
+use crate::memory::{Buffer, ViewBuffer};
 use crate::texel::Texel;
 use crate::image::Image;
 use crate::device::Device;
@@ -113,7 +113,6 @@ entrypoint! {
     }
 }
 
-const POINT_SLOT: u32 = 16;
 const PUSH_WINDOW_SLOT: u32 = 33; // borgc: PUSH_WINDOW_WORDS
 const SPILL_SLOT: u32 = 34; // borgc: spill.rs SCRATCH_WORDS
 const SLOT_BYTES: u32 = BORGVK_SSBO_SLOT_BYTES;
@@ -122,13 +121,8 @@ const SLOT_BYTES: u32 = BORGVK_SSBO_SLOT_BYTES;
 const fn window_slot(flat: u32) -> u32 { // borgc: window_slot
     if flat < 32 { 1 + flat } else { 3 + flat }
 }
-const MAX_ROWS: i64 = 4096 * 4096;
 const VB: usize = BORGVK_MAX_VERTEX_BINDINGS as usize;
 const BINDINGS: usize = BORGVK_MAX_BINDINGS as usize;
-const LINE_END: [usize; 6] = [0, 0, 1, 0, 1, 1];
-const LINE_SIDE: [f32; 6] = [-1.0, 1.0, -1.0, 1.0, 1.0, -1.0];
-// A point is one triangle around its square; the fragment shader discards what lies outside.
-const CORNER: [[f32; 2]; 3] = [[-0.5, -0.5], [1.5, -0.5], [-0.5, 1.5]];
 
 #[derive(Clone, Copy, Debug)]
 enum Reject {
@@ -136,9 +130,7 @@ enum Reject {
     NoShader = 4,
     NoTargetMemory = 5,
     NoIndexBuffer = 6,
-    IndexRange = 7,
     VertexInput = 8,
-    VertexRange = 9,
     Upload = 10,
     NoGpuAddress = 11,
     MrtFormats = 12,
@@ -337,7 +329,6 @@ struct Ctx<'a> {
     p: Params,
     pl: &'a Pipeline,
     topo: u32,
-    x: u32,
     points: bool,
     lines: bool,
     color: *mut Image,
@@ -345,18 +336,11 @@ struct Ctx<'a> {
     nextra: usize,
     w: u32,
     h: u32,
-    idx: Host<'a>,
-    idx_base: usize,
-    vmin: i64,
-    vmax: i64,
-    imin: i64,
-    imax: i64,
     first_of_batch: bool,
     takes_clear: bool,
     state: Vec<Cmd>,
     state_same: bool,
     load: u32,
-    pairs: Vec<[u32; 2]>,
     idx_off: u32,
     index_code: u32,
     voff_out: u32,
@@ -415,13 +399,6 @@ impl Ctx<'_> {
         serves_extent(self.w, self.h, has_ds && self.placement().is_none())
     }
 
-    fn index(&self, i: u32) -> u32 {
-        let n = self.p.index_size as usize;
-        let mut b = [0u8; 4];
-        self.idx.read(self.idx_base + i as usize * n, &mut b[..n]);
-        if n == 2 { u16::from_ne_bytes([b[0], b[1]]) as u32 } else { u32::from_ne_bytes(b) }
-    }
-
     fn validate(&mut self) -> Result<(), Reject> {
         let pl = self.pl;
         if self.p.count == 0 || self.p.instances == 0 {
@@ -437,9 +414,10 @@ impl Ctx<'_> {
             return Err(Reject::NoShader);
         }
         self.points = pl.topology == Topology::Points;
-        self.x = if self.points { 3 } else { 1 };
-        // A line is a quad too, but its six rows are gathered per line (see `pairs`).
         self.lines = matches!(pl.topology, Topology::Lines | Topology::LineStrip);
+        if self.lines && self.p.count < 2 {
+            return Err(Reject::Undrawable);
+        }
 
         let c = &mut *self.c;
         let r = c.rendering;
@@ -495,72 +473,17 @@ impl Ctx<'_> {
     }
 
     fn index_range(&mut self) -> Result<(), Reject> {
-        let (p, pl) = (self.p, self.pl);
-        if p.indexed {
-            if self.c.index_ptr.is_null() {
-                return Err(Reject::NoIndexBuffer);
-            }
-            // The bound index buffer from its offset on, `index_avail` bytes.
-            self.idx =
-                unsafe { Host::new(self.c.index_ptr.cast_mut(), self.c.index_avail as usize) };
-            self.idx_base = p.first as usize * p.index_size as usize;
-            if p.first.wrapping_add(p.count) as u64 * p.index_size as u64 > self.c.index_avail {
-                return Err(Reject::NoIndexBuffer);
-            }
+        let p = self.p;
+        if p.indexed && (self.c.index_ptr.is_null()
+            || p.first.wrapping_add(p.count) as u64 * p.index_size as u64 > self.c.index_avail) {
+            return Err(Reject::NoIndexBuffer);
         }
-        // Pulled from the device heap, indices and vertices: the CPU needs no index.
-        let c = &*self.c;
-        let in_heap = |b: usize| c.vb_gpu[b] != 0;
-        if pl.pulled && !self.lines && !self.points && (!p.indexed || c.index_gpu != 0)
-            && pl.attrs[..pl.attr_count as usize].iter().all(|a| in_heap(a.binding as usize)) {
-            (self.vmin, self.vmax) = (0, 0);
-            return Ok(());
+        if p.indexed && self.c.index_gpu == 0 {
+            return Err(Reject::NoGpuAddress);
         }
-        let restart = if p.index_size == 2 { 0xffff } else { 0xffff_ffff };
-        let (mut vmin, mut vmax) = (i64::MAX, -1);
-        if p.indexed {
-            for i in 0..p.count {
-                let v = self.index(i);
-                if pl.restart && v == restart {
-                    continue;
-                }
-                let r = v as i64 + p.vertex_offset as i64;
-                if r < 0 {
-                    return Err(Reject::IndexRange);
-                }
-                (vmin, vmax) = (vmin.min(r), vmax.max(r));
-            }
-        } else {
-            (vmin, vmax) = (p.first as i64, p.first as i64 + p.count as i64 - 1);
-        }
-        if vmax < 0 {
-            return Err(Reject::IndexRange);
-        }
-        (self.vmin, self.vmax) = (vmin, vmax);
-        // Lines: the two vertex rows of each line.
-        if self.lines {
-            let strip = pl.topology == Topology::LineStrip;
-            let mut prev = -1i64;
-            for i in 0..p.count {
-                let mut r = p.first as i64 + i as i64;
-                if p.indexed {
-                    let v = self.index(i);
-                    if pl.restart && v == restart {
-                        prev = -1;
-                        continue;
-                    }
-                    r = v as i64 + p.vertex_offset as i64;
-                }
-                if prev < 0 {
-                    prev = r;
-                    continue;
-                }
-                self.pairs.push([prev as u32, r as u32]);
-                prev = if strip { r } else { -1 };
-            }
-            if self.pairs.is_empty() || self.pairs.len() as i64 * 6 > MAX_ROWS {
-                return Err(Reject::IndexRange);
-            }
+        // The vertex shader pulls every attribute, and a point's or line's vertices.
+        if !self.pl.pulled && (self.pl.attr_count != 0 || self.points || self.lines) {
+            return Err(Reject::VertexInput);
         }
         Ok(())
     }
@@ -684,9 +607,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// A pulling vertex shader's draw words: each vertex buffer's address and size.
+    /// A pulling vertex shader's draw words: each vertex buffer's address and size, and a point
+    /// or line draw's vertices and pixel size (borgc: borg_prim_vertices).
     fn pulled_buffers(&mut self) -> Result<(), Reject> {
-        let pl = self.pl;
+        let (pl, p) = (self.pl, self.p);
         // An attribute past the end reads the last 16 bytes (borgc: borg_pull_attr).
         let mut words = [0u32, 16].repeat(VB);
         for at in &pl.attrs[..pl.attr_count as usize] {
@@ -702,98 +626,29 @@ impl Ctx<'_> {
         }
         let n = pl.attrs[..pl.attr_count as usize].iter().map(|a| 2 * a.binding as usize + 2)
             .max().unwrap_or(0);
-        let off = upload(self.c.arena(), bytes_of(&words[..n]))?;
-        self.vb_entries.push((BORG_DRAW_SLOT, entry(off, 4 * n as u64)));
-        Ok(())
-    }
-
-    fn vertex_attrs(&mut self) -> Result<(), Reject> {
-        if self.pl.pulled {
-            return self.pulled_buffers();
-        }
-        let (pl, x) = (self.pl, self.x);
-        let nrows_lines = self.pairs.len() as u32 * 6;
-        for at in &pl.attrs[..pl.attr_count as usize] {
-            let b = at.binding as usize;
-            let usable = at.location < 16 && b < VB;
-            // No buffer: the shader does not read the attribute (VUID-vkCmdDraw-None-04007).
-            if usable && self.c.vb[b].is_null() {
-                continue;
-            }
-            let conv = usable && converts(at.format);
-            let f = if !usable {
-                None
-            } else if conv {
-                let pf = fmt::pipe(at.format);
-                let code = if fmt::is_pure_sint(pf) { 40 } else if fmt::is_pure_uint(pf) { 39 }
-                    else { 41 };
-                Some(Fetch { code, swz: 0, read_bytes: 16 })
-            } else {
-                vertex_fetch(at.format)
+        if self.points || self.lines {
+            let at = self.c.arena().alloc(4 * BORG_DRAW_WORDS + 16, 16).ok_or(Reject::Upload)?;
+            let (mask, size, index) = match p.index_size {
+                _ if !p.indexed => (0, 0, at),
+                2 => (0xffff, 2, self.c.index_gpu),
+                _ => (u32::MAX, 4, self.c.index_gpu),
             };
-            let Some(f) = f else { return Err(Reject::VertexInput) };
-            let rb = f.read_bytes as usize;
-            let (stride, inst) = (pl.binding_stride[b] as u64, pl.binding_instance[b]);
-            let avail = self.c.vb_avail[b];
-            // The bound vertex buffer from its offset on, `avail` bytes.
-            let vb = unsafe { Host::new(self.c.vb[b].cast_mut(), avail as usize) };
-            let asz = blocks(at.format).bs as u64;
-            let copy = |dst: &mut [u8], src: u64| {
-                let mut t: Texel = [0; 32];
-                if src + asz <= avail && vb.read(src as usize, &mut t[..asz as usize]) {
-                    vattr_copy(at.format, conv, dst, &t, asz as usize);
-                }
-            };
-            if self.lines && !inst {
-                for other in 0..2 {
-                    let mut tight = vec![0u8; nrows_lines as usize * rb];
-                    for (r, dst) in tight.chunks_exact_mut(rb).enumerate() {
-                        copy(dst, self.pairs[r / 6][LINE_END[r % 6] ^ other] as u64 * stride
-                            + at.offset as u64);
-                    }
-                    let off = upload(self.c.arena(), &tight)?;
-                    let slot = at.location + if other != 0 { BORGVK_LINE_OTHER } else { 0 };
-                    send_vattr(slot, f.code, off, nrows_lines, f.read_bytes, f.swz);
-                }
-                continue;
-            }
-            let (row0, row1) = if inst { (self.imin, self.imax) } else { (self.vmin, self.vmax) };
-            let expand = self.points && !inst;
-            let (e0, e1) = if expand { (row0 * x as i64, row1 * x as i64 + x as i64 - 1) }
-                else { (row0, row1) };
-            if e1 + 1 > MAX_ROWS {
-                return Err(Reject::VertexRange);
-            }
-            let mut tight = vec![0u8; (e1 - e0 + 1) as usize * rb];
-            for (r, dst) in tight.chunks_exact_mut(rb).enumerate() {
-                let row = if expand { (e0 + r as i64) / x as i64 } else { row0 + r as i64 };
-                copy(dst, (row as u64).wrapping_mul(stride).wrapping_add(at.offset as u64));
-            }
-            let off = upload(self.c.arena(), &tight)?;
-            send_vattr(at.location, f.code, off.wrapping_sub((e0 as u32)
-                .wrapping_mul(f.read_bytes)), e1 as u32 + 1, f.read_bytes, f.swz);
-        }
-        Ok(())
-    }
-
-    fn point_corners(&mut self) -> Result<(), Reject> {
-        if !self.points {
+            let restart = pl.restart && p.indexed && pl.topology == Topology::LineStrip;
+            let (w, h) = (self.w as f32, self.h as f32);
+            words.resize(BORG_DRAW_WORDS as usize, 0);
+            words[BORG_DRAW_FIRST as usize..].copy_from_slice(&[p.first,
+                if p.indexed { p.vertex_offset as u32 } else { 0 }, mask, size, index,
+                restart as u32, (1.0 / w).to_bits(), (1.0 / h).to_bits(), w.to_bits(),
+                h.to_bits()]);
+            self.c.arena().write(at, bytes_of(&words));
+            self.vb_entries.push((BORG_DRAW_SLOT, entry(at, 4 * words.len() as u64)));
             return Ok(());
         }
-        let x = self.x as i64;
-        // (dx, dy) in clip units, then the point coordinate (u, v) of the corner.
-        let (e0, e1) = (self.vmin * x, self.vmax * x + x - 1);
-        let f = vertex_fetch(VK_FORMAT_R32G32B32A32_SFLOAT).filter(|_| e1 + 1 <= MAX_ROWS)
-            .ok_or(Reject::VertexRange)?;
-        let c: Vec<f32> = (e0..=e1)
-            .flat_map(|e| {
-                let k = CORNER[(e % x) as usize];
-                [k[0] * 2.0 / self.w as f32, k[1] * 2.0 / self.h as f32, k[0] + 0.5, k[1] + 0.5]
-            })
-            .collect();
-        let off = upload(self.c.arena(), bytes_of(&c))?;
-        send_vattr(POINT_SLOT, f.code, off.wrapping_sub((e0 as u32).wrapping_mul(f.read_bytes)),
-            e1 as u32 + 1, f.read_bytes, f.swz);
+        if n == 0 {
+            return Ok(());
+        }
+        let off = upload(self.c.arena(), bytes_of(&words[..n]))?;
+        self.vb_entries.push((BORG_DRAW_SLOT, entry(off, 4 * n as u64)));
         Ok(())
     }
 
@@ -809,43 +664,13 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    fn line_consts(&mut self) -> Result<(), Reject> {
-        if !self.lines {
-            return Ok(());
-        }
-        // The half-pixel step in clip units for x and y, then the target's size.
-        let f = fetch(VK_FORMAT_R32G32B32A32_SFLOAT)?;
-        let (w, h, n) = (self.w as f32, self.h as f32, self.pairs.len() as u32 * 6);
-        let c: Vec<f32> = (0..n as usize)
-            .flat_map(|r| [LINE_SIDE[r % 6] / w, LINE_SIDE[r % 6] / h, w, h]).collect();
-        let off = upload(self.c.arena(), bytes_of(&c))?;
-        send_vattr(BORGVK_LINE_SLOT, f.code, off, n, f.read_bytes, f.swz);
-        Ok(())
-    }
-
     fn indices(&mut self) -> Result<(), Reject> {
         let p = self.p;
         (self.idx_off, self.index_code, self.voff_out) =
             (0, if p.index_size == 2 { 1 } else { 2 }, p.vertex_offset as u32);
-        if !p.indexed || self.lines {
-            return Ok(());
-        }
-        if self.points {
-            let x = self.x;
-            let ex: Vec<u32> = (0..p.count)
-                .flat_map(|i| {
-                    let v = self.index(i) as i64 + p.vertex_offset as i64;
-                    (0..x).map(move |k| (v * x as i64 + k as i64) as u32)
-                })
-                .collect();
-            let off = upload(self.c.arena(), bytes_of(&ex));
-            (self.index_code, self.voff_out) = (2, 0);
-            self.idx_off = off?;
-        } else if self.c.index_gpu != 0 {
-            // The hardware reads the indices where they are.
-            self.idx_off = self.c.index_gpu + self.idx_base as u32;
-        } else {
-            return Err(Reject::NoGpuAddress);
+        // The hardware reads the indices where they are; a point's or line's vertex shader does.
+        if p.indexed && !self.points && !self.lines {
+            self.idx_off = self.c.index_gpu + p.first * p.index_size;
         }
         Ok(())
     }
@@ -1058,13 +883,17 @@ impl Ctx<'_> {
     fn emit(&self) {
         let (p, pl) = (self.p, self.pl);
         let bits = self.load << 1 | (pl.push_stage as u32) << 5 | (self.points as u32) << 7;
-        let d = if self.lines {
-            let words = [self.pairs.len() as u32 * 6, p.instances,
-                0, p.first_instance, 0, 0, self.ubo_base, self.table];
+        let d = if self.points || self.lines {
+            let n = match pl.topology {
+                Topology::Points => p.count * 3,
+                Topology::LineStrip => (p.count - 1) * 6,
+                _ => p.count / 2 * 6,
+            };
+            let words = [n, p.instances, 0, p.first_instance, 0, 0, self.ubo_base, self.table];
             Draw { topology: 0, index_type: 0, restart: bits, words }
         } else {
-            let first = if p.indexed { 0 } else { p.first.wrapping_mul(self.x) };
-            let words = [p.count.wrapping_mul(self.x), p.instances,
+            let first = if p.indexed { 0 } else { p.first };
+            let words = [p.count, p.instances,
                 first, p.first_instance, self.voff_out, self.idx_off, self.ubo_base, self.table];
             Draw { topology: self.topo, index_type: if p.indexed { self.index_code } else { 0 },
                 restart: pl.restart as u32 | bits, words }
@@ -1073,11 +902,11 @@ impl Ctx<'_> {
     }
 
     fn record(&mut self) -> Result<(), Reject> {
-        self.vertex_attrs()?;
-        self.point_corners()?;
+        if self.pl.pulled {
+            self.pulled_buffers()?;
+        }
         self.constant_data(false)?;
         self.constant_data(true)?;
-        self.line_consts()?;
         self.indices()?;
         self.buffers()?;
         self.textures();
@@ -1131,27 +960,6 @@ fn push_writeback(c: &mut CommandBuffer, off: u32, size: u32, host: *mut u8, pf:
     if c.nwb < BORGVK_MAX_WRITEBACKS && !win.is_null() {
         c.wb[c.nwb as usize] = Writeback { off, size, host, pf, win };
         c.nwb += 1;
-    }
-}
-
-/// Scaled, sRGB and the rest of the plain float-converted vertex formats are expanded to RGBA32F on
-/// upload.
-fn converts(f: VkFormat) -> bool {
-    if vertex_fetch(f).is_some() {
-        return false;
-    }
-    let pf = fmt::pipe(f);
-    pf != PIPE_FORMAT_NONE && !fmt::is_compressed(pf) && !fmt::is_depth_or_stencil(pf)
-}
-
-fn vattr_copy(f: VkFormat, conv: bool, dst: &mut [u8], src: &Texel, asz: usize) {
-    if conv {
-        // sRGB: as UNORM; the 16 bytes of RGBA32
-        fmt::unpack_rgba(fmt::linear(fmt::pipe(f)), src,
-            <&mut [u8; 16]>::try_from(&mut dst[..16]).unwrap());
-    } else {
-        let n = asz.min(dst.len());
-        dst[..n].copy_from_slice(&src[..n]);
     }
 }
 
@@ -1269,7 +1077,6 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
         p: *p,
         pl,
         topo: 0,
-        x: 1,
         points: false,
         lines: false,
         color: null_mut(),
@@ -1277,18 +1084,11 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
         nextra: 0,
         w: 0,
         h: 0,
-        idx: Host::empty(),
-        idx_base: 0,
-        vmin: 0,
-        vmax: 0,
-        imin: p.first_instance as i64,
-        imax: p.first_instance as i64 + p.instances as i64 - 1,
         first_of_batch: false,
         takes_clear: false,
         state: Vec::new(),
         state_same: false,
         load: 0,
-        pairs: Vec::new(),
         idx_off: 0,
         index_code: 0,
         voff_out: 0,

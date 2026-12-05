@@ -41,10 +41,8 @@ pub struct Flags(pub u32);
 
 impl Flags {
     // Vertex stage.
-    pub fn fetching(self) -> bool { self.0 & BORGC_VS_FETCH != 0 }
     pub fn point_quads(self) -> bool { self.0 & BORGC_VS_POINT_QUADS != 0 }
     pub fn pntc_varyings(self) -> bool { self.0 & BORGC_VS_PNTC_VARYINGS != 0 }
-    pub fn instanced(self, loc: u32) -> bool { self.0 >> loc & 1 != 0 }
     // Fragment stage.
     pub fn bytes_packed(self) -> bool { self.0 & BORGC_FS_BYTES_PACKED != 0 }
     pub fn r8_unorm(self) -> bool { self.0 & BORGC_FS_R8_UNORM != 0 }
@@ -72,9 +70,8 @@ mod tests {
 
     #[test]
     fn vertex_bits() {
-        let f = Flags(0xC000_0005);
-        assert!(f.fetching() && f.point_quads() && !f.pntc_varyings());
-        assert!(f.instanced(0) && !f.instanced(1) && f.instanced(2));
+        let f = Flags(0x4000_0005);
+        assert!(f.point_quads() && !f.pntc_varyings());
         assert!(Flags(0x2000_0000).pntc_varyings());
     }
 

@@ -400,10 +400,7 @@ impl Selection<'_> {
                 | nir_op_ixor))
             // Vertex bit operations are never address math (gl_VertexIndex & 2, say).
             || (self.stage == Stage::Vertex && matches!(op, nir_op_ishr | nir_op_ushr
-                | nir_op_iand | nir_op_ior | nir_op_ixor))
-            || (self.stage == Stage::Vertex && self.flags.fetching() && matches!(op, nir_op_iadd
-                | nir_op_imul | nir_op_isub | nir_op_ishl | nir_op_umin | nir_op_umax | nir_op_imin
-                | nir_op_imax)))
+                | nir_op_iand | nir_op_ior | nir_op_ixor)))
     }
 
     /// The constant sources of `alu` as registers.
@@ -770,17 +767,6 @@ impl Selection<'_> {
             }
             nir_intrinsic_load_constant => self.constant_load(intr),
             nir_intrinsic_load_frag_coord if self.stage == Stage::Fragment => self.frag_coord(intr),
-            // A point is drawn as three vertices: its index is r30 / 3.
-            nir_intrinsic_load_vertex_id if self.flags.point_quads() => {
-                let idx = self.prog.fresh();
-                let l = self.sys_loc(30);
-
-                self.prog.loc.insert(idx, l);
-                let (m, one) = (self.konst(0xAAAA_AAAB), self.konst(1));
-                let h = self.prog.op0(Op::Mulhu, vec![idx, m]);
-                let q = self.prog.op0(Op::Srl, vec![h, one]);
-                self.sel.vec_map.insert(intr.def.index, vec![(q, 0)]);
-            }
             nir_intrinsic_load_vertex_id => {
                 let l = self.sys_loc(30);
 
@@ -792,8 +778,6 @@ impl Selection<'_> {
 
                 self.prog.loc.insert(intr.def.index, l);
             }
-            nir_intrinsic_load_input if self.stage == Stage::Vertex && self.flags.fetching()
-                => self.vertex_fetch(intr),
             nir_intrinsic_load_ubo => self.ssbo(intr),
             nir_intrinsic_load_input if self.stage == Stage::Vertex => self.vertex_input(intr),
             nir_intrinsic_store_output => self.store_output(intr),
@@ -1269,47 +1253,6 @@ impl Selection<'_> {
                 }).collect()
             }
         };
-        self.sel.vec_map.insert(intr.def.index, comps);
-    }
-
-    /// A vertex attribute fetched with TEX from its binding.
-    unsafe fn vertex_fetch(&mut self, intr: &nir_intrinsic_instr) {
-        const VERT_ATTRIB_GENERIC0: u32 = 15;
-        let loc = (intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F)
-            .wrapping_sub(VERT_ATTRIB_GENERIC0);
-        let n = intr.def.num_components as usize;
-        let ctl_bits = (1u32 << 16) | (128 + loc);
-        let twelve = self.konst(12);
-        let ctl = self.konst(ctl_bits);
-        // The index register: r30 (VertexIndex) or r31 (InstanceIndex).
-        let idx_reg = if loc < 16 && self.flags.instanced(loc) { 31 } else { 30 };
-        let idx = self.prog.next_vreg; self.prog.next_vreg += 1;
-        let l = self.sys_loc(idx_reg);
-
-        self.prog.loc.insert(idx, l);
-        // The element index i is texel (i & 4095, i >> 12) of a 4096-wide image.
-        let ty = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: ty, srcs: vec![idx, twelve],
-            swz: vec![0, 0], imm: 0 });
-        let hi = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sll.into(), dst: hi, srcs: vec![ty, twelve],
-            swz: vec![0, 0], imm: 0 });
-        let tx = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: tx, srcs: vec![idx, hi],
-            swz: vec![0, 0], imm: 0 });
-        let tex_v = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![tx, ty, ctl],
-            swz: vec![0, 0, 0], imm: 0 });
-        self.prog.tex_dsts.insert(tex_v);
-        let comp0 = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as u8;
-        let mut comps = Vec::with_capacity(n);
-        for c in 0..n {
-            let m = self.prog.next_vreg; self.prog.next_vreg += 1;
-            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: m, srcs: vec![tex_v, tex_v],
-                                  swz: vec![comp0 + c as u8, comp0 + c as u8],
-                                  imm: 0, });
-            comps.push((m, 0u8));
-        }
         self.sel.vec_map.insert(intr.def.index, comps);
     }
 

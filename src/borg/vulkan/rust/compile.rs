@@ -114,9 +114,10 @@ pub fn compile_stage(dev: &Device, sc: &mut Scratch, vfetch: u32,
             unsafe { borg_lower_a2c_discard(nir) };
         }
     }
-    let lines = BORGC_VS_FETCH | BORGC_VS_POINT_QUADS | BORGC_VS_LINES_BIT;
-    if vs && vfetch & lines == BORGC_VS_FETCH | BORGC_VS_LINES_BIT {
-        lower_lines(nir, vfetch & 0xFFFF);
+    if let Some(p) = unsafe { sc.lower_opts.vertex_pull.as_ref() }
+        .filter(|p| vs && matches!(p.prim, BORG_PRIM_LINES | BORG_PRIM_LINE_STRIP)) {
+        let instanced = (0..16).filter(|&l| p.attr[l].instance).fold(0, |m, l| m | 1 << l);
+        lower_lines(nir, instanced);
     }
     let retry = if vs || fs { unsafe { nir_shader_clone(null_mut(), nir) } } else { null_mut() };
     // After the lowering: a fragment shader's storage images become buffer accesses there.

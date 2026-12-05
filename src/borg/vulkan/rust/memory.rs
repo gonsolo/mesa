@@ -82,10 +82,6 @@ impl<'a> Host<'a> {
             mem: PhantomData })
     }
 
-    pub const fn empty() -> Self {
-        Host { base: std::ptr::null_mut(), len: 0, mem: PhantomData }
-    }
-
     /// # Safety
     /// `base..base + len` is mapped for `'a`.
     /// Bytes the caller owns, as a mapping.

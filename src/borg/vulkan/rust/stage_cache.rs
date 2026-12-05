@@ -69,7 +69,7 @@ pub fn key(sc: &Scratch, stages: &[VkPipelineShaderStageCreateInfo],
     }
     match pull {
         Some(p) => p.attr.iter().for_each(|a| put(&mut k,
-            &[a.format as u32, a.offset, a.stride, a.binding, a.instance as u32])),
+            &[a.format as u32, a.offset, a.stride, a.binding, a.instance as u32, p.prim])),
         None => k.push(0),
     }
     layout(sc, &mut k);

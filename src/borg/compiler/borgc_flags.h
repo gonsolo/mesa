@@ -5,11 +5,8 @@
 #ifndef BORGC_FLAGS_H
 #define BORGC_FLAGS_H
 
-#define BORGC_VS_FETCH              0x80000000u
 #define BORGC_VS_POINT_QUADS        0x40000000u
 #define BORGC_VS_PNTC_VARYINGS      0x20000000u
-#define BORGC_VS_LINES_BIT          0x10000000u
-#define BORGC_VS_INSTANCED(loc)     (1u << (loc))
 
 #define BORGC_FS_BYTES_PACKED       0x1u
 #define BORGC_FS_R8_UNORM           0x2u

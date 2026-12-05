@@ -46,16 +46,39 @@ bool borg_lower_a2c_discard(struct nir_shader *nir);
 /* Vertex pulling (docs/B13_device_memory.md, 1.7): each attribute with a format is loaded at
  * index * stride + offset from its vertex buffer and converted in the shader. Vertex buffer b's
  * address and size are words 2b and 2b + 1 of the draw's words, binding BORG_DRAW_SLOT of the
- * binding table. NULL: inputs stay load_input. */
+ * binding table. Points and lines are triangles, a corner per VertexIndex of a draw without
+ * indices (docs/B1_geometry_front_end.md); the shader finds the vertex in the draw's words.
+ * NULL: inputs stay load_input. */
 struct borg_vertex_attr {
    uint32_t format; /* enum pipe_format, 0 for none */
    uint32_t offset, stride, binding;
    bool instance;
 };
+#define BORG_PRIM_TRIANGLES 0
+#define BORG_PRIM_POINTS 1
+#define BORG_PRIM_LINES 2
+#define BORG_PRIM_LINE_STRIP 3
 struct borg_vertex_pull {
    struct borg_vertex_attr attr[16];
+   uint32_t prim; /* BORG_PRIM_* */
 };
 #define BORG_DRAW_SLOT 128
+/* The draw's words of a point or line draw, after the vertex buffers'. */
+#define BORG_DRAW_FIRST 32   /* firstVertex, or firstIndex */
+#define BORG_DRAW_VOFFSET 33 /* vertexOffset */
+#define BORG_DRAW_IMASK 34   /* the index mask, 0 without indices */
+#define BORG_DRAW_ISIZE 35   /* the index size, 0 without indices */
+#define BORG_DRAW_INDEX 36   /* the index buffer's address (any word without indices) */
+#define BORG_DRAW_RESTART 37 /* 1: an index of all ones ends a line strip */
+#define BORG_DRAW_PIXEL 38   /* 1 / width, 1 / height, width, height (FP32) */
+#define BORG_DRAW_WORDS 42
+/* Lines: the copy of the shader for the line's other end (borgvk lower_lines) reads its
+ * attributes at location + BORG_LINE_OTHER and its VertexIndex at BORG_LINE_VID; the half-pixel
+ * step is at BORG_LINE_STEP and a term added to w at BORG_LINE_KILL (NaN drops the line). */
+#define BORG_LINE_STEP 16
+#define BORG_LINE_KILL 17
+#define BORG_LINE_VID 18
+#define BORG_LINE_OTHER 24
 
 /* What one compile asks of the lowering; all zero for none. */
 struct borg_lower_opts {
@@ -96,8 +119,7 @@ void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_bl
 /* Implemented in Rust (src/borg/compiler/lib.rs). Writes up to buf_cap bytes
  * into out_buf and sets *out_len to the true blob size, so *out_len > buf_cap
  * signals an undersized buffer; returns the instruction count. */
-/* vfetch: bit 31 = fetch vertex inputs with TEX (slot 128 + location); bits 0..15 = the
- * locations whose binding is instance-rate. 0 keeps the cube's uniform-buffer pulling. */
+/* vfetch: the vertex stage's BORGC_VS_* options (borgc_flags.h). */
 /* out_select: a fragment shader keeps only colour output k (-1: all), for a target drawn on its
  * own. info, if not NULL, gets what the driver stages beside the blob. */
 /* A compute binding's window (compute.rs, dispatch.rs). */

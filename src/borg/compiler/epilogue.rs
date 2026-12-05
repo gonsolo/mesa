@@ -8,6 +8,7 @@ use crate::{BorgInstr, NO_DST};
 use borgc_flags::*;
 use crate::opcodes::Op;
 use crate::opcodes::CSR_ATTACHMENT;
+use compiler::bindings::VARYING_SLOT_PNTC;
 
 pub(crate) fn packed_layout(flags: Flags) -> (u32, Vec<(usize, u32, u32)>) {
     let vfetch = flags.0;
@@ -69,36 +70,23 @@ impl ShaderState {
             swz: vec![0], imm: crate::opcodes::CSR_DISCARD });
     }
 
-    /// Vertex epilogue for points, each drawn as one triangle around its square. Fetches the
-    /// corner's clip-space offset and point coordinate by vertex index, scales the offset by
-    /// gl_PointSize (clamped to 1..64) and w, and adds it to the position. The point coordinate
-    /// also goes out as two varyings when the fragment shader reads gl_PointCoord.
+    /// Vertex epilogue for points, each drawn as one triangle around its square. Takes the
+    /// corner's clip-space offset and point coordinate (borg_prim_vertices, stored as
+    /// VARYING_SLOT_PNTC), scales the offset by gl_PointSize (clamped to 1..64) and w, and adds it
+    /// to the position. The point coordinate also goes out as two varyings when the fragment
+    /// shader reads gl_PointCoord.
     pub unsafe fn epilogue_point_quads(&mut self) {
-        let ctl_bits = (1u32 << 16) | (128 + 16);
-        let ctl = self.konst(ctl_bits);
-        let idx = self.prog.next_vreg; self.prog.next_vreg += 1;
-        let l = self.sys_loc(30);
-        self.prog.loc.insert(idx, l);
-        let twelve = self.konst(12);   // shared with the attribute fetches
-        let ty = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Srl.into(), dst: ty, srcs: vec![idx, twelve],
-            swz: vec![0, 0], imm: 0 });
-        let hi = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sll.into(), dst: hi, srcs: vec![ty, twelve],
-            swz: vec![0, 0], imm: 0 });
-        let tx = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sub.into(), dst: tx, srcs: vec![idx, hi],
-            swz: vec![0, 0], imm: 0 });
-        let tex_v = self.prog.next_vreg; self.prog.next_vreg += 1;
-        self.prog.instrs.push(BorgInstr { mnem: Op::Tex.into(), dst: tex_v, srcs: vec![tx, ty, ctl],
-            swz: vec![0, 0, 0], imm: 0 });
-        self.prog.tex_dsts.insert(tex_v);
+        let Some(corner) = self.outs.stores.get(&VARYING_SLOT_PNTC).cloned() else {
+            return self.refuse("a point without its corner");
+        };
         let mut d = [0u32; 4];
-        for k in 0..4 {
-            let m = self.prog.next_vreg; self.prog.next_vreg += 1;
-            self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: m, srcs: vec![tex_v, tex_v],
-                swz: vec![k as u8, k as u8], imm: 0 });
-            d[k] = m;
+        for (k, &(r, c)) in corner.iter().enumerate().take(4) {
+            d[k] = if c == 0 { r } else {
+                let m = self.prog.fresh();
+                self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: m, srcs: vec![r, r],
+                    swz: vec![c, c], imm: 0 });
+                m
+            };
         }
         // gl_PointCoord rides as two more varyings, after the shader's own.
         if self.flags.pntc_varyings() {
