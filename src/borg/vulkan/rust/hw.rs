@@ -24,8 +24,8 @@ pub fn serves_extent(w: u32, h: u32, has_depth_stencil: bool) -> bool {
     (1..=4096).contains(&w) && (1..=4096).contains(&h) && (!has_depth_stencil || w * h <= 1 << 20)
 }
 
-/// A compute job as borgvk builds it (borgvk_cmd_dispatch.c): 12 header words, the program,
-/// register presets and buffers.
+/// A compute job as borgvk builds it (dispatch.rs): 12 header words, register presets and
+/// buffers.
 struct Job<'a> {
     b: &'a [u8],
     p: usize,
@@ -61,14 +61,13 @@ pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
     .flatten()
 }
 
-/// The job as register and memory accesses: program, presets and buffers in, one dispatch, the
-/// buffers out.
+/// The job as register and memory accesses: the program's address, presets and buffers in, one
+/// dispatch, the buffers out.
 pub fn run_job(d: &mut crate::dev::Dev, job: &[u8]) -> Option<Vec<u8>> {
     if job.len() < 48 {
         return None;
     }
     const GPR: u32 = 0;
-    const IMEM: u32 = 128;
     const CONTROL: u32 = 424;
     const C_CTRL: u32 = 752;
     const C_PC: u32 = 756;
@@ -76,27 +75,12 @@ pub fn run_job(d: &mut crate::dev::Dev, job: &[u8]) -> Option<Vec<u8>> {
     const C_Z: u32 = 764;
     const C_LOCAL: u32 = 768;
     const CODE_BASE: u32 = 0x318;
-    const IMEM_WORDS: u32 = 72;
-    const CODE_ADDR: u32 = 0xF0000;
     let mut j = Job { b: job, p: 0 };
     let h: [u32; 12] = std::array::from_fn(|_| j.take());
-    let [nprog, gx, gy, gz, lx, ly, lz, nregs, nbufs, bx, by, bz] = h;
-    let prog: Vec<u32> = (0..nprog).map(|_| j.take()).collect();
+    let [code, gx, gy, gz, lx, ly, lz, nregs, nbufs, bx, by, bz] = h;
     d.reg(CONTROL, 2);
-    // A program filling the window has no room there for its closing zero: it runs from DRAM.
-    if nprog >= IMEM_WORDS {
-        let mut code = prog.clone();
-        code.push(0);
-        d.mem_write(CODE_ADDR,
-            unsafe { std::slice::from_raw_parts(code.as_ptr().cast(), code.len() * 4) });
-        d.reg(CODE_BASE, CODE_ADDR);
-    }
-    for (i, &w) in prog.iter().take(IMEM_WORDS as usize).enumerate() {
-        d.reg(IMEM + 4 * i as u32, w);
-    }
-    if nprog < IMEM_WORDS {
-        d.reg(IMEM + 4 * nprog, 0);
-    }
+    // The program runs from device memory, where its pipeline put it.
+    d.reg(CODE_BASE, code);
     for _ in 0..nregs {
         let (r, v) = (j.take(), j.take());
         d.reg(GPR + 4 * r, v);

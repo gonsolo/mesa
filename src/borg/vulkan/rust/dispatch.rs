@@ -307,7 +307,7 @@ fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<u8> {
     data
 }
 
-/// Header (program size, groups, local size, presets, windows, group base), program, register
+/// Header (the program's address, groups, local size, presets, windows, group base), register
 /// presets with the group count where the program reads it, windows.
 fn build_job(pl: &Pipeline, g: [u32; 3], bufs: &[CsBuf]) -> Vec<u8> {
     fn put(job: &mut Vec<u8>, v: u32) {
@@ -317,12 +317,9 @@ fn build_job(pl: &Pipeline, g: [u32; 3], bufs: &[CsBuf]) -> Vec<u8> {
     let tex = bufs.iter().any(|b| b.addr == TEX_BYTES);
     let nregs = pl.cs_nregs + if tex { 2 } else { 0 } + 1;
     let staged = bufs.iter().filter(|b| !b.in_place).count() as u32;
-    for v in [pl.cs_nwords, g[0], g[1], g[2], pl.cs_local[0], pl.cs_local[1],
+    for v in [pl.cs_code, g[0], g[1], g[2], pl.cs_local[0], pl.cs_local[1],
         pl.cs_local[2], nregs, staged, 0, 0, 0] {
         put(&mut job, v);
-    }
-    for &w in &pl.cs_words[..pl.cs_nwords as usize] {
-        put(&mut job, w);
     }
     let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
     for i in 0..pl.cs_nregs as usize {
@@ -463,7 +460,7 @@ entrypoint! {
 
 fn dispatch(c: &mut CommandBuffer, gx: u32, gy: u32, gz: u32) {
     let direct = std::env::var_os("BORGVK_SIM_DIRECT").filter(|d| !d.is_empty());
-    let Some(pl) = c.cs_pipeline().filter(|p| p.cs_ok) else { return };
+    let Some(pl) = c.cs_pipeline().filter(|p| p.cs_ok && p.cs_code != 0) else { return };
     if gx == 0 || gy == 0 || gz == 0 || (direct.is_none() && !crate::hw::enabled()) {
         return;
     }
@@ -476,7 +473,10 @@ fn dispatch(c: &mut CommandBuffer, gx: u32, gy: u32, gz: u32) {
     if borgvk_corpus_on() {
         let out = merged.iter().zip(&bufs).fold(hash(BORGVK_CORPUS_SEED as u64, &[ran as u8]),
             |h, (m, b)| hash(h, &m[..b.size as usize]));
-        borgvk_corpus_log(b'D' as _, hash(BORGVK_CORPUS_SEED as u64, &job), out);
+        // The program by its words, not where it is.
+        let words: Vec<u8> =
+            pl.cs_words[..pl.cs_nwords as usize].iter().flat_map(|w| w.to_ne_bytes()).collect();
+        borgvk_corpus_log(b'D' as _, hash(hash(BORGVK_CORPUS_SEED as u64, &words), &job[4..]), out);
     }
     if ran {
         apply(&bufs, &merged);

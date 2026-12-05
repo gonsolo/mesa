@@ -90,6 +90,7 @@ pub struct Pipeline {
     pub cs_nwords: u32,
     pub cs_nregs: u32,
     pub cs_words: [u32; BORGVK_CS_WORDS_MAX as usize],
+    pub cs_code: u32, // cs_words and their closing zero in device memory
     pub cs_regs: [u32; 64],
     pub cs_local: [u32; 3],
     pub cs_flags: u32,
@@ -624,6 +625,13 @@ entrypoint! {
             if !pl.cs_ok {
                 out[i..].fill(null_mut());
                 return Err(VkError(VK_ERROR_UNKNOWN));
+            }
+            let n = pl.cs_nwords as usize;
+            let bytes = (n as u32 + 1) * 4;
+            if let Some((gpu, p, _)) = device.code.lock().unwrap().alloc(device.drm_fd, bytes) {
+                let words = pl.cs_words[..n].iter().chain(&[0]).flat_map(|w| w.to_le_bytes());
+                words.enumerate().for_each(|(i, b)| unsafe { *p.add(i) = b });
+                (pl.cs_code, pl.code_mem) = (gpu, (gpu, bytes));
             }
             out[i] = VkPipeline::from_object(pl.keep());
         }
