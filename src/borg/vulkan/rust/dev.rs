@@ -265,7 +265,8 @@ impl Dev {
     }
 
     /// One 'P' over the link: the register once `(v & mask) == val`, or after 200M cycles. A poll
-    /// for idle or a fence brings the board's dirty pages along: no round trip of their own.
+    /// for idle brings the board's dirty pages along: no round trip of their own. Not a fence's:
+    /// a 'D' while the GPU still runs, after a poll that timed out, never answers.
     fn poll(&mut self, off: u32, mask: u32, val: u32) -> u32 {
         self.flush_mem();
         self.flush_regs();
@@ -273,8 +274,7 @@ impl Dev {
         for w in [off, mask, val] {
             q.extend_from_slice(&w.to_le_bytes());
         }
-        let idle = self.shadow.is_some() && (off == std::mem::offset_of!(borg_gpu_t, status) as u32
-            || off == std::mem::offset_of!(borg_gpu_t, irq_status) as u32);
+        let idle = self.shadow.is_some() && off == std::mem::offset_of!(borg_gpu_t, status) as u32;
         self.fresh = false;
         self.put(&q);
         if idle {
