@@ -44,7 +44,7 @@ impl Job<'_> {
 
 /// A compute job on the device: the buffers' bytes after it, in job order.
 pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
-    crate::dev::with(|d| {
+    crate::sim::on_device(|d, ring| {
         use crate::stats::{Kind, Span};
         let heap = crate::heap::get();
         crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -52,7 +52,7 @@ pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
         heap.inspect(|h| h.to_board(d));
         drop(s);
         let s = Span::new(Kind::Run);
-        let out = run_job(d, job);
+        let out = run_job(d, ring, job);
         drop(s);
         let _s = Span::new(Kind::Fetch);
         heap.inspect(|h| h.from_board(d));
@@ -61,9 +61,10 @@ pub fn compute(job: &[u8]) -> Option<Vec<u8>> {
     .flatten()
 }
 
-/// The job as register and memory accesses: the program's address, presets and buffers in, one
-/// dispatch, the buffers out.
-pub fn run_job(d: &mut crate::dev::Dev, job: &[u8]) -> Option<Vec<u8>> {
+/// The job as memory accesses and commands: the buffers in, the program's address, presets and
+/// one dispatch through the command processor's ring (else by register writes), the buffers out.
+pub fn run_job(d: &mut crate::dev::Dev, ring: Option<&mut crate::cp::Ring>, job: &[u8])
+    -> Option<Vec<u8>> {
     if job.len() < 48 {
         return None;
     }
@@ -78,17 +79,14 @@ pub fn run_job(d: &mut crate::dev::Dev, job: &[u8]) -> Option<Vec<u8>> {
     let mut j = Job { b: job, p: 0 };
     let h: [u32; 12] = std::array::from_fn(|_| j.take());
     let [code, gx, gy, gz, lx, ly, lz, nregs, nbufs, bx, by, bz] = h;
-    d.reg(CONTROL, 2);
     // The program runs from device memory, where its pipeline put it.
-    d.reg(CODE_BASE, code);
+    let mut regs = vec![[CONTROL, 2], [CODE_BASE, code]];
     for _ in 0..nregs {
         let (r, v) = (j.take(), j.take());
-        d.reg(GPR + 4 * r, v);
+        regs.push([GPR + 4 * r, v]);
     }
     if bx | by | bz != 0 {
-        d.reg(GPR + 4 * 12, bx);
-        d.reg(GPR + 4 * 13, by);
-        d.reg(GPR + 4 * 14, bz);
+        regs.extend([[GPR + 4 * 12, bx], [GPR + 4 * 13, by], [GPR + 4 * 14, bz]]);
     }
     if nbufs > BORGVK_CS_MAX_BUFS {
         return None;
@@ -101,12 +99,25 @@ pub fn run_job(d: &mut crate::dev::Dev, job: &[u8]) -> Option<Vec<u8>> {
         j.p += padded as usize;
         bufs.push((addr, size));
     }
-    d.reg(C_PC, 0);
-    d.reg(C_XY, gx | gy << 16);
-    d.reg(C_Z, gz);
-    d.reg(C_LOCAL, lx | ly << 8 | lx.wrapping_mul(ly).wrapping_mul(lz) << 16);
-    d.reg(C_CTRL, 1);
-    let st = d.wait(C_CTRL, 1, 1);
+    regs.push([C_PC, 0]);
+    regs.extend([[C_XY, gx | gy << 16], [C_Z, gz]]);
+    regs.push([C_LOCAL, lx | ly << 8 | lx.wrapping_mul(ly).wrapping_mul(lz) << 16]);
+    let st = match ring {
+        Some(r) => {
+            let mut w = crate::cp::Words::default();
+            w.regs(&regs);
+            w.run_compute(None);
+            if !r.push(&w.0) || !r.finish(d) {
+                return None;
+            }
+            d.read(C_CTRL)
+        }
+        None => {
+            regs.iter().for_each(|&[o, v]| d.reg(o, v));
+            d.reg(C_CTRL, 1);
+            d.wait(C_CTRL, 1, 1)
+        }
+    };
     if st & 1 == 0 || st & 8 != 0 || !d.ok {
         return None;
     }

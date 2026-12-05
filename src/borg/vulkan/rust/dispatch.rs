@@ -381,8 +381,11 @@ fn run_parts(direct: Option<&std::ffi::OsStr>, hdrs: &[[u32; HDR]],
     };
     hdrs.iter()
         .map(|h| match direct {
-            Some(d) =>
-                crate::dev::spawn(d).and_then(|mut dv| crate::hw::run_job(&mut dv, &part(h))),
+            // A simulator of its own, with a ring of its own.
+            Some(d) => crate::dev::spawn(d).and_then(|mut dv| {
+                let mut r = crate::cp::Ring::new(-1, &mut dv);
+                crate::hw::run_job(&mut dv, Some(&mut r).filter(|r| r.on), &part(h))
+            }),
             None => crate::hw::compute(&part(h)),
         })
         .collect()
