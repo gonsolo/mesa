@@ -96,8 +96,10 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
         | VK_FORMAT_FEATURE_BLIT_DST_BIT
         | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
         | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    // Depth and stencil blit only as sources, as Vulkan requires: no kernel writes them.
     if is_depth_stencil(f) {
-        return common | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        return common & !VK_FORMAT_FEATURE_BLIT_DST_BIT
+            | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
     }
     let mut r = common | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
         | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
@@ -126,6 +128,15 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
     }
     if !fmt::vk_is_int(f) {
         r |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    }
+    // Sampled and blitted from only where the texture unit reads the texels in place (none of
+    // these is required), blitted to only where a kernel renders them.
+    if crate::format::in_place_format(f).is_none() {
+        r &= !(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT
+            | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+    }
+    if r & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT == 0 {
+        r &= !VK_FORMAT_FEATURE_BLIT_DST_BIT;
     }
     if matches!(f, VK_FORMAT_R32_UINT | VK_FORMAT_R32_SINT) {
         r |= VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT;
