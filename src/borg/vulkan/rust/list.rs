@@ -446,27 +446,20 @@ impl Builder {
         }
     }
 
-    fn tex_desc_store(&mut self, g: &mut Out, d: &[u32; 16]) {
+    /// The lists copy the descriptors into their own tables (`draw_part`).
+    fn tex_desc_store(&mut self, d: &[u32; 16]) {
         let s = self.tex_slot;
         self.tex_desc[s as usize] = *d;
-        for (w, &v) in d.iter().enumerate() {
-            g.mem(TEX_DESC_TABLE_ADDR + s * 64 + w as u32 * 4, v);
-            g.mem(TEX_DESC_TABLE_ADDR + (BORG_VTEX_SLOT + s) * 64 + w as u32 * 4, v);
-        }
         self.tex_n = self.tex_n.max(s + 1);
         self.vtab_dirty = true;
         self.ftab_dirty = true;
     }
 
-    fn sampler_store(&mut self, g: &mut Out, samp: &[u32; 4]) {
+    fn sampler_store(&mut self, samp: &[u32; 4]) {
         let s = self.samp_slot;
         self.samp[s as usize] = *samp;
         self.samp_n = self.samp_n.max(s + 1);
         self.ftab_dirty = true;
-        for (i, &v) in samp.iter().enumerate() {
-            g.mem(SAMPLER_DESC_TABLE_ADDR + self.samp_slot * 16 + i as u32 * 4, v);
-        }
-        g.reg(r!(desc_flush), 0);
     }
 
     fn root_table(g: &mut Out, at: u32, ls: u32, tex: u32, samp: u32, table: u32) -> u32 {
@@ -828,16 +821,9 @@ impl Builder {
                 self.push[off as usize..(off + nw) as usize].copy_from_slice(&words[..nw as usize]);
                 (self.push_used, self.push_at) = (true, 0);
             }
-            &Cmd::Blend(cfg, k) => {
-                g.reg(r!(blend_cfg), cfg);
-                g.reg(r!(blend_const), k);
-                (self.st[0], self.st[1]) = (cfg, k);
-            }
+            // Blend, stencil and depth state go into the lists' state blocks.
+            &Cmd::Blend(cfg, k) => (self.st[0], self.st[1]) = (cfg, k),
             Cmd::State(s) => {
-                g.reg(r!(stencil_cfg), s[0]);
-                g.reg(r!(stencil_front), s[1]);
-                g.reg(r!(stencil_back), s[2]);
-                g.reg(r!(depth_cfg), s[3]);
                 self.cull_cfg = s[4];
                 self.st[2..6].copy_from_slice(&s[..4]);
                 self.raster_valid = true;
@@ -918,18 +904,10 @@ impl Builder {
                 }
                 let rows = count.div_ceil(4096);
                 let w1 = 4095 | (rows - 1) << 16 | 1 << 28 | 1 << 30;
-                let d = TEX_DESC_TABLE_ADDR + (BORG_VATTR_SLOT0 + slot) * 64;
                 let words = [base, w1, fmt << 14 | (swz & 0xFFF0_0000), stride << 12];
                 self.vtab[slot as usize] = words;
                 self.vtab_dirty = true;
                 self.ftab_dirty |= slot == BORGVK_CDATA_SLOT;
-                for (i, &v) in words.iter().enumerate() {
-                    g.mem(d + 4 * i as u32, v);
-                }
-                for i in 4..16 {
-                    g.mem(d + i * 4, 0);
-                }
-                g.reg(r!(desc_flush), 0);
             }
             Cmd::Draw(d) => {
                 if d.topology > 2 || d.index_type > 2 || d.restart > 255 {
@@ -987,15 +965,15 @@ impl Builder {
                 d[0] = TEXEL_BASE + self.tex_base;
                 d[1..4].copy_from_slice(d3);
                 d[4..].copy_from_slice(&self.tex_lvl);
-                self.tex_desc_store(g, &d);
-                self.sampler_store(g, samp);
+                self.tex_desc_store(&d);
+                self.sampler_store(samp);
                 for i in (0..nb).step_by(4) {
                     g.mem(TEXEL_BASE + self.tex_base + off + i, word(data, i as usize));
                 }
             }
             Cmd::TexDesc(d, samp) => {
-                self.tex_desc_store(g, d);
-                self.sampler_store(g, samp);
+                self.tex_desc_store(d);
+                self.sampler_store(samp);
             }
             &Cmd::Clear(t) => self.tile_clear = Some(t),
         }
