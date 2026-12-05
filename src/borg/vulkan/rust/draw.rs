@@ -359,7 +359,13 @@ fn send_table(a: &mut Arena, table: &[[u32; 2]]) -> Result<u32, Reject> {
         return Ok(0);
     }
     let words: Vec<u32> = table.iter().flatten().copied().collect();
-    Ok(upload(a, bytes_of(&words))? + 1)
+    // Draws of one vertex buffer share their table (slot 128 makes it 1 KiB).
+    if let Some(at) = a.same(bytes_of(&words)) {
+        return Ok(at + 1);
+    }
+    let at = upload(a, bytes_of(&words))?;
+    a.remember(bytes_of(&words), at);
+    Ok(at + 1)
 }
 
 fn set_entry(table: &mut Vec<[u32; 2]>, slot: u32, e: [u32; 2]) {
