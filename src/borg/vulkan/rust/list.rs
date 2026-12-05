@@ -26,6 +26,16 @@ pub trait Gpu {
             }
         }
     }
+    /// A bounded wait for the CP's fence `seq` at `addr`: whether it came.
+    fn fence(&mut self, _addr: u32, _seq: u32) -> bool {
+        let st = std::mem::offset_of!(borg_gpu_t, irq_status) as u32;
+        loop {
+            let v = self.read(st);
+            if v & 3 != 0 {
+                return v & 1 != 0;
+            }
+        }
+    }
     /// Register reads, each after an optional register write.
     fn reads(&mut self, ops: &[(Option<[u32; 2]>, u32)]) -> Vec<u32> {
         ops.iter().map(|&(w, off)| {

@@ -16,6 +16,7 @@ mod compiler;
 mod copy;
 #[deny(unsafe_code)]
 mod corpus;
+mod cp;
 mod descriptor_set;
 mod dev;
 mod device;

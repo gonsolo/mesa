@@ -276,6 +276,36 @@ impl Dev {
         }
     }
 
+    /// One 'P' over the link: the register once `(v & mask) == val`, or after 200M cycles. A poll
+    /// for idle or a fence brings the board's dirty pages along: no round trip of their own.
+    fn poll(&mut self, off: u32, mask: u32, val: u32) -> u32 {
+        self.flush_mem();
+        self.flush_regs();
+        let mut q = vec![b'P'];
+        for w in [off, mask, val] {
+            q.extend_from_slice(&w.to_le_bytes());
+        }
+        let idle = self.shadow.is_some() && (off == std::mem::offset_of!(borg_gpu_t, status) as u32
+            || off == std::mem::offset_of!(borg_gpu_t, irq_status) as u32);
+        self.fresh = false;
+        self.put(&q);
+        if idle {
+            self.put(b"D");
+        }
+        let mut r = [0u8; 4];
+        self.get(&mut r);
+        if idle {
+            self.get_dirty();
+            self.fresh = true;
+        }
+        u32::from_le_bytes(r)
+    }
+
+    /// The DRM device's file, or -1 over a link.
+    pub fn drm_fd(&self) -> i32 {
+        if let Link::Drm(fd) = self.link { fd } else { -1 }
+    }
+
     /// GPU memory at `off` into `p`.
     pub fn mem_read(&mut self, off: u32, p: &mut [u8]) {
         self.mem_reads(&mut [(off, p)]);
@@ -381,28 +411,8 @@ impl crate::list::Gpu for Dev {
                 }
             }
         }
-        self.flush_mem();
-        self.flush_regs();
-        let mut q = vec![b'P'];
-        for w in [off, mask, val] {
-            q.extend_from_slice(&w.to_le_bytes());
-        }
-        // On the board a poll for idle brings the dirty pages along: no round trip of their own.
-        let idle = self.shadow.is_some() && off == std::mem::offset_of!(borg_gpu_t, status) as u32;
-        self.fresh = false;
-        // A poll answers after 200M cycles even when the condition does not hold yet.
         loop {
-            self.put(&q);
-            if idle {
-                self.put(b"D");
-            }
-            let mut r = [0u8; 4];
-            self.get(&mut r);
-            if idle {
-                self.get_dirty();
-                self.fresh = true;
-            }
-            let v = u32::from_le_bytes(r);
+            let v = self.poll(off, mask, val);
             if v & mask == val || !self.ok {
                 return v;
             }
@@ -418,6 +428,22 @@ impl crate::list::Gpu for Dev {
                 eprintln!("[perf] waiting {p:?} fsm {:#x}", self.read(issue));
             }
         }
+    }
+
+    /// Over a link one poll of IRQ_STATUS's fence bit.
+    fn fence(&mut self, _addr: u32, _seq: u32) -> bool {
+        let st = std::mem::offset_of!(borg_gpu_t, irq_status) as u32;
+        if matches!(self.link, Link::Drm(_)) {
+            let _s = crate::stats::Span::new(crate::stats::Kind::Wait);
+            loop {
+                let v = self.read(st);
+                if v & 3 != 0 || !self.ok {
+                    return v & 1 != 0 || !self.ok;
+                }
+            }
+        }
+        let _s = crate::stats::Span::new(crate::stats::Kind::Wait);
+        self.poll(st, 1, 1) & 1 != 0 || !self.ok
     }
 
     fn mem(&mut self, addr: u32, v: u32) {

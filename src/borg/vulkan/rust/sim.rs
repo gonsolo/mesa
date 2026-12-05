@@ -36,6 +36,7 @@ struct Server {
     zb: u32,
     sb: u32,
     att: [u32; 4],
+    ring: Option<crate::cp::Ring>, // the command processor's, once a pass asked for it
 }
 
 // The memory is only touched under SERVER's lock.
@@ -56,6 +57,7 @@ impl Server {
             zb: 0,
             sb: 0,
             att: [0; 4],
+            ring: None,
         }
     }
 
@@ -131,6 +133,7 @@ impl Server {
     }
 
     fn stop(&mut self) {
+        self.ring = None;
         (self.to, self.from) = (None, None);
         if let Some(mut child) = self.child.take() {
             let _ = child.wait();
@@ -570,6 +573,14 @@ impl crate::list::Gpu for Raw<'_> {
         }
     }
 
+    fn fence(&mut self, addr: u32, seq: u32) -> bool {
+        let mut q = vec![b'V'];
+        q.extend_from_slice(&addr.to_le_bytes());
+        q.extend_from_slice(&seq.to_le_bytes());
+        let v = self.ask(&q);
+        !self.ok || v.wrapping_sub(seq) as i32 >= 0
+    }
+
     fn mem(&mut self, addr: u32, v: u32) {
         let p = match crate::heap::get().and_then(|h| h.host(addr)) {
             Some(p) => p,
@@ -577,6 +588,62 @@ impl crate::list::Gpu for Raw<'_> {
             None => return,
         };
         unsafe { p.cast::<u32>().write_unaligned(v) };
+    }
+}
+
+/// The command processor's ring, made on first use; None without a CP.
+fn ring(s: &mut Server) -> Option<&mut crate::cp::Ring> {
+    if s.ring.is_none() {
+        let r = if s.hw {
+            crate::dev::with(|d| crate::cp::Ring::new(d.drm_fd(), d))
+        } else {
+            let mut g = Raw { s: &mut *s, regs: Vec::new(), n: 0, ok: true };
+            let r = crate::cp::Ring::new(-1, &mut g);
+            g.send();
+            Some(r).filter(|_| g.ok)
+        };
+        s.ring = r;
+    }
+    s.ring.as_mut().filter(|r| r.on)
+}
+
+/// Runs what the ring holds and waits for it: false when the GPU failed.
+fn finish(s: &mut Server) -> bool {
+    let Some(mut r) = s.ring.take() else { return true };
+    let ok = if r.idle() {
+        true
+    } else if s.hw {
+        use crate::stats::{Kind, Span};
+        crate::dev::with(|d| {
+            let heap = crate::heap::get();
+            crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let s = Span::new(Kind::Up);
+            heap.inspect(|h| h.to_board(d));
+            drop(s);
+            let s = Span::new(Kind::Run);
+            let ok = r.finish(d);
+            drop(s);
+            let _s = Span::new(Kind::Fetch);
+            heap.inspect(|h| h.from_board(d));
+            ok && d.ok
+        }).unwrap_or(false)
+    } else {
+        let mut g = Raw { s: &mut *s, regs: Vec::new(), n: 0, ok: true };
+        let ok = r.finish(&mut g);
+        g.send();
+        ok && g.ok
+    };
+    s.ring = Some(r);
+    ok
+}
+
+/// The end of a submit, or a host step that reads or writes what the GPU may still be
+/// rendering: the commands the ring holds run first.
+pub fn cp_finish() {
+    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !finish(&mut s) {
+        lose("the command processor failed");
+        s.stop();
     }
 }
 

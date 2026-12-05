@@ -1,0 +1,203 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
+
+//! Borg's command processor (Borg docs/B17_command_processor.md): its command words, and the ring
+//! in device memory a queue submits through.
+
+use crate::ffi::*;
+use crate::list::Gpu;
+
+macro_rules! r {
+    ($f:ident) => {
+        std::mem::offset_of!(borg_gpu_t, $f) as u32
+    };
+}
+
+pub const REGS: u32 = 1;
+pub const CALL: u32 = 2;
+pub const RUN_PASS: u32 = 5;
+pub const RUN_COMPUTE: u32 = 6;
+pub const MEM_TO_REGS: u32 = 8;
+pub const WRITE_MEM: u32 = 9;
+pub const WAIT_MEM: u32 = 10;
+pub const FENCE: u32 = 12;
+
+/// WRITE_MEM sources and its ADD flag.
+pub const SRC_TIMESTAMP: u32 = 1;
+pub const SRC_REG: u32 = 2;
+pub const ADD: u32 = 4;
+
+/// The GPU's clock on the board: the timestamp's period.
+pub const CLOCK_HZ: u32 = 25_000_000;
+
+/// Command words, appended in order.
+#[derive(Default)]
+pub struct Words(pub Vec<u32>);
+
+impl Words {
+    fn cmd(&mut self, op: u32, flags: u32, payload: &[u32]) {
+        self.0.push(op | flags << 8 | (payload.len() as u32) << 16);
+        self.0.extend_from_slice(payload);
+    }
+
+    /// Register writes, as (offset, value) pairs.
+    pub fn regs(&mut self, pairs: &[[u32; 2]]) {
+        for c in pairs.chunks(0x7FFF) {
+            self.0.push(REGS | (2 * c.len() as u32 + 1) << 16);
+            self.0.push(c.len() as u32);
+            self.0.extend(c.iter().flatten());
+        }
+    }
+
+    pub fn call(&mut self, addr: u32, words: u32) {
+        self.cmd(CALL, 0, &[addr, words]);
+    }
+
+    /// A pass of `list` over tiles `[x0, x1) x [y0, y1)` in windows of `tw` x `th` tiles.
+    pub fn run_pass(&mut self, list: u32, tw: u32, th: u32, t: [u32; 4]) {
+        self.cmd(RUN_PASS, 0, &[list, tw | th << 16, t[0] | t[1] << 16, t[2] | t[3] << 16]);
+    }
+
+    /// A dispatch from the COMPUTE_* registers; with `groups` its counts from memory.
+    pub fn run_compute(&mut self, groups: Option<u32>) {
+        match groups {
+            Some(a) => self.cmd(RUN_COMPUTE, 1, &[a]),
+            None => self.cmd(RUN_COMPUTE, 0, &[]),
+        }
+    }
+
+    pub fn mem_to_regs(&mut self, addr: u32, reg: u32, n: u32) {
+        self.cmd(MEM_TO_REGS, 0, &[addr, reg, n]);
+    }
+
+    pub fn write(&mut self, addr: u32, v: u32) {
+        self.cmd(WRITE_MEM, 0, &[addr, v]);
+    }
+
+    /// Register `reg` to memory, added to the word there with `add`.
+    pub fn write_reg(&mut self, addr: u32, reg: u32, add: bool) {
+        self.cmd(WRITE_MEM, SRC_REG | if add { ADD } else { 0 }, &[addr, reg]);
+    }
+
+    /// The 64-bit timestamp, low word first.
+    pub fn timestamp(&mut self, addr: u32) {
+        self.cmd(WRITE_MEM, SRC_TIMESTAMP, &[addr, 0]);
+    }
+
+    /// Waits until the word at `addr` equals `v`.
+    pub fn wait_eq(&mut self, addr: u32, v: u32) {
+        self.cmd(WAIT_MEM, 0, &[addr, v, u32::MAX]);
+    }
+
+    pub fn fence(&mut self, seq: u32) {
+        self.cmd(FENCE, 0, &[seq]);
+    }
+}
+
+const RING_WORDS: u32 = 16384;
+const BYTES: usize = RING_WORDS as usize * 4 + 4096;
+
+/// The ring of the queue: commands since the last kick are pending; a finish fences, kicks and
+/// waits for them. Its fence word follows it.
+pub struct Ring {
+    fd: i32,
+    gem: u32,
+    gpu: u32,
+    map: *mut u32,
+    tail: u32,
+    pending: u32,
+    seq: u32,
+    pub on: bool, // the bitstream has a CP
+}
+
+// The mapping belongs to the ring; it is used under its owner's lock.
+unsafe impl Send for Ring {}
+
+impl Drop for Ring {
+    fn drop(&mut self) {
+        if !self.map.is_null() {
+            crate::memory::unback(self.fd, self.map.cast(), BYTES, self.gem, self.gpu);
+        }
+    }
+}
+
+impl Ring {
+    /// A ring in device memory, started on `g`; off without device memory or a CP.
+    pub fn new(fd: i32, g: &mut dyn Gpu) -> Ring {
+        // The fence word on a page of its own: the host never writes it.
+        let (map, gem, gpu) = crate::memory::back(fd, BYTES, false)
+            .unwrap_or((std::ptr::null_mut(), 0, 0));
+        let mut r = Ring { fd, gem, gpu, map: map.cast(), tail: 0, pending: 0, seq: 0, on: false };
+        if gpu == 0 {
+            return r;
+        }
+        // Older bitstreams have no CP: the fence register reads back as zero.
+        g.reg(r!(cp_fence_addr), r.fence());
+        r.on = g.read(r!(cp_fence_addr)) == r.fence();
+        if r.on {
+            g.reg(r!(cp_end), gpu + 4 * RING_WORDS);
+            g.reg(r!(cp_base), gpu);
+            g.reg(r!(irq_status), 3);
+        }
+        r
+    }
+
+    fn fence(&self) -> u32 {
+        self.gpu + 4 * RING_WORDS
+    }
+
+    /// Room for `n` more words before a finish, keeping the fence's and the one free word.
+    pub fn fits(&self, n: usize) -> bool {
+        self.pending as usize + n + 3 < RING_WORDS as usize
+    }
+
+    pub fn idle(&self) -> bool {
+        self.pending == 0
+    }
+
+    /// Appends commands; false when they do not fit.
+    pub fn push(&mut self, w: &[u32]) -> bool {
+        if !self.fits(w.len()) {
+            return false;
+        }
+        let mut rest = w;
+        while !rest.is_empty() {
+            let n = rest.len().min((RING_WORDS - self.tail) as usize);
+            let at = unsafe { self.map.add(self.tail as usize) };
+            unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), at, n) };
+            crate::heap::get().inspect(|h| h.wrote(at.cast(), n * 4));
+            self.tail = (self.tail + n as u32) % RING_WORDS;
+            rest = &rest[n..];
+        }
+        self.pending += w.len() as u32;
+        true
+    }
+
+    /// Fences the pending commands, starts them and waits once for the fence: false when the CP
+    /// stopped on an error.
+    pub fn finish(&mut self, g: &mut dyn Gpu) -> bool {
+        if self.pending == 0 {
+            return true;
+        }
+        self.seq = self.seq.wrapping_add(1).max(1);
+        let mut w = Words::default();
+        w.fence(self.seq);
+        self.push(&w.0);
+        self.pending = 0;
+        g.reg(r!(cp_tail), self.gpu + 4 * self.tail);
+        let ok = loop {
+            if g.fence(self.fence(), self.seq) {
+                break true;
+            }
+            let st = g.read(r!(irq_status));
+            if st & 2 != 0 {
+                crate::sim::lose(&format!("the command processor stopped: {st:#x}"));
+                g.reg(r!(cp_base), self.gpu);
+                self.tail = 0;
+                break false;
+            }
+        };
+        g.reg(r!(irq_status), 1);
+        ok
+    }
+}
