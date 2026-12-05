@@ -181,7 +181,7 @@ fn mrt(formats: &[VkFormat]) -> (bool, u32) {
 }
 
 /// Fragment options from the colour targets.
-fn frag_options(formats: &[VkFormat], mrt: bool, mrt_opt: u32) -> u32 {
+pub(crate) fn frag_options(formats: &[VkFormat], mrt: bool, mrt_opt: u32) -> u32 {
     if mrt {
         return BORGC_FS_MULTI_TARGET
             | (formats.len() as u32 - 1) << BORGC_FS_TARGETS_SHIFT | mrt_opt;

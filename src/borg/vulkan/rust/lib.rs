@@ -7,6 +7,7 @@ mod ffi {
 }
 
 mod arena;
+mod blit;
 #[deny(unsafe_code)]
 mod clear;
 mod cmd_buffer;

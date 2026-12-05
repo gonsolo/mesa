@@ -575,6 +575,12 @@ fn taps(f: f32, size: u32) -> ([i32; 2], [f32; 2]) {
 }
 
 fn blit(src: &Image, dst: &Image, regions: &[BlitRegion], nearest: bool) {
+    let gpu: Vec<_> = regions.iter().map(|r| crate::blit::Region {
+        src: (r.src.level, r.src.layer, layers(&src.vk, &r.src)), src_offsets: r.src_offsets,
+        dst: (r.dst.level, r.dst.layer), dst_offsets: r.dst_offsets }).collect();
+    if crate::blit::run(src, dst, &gpu, nearest) {
+        return;
+    }
     if src.host().is_none() || dst.host().is_none() {
         return;
     }
