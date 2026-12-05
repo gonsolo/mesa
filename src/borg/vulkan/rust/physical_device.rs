@@ -7,7 +7,7 @@
 use crate::entrypoint::{entrypoint, find_out, pointee, vk_error};
 use crate::ffi::*;
 use crate::fmt;
-use crate::format::srgb8888;
+use crate::format::{flush_format, srgb8888};
 use crate::object::{allocate, Owned, Zeroed};
 use crate::device::Instance;
 use crate::image::blocks;
@@ -100,8 +100,12 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
     }
     let mut r = common | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
         | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
-    // The tile path converts sRGB for RGBA8 and BGRA8 only.
-    if fmt::is_srgb(fmt::pipe(f)) && srgb8888(f).is_none() {
+    // The tile path converts sRGB for RGBA8 and BGRA8 only. A format with no flush code, or a
+    // texel unlike the tile's pixel (three components, B10G11R11, E5B9G9R9), is no colour
+    // attachment: no mandatory format table (formats.adoc) requires one.
+    let code = flush_format(f);
+    if fmt::is_srgb(fmt::pipe(f)) && srgb8888(f).is_none() || code == 0
+        || blocks(f).bs != crate::sim::flush_bytes(code) {
         r &= !VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
     }
     if matches!(
