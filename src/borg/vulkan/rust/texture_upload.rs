@@ -204,6 +204,20 @@ pub fn generic_texture(view: &vk_image_view, img: &Image) -> Option<Texture> {
     build(&dview, &d.img)
 }
 
+/// The view's swizzle after `fsw`, the hardware channel of each of the format's.
+fn swizzle(view: &vk_image_view, fsw: [u32; 4]) -> [u32; 4] {
+    let sw = [view.swizzle.r, view.swizzle.g, view.swizzle.b, view.swizzle.a];
+    std::array::from_fn(|i| {
+        let c = if sw[i] == VK_COMPONENT_SWIZZLE_IDENTITY { VK_COMPONENT_SWIZZLE_R + i as u32 }
+            else { sw[i] };
+        if (VK_COMPONENT_SWIZZLE_R..=VK_COMPONENT_SWIZZLE_A).contains(&c) {
+            VK_COMPONENT_SWIZZLE_R + fsw[(c - VK_COMPONENT_SWIZZLE_R) as usize]
+        } else {
+            c
+        }
+    })
+}
+
 /// The descriptor of a view the sampler reads where it is: a tiled colour image of one sample
 /// in device memory, in a format it takes unconverted.
 pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
@@ -211,22 +225,24 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
     if gpu == 0 || img.vk.samples > 1 || !img.backed() {
         return None;
     }
-    let unconverted = || {
-        let (format, tc) = tex_format(view.format, false)?;
-        (tc.sch == 0 && tc.pack16 == 0 && tc.zstride == 0
-            && tc.obpp == crate::image::blocks(img.vk.format).bs).then_some(format)
-    };
+    let unconverted = || crate::format::in_place_format(view.format)
+        .filter(|(f, _)| f.bytes() == crate::image::blocks(img.vk.format).bs);
     let Some((t, planes)) = crate::texels::tiled_of(img)
         else { return linear_in_place(view, img, gpu, unconverted()?) };
-    // Depth planes hold D16 or float texels (D24 as float too: not the sampler's format).
+    let mut fsw = [0, 1, 2, 3];
+    // Depth planes hold D16 or FP32 texels.
     let stencil = view.aspects & VK_IMAGE_ASPECT_STENCIL_BIT != 0;
     let (p, format) = match planes {
-        crate::texels::Planes::Color => (0, unconverted()?),
+        crate::texels::Planes::Color => {
+            let (f, sw) = unconverted()?;
+            fsw = sw;
+            (0, f)
+        }
         crate::texels::Planes::Stencil => (0, TexFormat::R8_UINT),
         crate::texels::Planes::Depth { stencil: true, .. } if stencil => (1, TexFormat::R8_UINT),
         crate::texels::Planes::Depth { z16: true, .. } if !stencil => (0, TexFormat::D16_UNORM),
-        crate::texels::Planes::Depth { .. } if !stencil && matches!(img.vk.format,
-            VK_FORMAT_D32_SFLOAT | VK_FORMAT_D32_SFLOAT_S8_UINT) => (0, TexFormat::D32_SFLOAT),
+        // D24 is FP32 in its plane.
+        crate::texels::Planes::Depth { .. } if !stencil => (0, TexFormat::D32_SFLOAT),
         _ => return None,
     };
     let is3d = img.vk.image_type == VK_IMAGE_TYPE_3D;
@@ -239,26 +255,33 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
         VK_IMAGE_VIEW_TYPE_3D => (TexType::D3, 1),
         _ => return None,
     };
-    // A 2D view of a 3D image's slice is not a layer of the layout.
-    if is3d != (ty == TexType::D3) {
+    // A 2D view of a 3D image (one level): its slices as layers.
+    let slices = is3d && ty == TexType::D2;
+    if is3d != (ty == TexType::D3) && !slices {
         return None;
     }
     let base = view.base_mip_level;
     let levels =
         if base < img.vk.mip_levels { view.level_count.min(img.vk.mip_levels - base) } else { 0 };
+    let levels = if slices { levels.min(1) } else { levels };
     let shr = |e: u32, l: u32| e.checked_shr(l).unwrap_or(0).max(1);
     let (w, h) = (shr(img.vk.extent.width, base),
         if ty == TexType::D1 { 1 } else { shr(img.vk.extent.height, base) });
-    let depth = if is3d { shr(img.vk.extent.depth, base) } else { layers };
+    let depth = if is3d && !slices { shr(img.vk.extent.depth, base) } else { layers };
     if levels == 0 || levels > 13 || w > 4096 || h > 4096 || depth == 0 || depth > 1024 {
         return None;
     }
-    let sw = [view.swizzle.r, view.swizzle.g, view.swizzle.b, view.swizzle.a];
+    let slice = |z: u32| t.texel(p, base, 0, [0, 0, z], 0);
+    let (first, pitch) = match (slices, is3d) {
+        (true, _) => (slice(view.base_array_layer), slice(1) - slice(0)),
+        (_, true) => (t.level_base(p, base, 0), t.layer_size(p)),
+        _ => (t.level_base(p, base, view.base_array_layer), t.layer_size(p)),
+    };
+    let sw = swizzle(view, fsw);
     let desc = TexDesc { width: w, height: h, ty, linear: false, depth_or_layers: depth,
-        levels, format, swizzle: sw, pitch: t.layer_size(p) as u32 };
+        levels, format, swizzle: sw, pitch: pitch as u32 };
     let mut d = [0u32; 16];
-    d[0] = gpu + (img.offset + t.level_base(p, base,
-        if is3d { 0 } else { view.base_array_layer })) as u32;
+    d[0] = gpu + (img.offset + first) as u32;
     d[1..4].copy_from_slice(&desc.pack());
     for l in 1..levels {
         d[3 + l as usize] = (t.level_offset(p, base + l) - t.level_offset(p, base)) as u32;
@@ -268,7 +291,7 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
 
 /// A linear image's view of one level and layer, read where it is with its row pitch.
 fn linear_in_place(view: &vk_image_view, img: &Image, gpu: u32,
-    format: TexFormat) -> Option<[u32; 16]> {
+    (format, fsw): (TexFormat, [u32; 4])) -> Option<[u32; 16]> {
     let base = view.base_mip_level;
     let one = base < img.vk.mip_levels && view.level_count.min(img.vk.mip_levels - base) == 1;
     let ty = match view.view_type {
@@ -288,7 +311,7 @@ fn linear_in_place(view: &vk_image_view, img: &Image, gpu: u32,
     if w > 4096 || h > 4096 || blk.bs >= 4 && addr & 3 != 0 {
         return None;
     }
-    let sw = [view.swizzle.r, view.swizzle.g, view.swizzle.b, view.swizzle.a];
+    let sw = swizzle(view, fsw);
     let desc = TexDesc { width: w, height: h, ty, linear: true, depth_or_layers: 1,
         levels: 1, format, swizzle: sw, pitch: stride * blk.bs };
     let mut d = [0u32; 16];

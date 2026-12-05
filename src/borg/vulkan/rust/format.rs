@@ -322,6 +322,28 @@ pub fn tex_format(f: VkFormat, stencil: bool) -> Option<(TexFormat, TexConv)> {
     Some((t, c))
 }
 
+/// The texture unit's format for texels of `f` read where they are, and the hardware channel of
+/// each of `f`'s: its own formats, and others that are one of them with channels swapped.
+pub fn in_place_format(f: VkFormat) -> Option<(TexFormat, [u32; 4])> {
+    use TexFormat as T;
+    let swap = [2, 1, 0, 3];
+    Some(match f {
+        VK_FORMAT_B8G8R8A8_SNORM => (T::R8G8B8A8_SNORM, swap),
+        VK_FORMAT_B8G8R8A8_UINT => (T::R8G8B8A8_UINT, swap),
+        VK_FORMAT_B8G8R8A8_SINT => (T::R8G8B8A8_SINT, swap),
+        VK_FORMAT_B5G6R5_UNORM_PACK16 => (T::R5G6B5_UNORM_PACK16, swap),
+        VK_FORMAT_R4G4B4A4_UNORM_PACK16 => (T::B4G4R4A4_UNORM_PACK16, swap),
+        VK_FORMAT_A4R4G4B4_UNORM_PACK16 => (T::B4G4R4A4_UNORM_PACK16, [1, 0, 3, 2]),
+        VK_FORMAT_A4B4G4R4_UNORM_PACK16 => (T::B4G4R4A4_UNORM_PACK16, [3, 0, 1, 2]),
+        VK_FORMAT_A2R10G10B10_UNORM_PACK32 => (T::A2B10G10R10_UNORM_PACK32, swap),
+        VK_FORMAT_A2R10G10B10_UINT_PACK32 => (T::A2B10G10R10_UINT_PACK32, swap),
+        _ => {
+            let (t, c) = tex_format(f, false)?;
+            (c.sch == 0 && c.pack16 == 0 && c.zstride == 0).then_some((t, [0, 1, 2, 3]))?
+        }
+    })
+}
+
 /// Converts `n` texels from `src` to the layout the texture unit reads.
 pub fn tex_convert(c: &TexConv, dst: &mut [u8], src: &[u8], n: usize) {
     let (bpp, obpp, cs) = (c.bpp as usize, c.obpp as usize, c.cs as usize);
