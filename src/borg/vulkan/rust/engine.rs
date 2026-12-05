@@ -2,16 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 //! Transfers on Borg's copy engine (docs/B16_copy_engine.md): a command's copies and fills as one
-//! copy list, run in a job of their own.
+//! copy list, run by the command processor in order with the passes.
 
+use crate::arena::Arena;
 use crate::ffi::*;
 use crate::image::Image;
-use crate::list::Gpu;
 
-/// The list and the data it copies from, in the per-batch heap: a copy job has no batch.
-const AREA: u32 = BORG_HEAP_SPI;
 const ENTRIES: usize = 1023;
-const DATA: u32 = AREA + 0x10000;
 const DATA_BYTES: usize = 0x10000;
 
 /// One side of a copy: linear rows or Borg's 4x4 tiles, pitch per row or row of tiles.
@@ -153,6 +150,7 @@ pub fn enabled() -> bool {
 pub struct List {
     entries: Vec<[u32; 16]>,
     data: Vec<u8>,
+    reads: Vec<bool>, // the copy reads the data
 }
 
 impl List {
@@ -161,41 +159,45 @@ impl List {
         if !enabled() || copies.is_empty() || copies.len() > ENTRIES || data.len() > DATA_BYTES {
             return None;
         }
-        let mut entries = copies.iter().map(|c| c.entry()).collect::<Option<Vec<_>>>()?;
-        if !data.is_empty() {
-            entries.iter_mut().zip(copies).filter(|(_, c)| c.fill.is_none())
-                .for_each(|(e, _)| e[3] += DATA);
-        }
-        Some(List { entries, data: data.to_vec() })
+        let entries = copies.iter().map(|c| c.entry()).collect::<Option<Vec<_>>>()?;
+        let reads = copies.iter().map(|c| !data.is_empty() && c.fill.is_none()).collect();
+        Some(List { entries, data: data.to_vec(), reads })
     }
 
-    /// The list into memory and COPY_LIST: register accesses after it wait for the copies.
-    pub fn emit(&self, g: &mut dyn Gpu) {
-        let n = self.entries.len();
-        for (i, e) in self.entries.iter().chain([&[0; 16]]).enumerate() {
-            for (j, &w) in e.iter().enumerate().take(if i < n { 13 } else { 1 }) {
-                g.mem(AREA + 64 * i as u32 + 4 * j as u32, w);
-            }
-        }
-        for (i, w) in self.data.chunks(4).enumerate() {
-            let mut b = [0u8; 4];
-            b[..w.len()].copy_from_slice(w);
-            g.mem(DATA + 4 * i as u32, u32::from_le_bytes(b));
-        }
-        g.reg(std::mem::offset_of!(borg_gpu_t, copy_list) as u32, AREA);
-        g.wait(std::mem::offset_of!(borg_gpu_t, status) as u32, STATUS_REG_T__IDLE_bm,
-            STATUS_REG_T__IDLE_bm);
+    /// The list into the ring, after the commands it holds; whether it went in.
+    pub fn push(&self) -> bool {
+        crate::sim::ring_arena(|a| {
+            let data = if self.data.is_empty() { 0 } else {
+                let Some(at) = a.alloc(self.data.len() as u32, 4) else { return false };
+                a.write(at, &self.data);
+                at
+            };
+            let mut e = self.entries.clone();
+            e.iter_mut().zip(&self.reads).filter(|(_, &r)| r).for_each(|(e, _)| e[3] += data);
+            place(a, &e).is_some_and(|at| push(&[at]))
+        })
     }
+}
 
-    /// Runs it now, in a job of its own; whether it ran.
-    pub fn run(&self) -> bool {
-        crate::sim::run_copies(self)
-    }
+/// Entries into device memory as a list, its end after them: the list's address.
+pub fn place(a: &mut Arena, entries: &[[u32; 16]]) -> Option<u32> {
+    let at = a.alloc(64 * (entries.len() as u32 + 1), 64)?;
+    let mut b: Vec<u8> = entries.iter().flatten().flat_map(|w| w.to_le_bytes()).collect();
+    b.extend([0; 64]);
+    a.write(at, &b);
+    Some(at)
+}
+
+/// COPY_LIST of each list into the ring; whether they went in.
+pub fn push(lists: &[u32]) -> bool {
+    let mut w = crate::cp::Words::default();
+    lists.iter().for_each(|&l| w.copy_list(l));
+    crate::sim::cp_on() && crate::sim::cp_push(&w.0)
 }
 
 /// Runs the copies on Borg; false (and nothing done) when the engine does not take them.
 pub fn run(copies: &[Copy], data: &[u8]) -> bool {
-    List::new(copies, data).is_some_and(|l| l.run())
+    List::new(copies, data).is_some_and(|l| l.push())
 }
 
 #[cfg(test)]

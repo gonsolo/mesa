@@ -852,44 +852,6 @@ fn cp_pass(s: &mut Server, l: &Layout, t: &Targets, prog: &Prog, cp: Option<(u32
     ok
 }
 
-/// A copy list in a job of its own: on the board the heap's changes go first and what Borg wrote
-/// comes back after it. Whether it ran.
-pub fn run_copies(list: &crate::engine::List) -> bool {
-    let direct = std::env::var_os("BORGVK_SIM_DIRECT");
-    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    if !s.start(direct.as_deref()) {
-        lose("cannot start the simulator");
-        s.stop();
-        return false;
-    }
-    if s.hw {
-        use crate::stats::{Kind, Span};
-        return crate::dev::with(|d| {
-            let heap = crate::heap::get();
-            crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            {
-                let _s = Span::new(Kind::Up);
-                heap.inspect(|h| h.to_board(d));
-            }
-            {
-                let _s = Span::new(Kind::Run);
-                list.emit(d);
-            }
-            let _s = Span::new(Kind::Fetch);
-            heap.inspect(|h| h.from_board(d));
-            d.ok
-        }).unwrap_or(false);
-    }
-    let mut g = Raw { s: &mut s, regs: Vec::new(), n: 0, ok: true };
-    list.emit(&mut g);
-    if !g.ok {
-        lose("the simulator stopped answering");
-        s.stop();
-        return false;
-    }
-    true
-}
-
 /// A pass's size; depth only: no colour attachment, nothing of it goes in or comes back.
 pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
     area: [u32; 2]) -> Option<(u32, u32)> {

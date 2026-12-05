@@ -275,7 +275,6 @@ fn engine_clear(view: &vk_image_view, image: &Image, aspect: VkImageAspectFlags,
 /// drawn on Borg, else every aspect as a fill on the copy engine, else by the host.
 pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
-    crate::sim::cp_finish();
     let Some(image) = view.image() else { return };
     let r = [rect.offset.x.max(0) as u32, rect.offset.y.max(0) as u32,
         (rect.offset.x.max(0) as u32).saturating_add(rect.extent.width),
@@ -304,6 +303,7 @@ pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags,
 fn clear_rect_host(view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
     let Some(image) = view.image() else { return };
+    crate::sim::cp_finish();
     discard_cleared(image, view, aspect, rect, base_layer, layers);
     let Some((t, pf)) = mapped(image) else { return };
     let mut pixel = [0u8; 16];

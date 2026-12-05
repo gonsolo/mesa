@@ -49,6 +49,7 @@ entrypoint! {
             engine::run(&linear_copies(0, g + offset, size, Some(data)), &[])) {
             return;
         }
+        crate::sim::cp_finish();
         let Some(h) = buffer.host() else { return };
         h.fill(offset as usize, &data.to_ne_bytes(), (size / 4) as usize);
     }
@@ -65,6 +66,7 @@ entrypoint! {
             engine::run(&linear_copies(0, g + offset, size, None), bytes)) {
             return;
         }
+        crate::sim::cp_finish();
         let Some(h) = buffer.host() else { return };
         h.write(offset as usize, bytes);
     }
@@ -79,6 +81,7 @@ fn copy_buffer(src: &Buffer, dst: &Buffer, regions: impl Iterator<Item = (u64, u
             return;
         }
     }
+    crate::sim::cp_finish();
     let (Some(s), Some(d)) = (src.host(), dst.host()) else { return };
     for (from, to, size) in regions {
         s.copy(from as usize, &d, to as usize, size as usize);
@@ -502,6 +505,7 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
         i = j;
     }
     if !cpu.is_empty() {
+        crate::sim::cp_finish();
         let (Some(_), Some(_)) = (img.host(), buf.host()) else { return };
         for r in cpu {
             buffer_image(img, buf, r, to_buffer);
@@ -511,11 +515,13 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
         decode(img, &r.sub, r.offset, r.extent);
     }
     if to_buffer && crate::hw::enabled() && regions.len() == 1 && regions[0].offset == [0; 3] {
+        crate::sim::cp_finish();
         let r = &regions[0];
         crate::scanout::copied(img, r.row_length, r.extent,
             |n| buf.host()?.with_bytes(r.buffer_offset as usize, n, |b| b.to_vec()));
     }
     if to_buffer && borgvk_corpus_on() {
+        crate::sim::cp_finish();
         let Some(bh) = buf.host() else { return };
         let key = hash(BORGVK_CORPUS_SEED, &img.vk.format.to_ne_bytes());
         let key = hash(key,

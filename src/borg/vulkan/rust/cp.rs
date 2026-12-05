@@ -17,6 +17,7 @@ pub const REGS: u32 = 1;
 pub const CALL: u32 = 2;
 pub const RUN_PASS: u32 = 5;
 pub const RUN_COMPUTE: u32 = 6;
+pub const COPY_LIST: u32 = 7;
 pub const MEM_TO_REGS: u32 = 8;
 pub const WRITE_MEM: u32 = 9;
 pub const WAIT_MEM: u32 = 10;
@@ -64,6 +65,11 @@ impl Words {
             Some(a) => self.cmd(RUN_COMPUTE, 1, &[a]),
             None => self.cmd(RUN_COMPUTE, 0, &[]),
         }
+    }
+
+    /// The copy list at `addr` on the copy engine.
+    pub fn copy_list(&mut self, addr: u32) {
+        self.cmd(COPY_LIST, 0, &[addr]);
     }
 
     pub fn mem_to_regs(&mut self, addr: u32, reg: u32, n: u32) {
