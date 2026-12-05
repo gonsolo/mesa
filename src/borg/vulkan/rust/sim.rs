@@ -657,6 +657,22 @@ pub fn cp_finish() {
     }
 }
 
+/// Appends commands to the ring, to run in order with the passes; false without a command
+/// processor.
+pub fn cp_push(w: &[u32]) -> bool {
+    let direct = std::env::var_os("BORGVK_SIM_DIRECT");
+    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !s.start(direct.as_deref()) || ring(&mut s).is_none() {
+        return false;
+    }
+    if !s.ring.as_ref().is_some_and(|r| r.fits(w.len())) && !finish(&mut s) {
+        lose("the command processor failed");
+        s.stop();
+        return false;
+    }
+    s.ring.as_mut().is_some_and(|r| r.push(w))
+}
+
 /// The simulator renders the lists: the occlusion counts, None when it stopped answering.
 fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
     let mut g = Raw { s, regs: Vec::new(), n: 0, ok: true };

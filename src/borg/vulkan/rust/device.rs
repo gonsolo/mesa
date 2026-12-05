@@ -295,7 +295,7 @@ entrypoint! {
             CmdResetEvent, CmdSetEvent2, CmdResetEvent2, CmdBindPipeline, CmdBindVertexBuffers,
             CmdBindDescriptorSets, CmdDraw, CmdDrawIndexed, CmdBindIndexBuffer, CmdDispatch,
             CmdDispatchIndirect, CmdDrawIndirect, CmdDrawIndexedIndirect, CmdBeginQuery,
-            CmdEndQuery, CmdResetQueryPool, CmdCopyQueryPoolResults
+            CmdEndQuery, CmdResetQueryPool, CmdCopyQueryPoolResults, CmdWaitEvents, CmdWaitEvents2
         );
         crate::record::install(&mut rec);
         let mut dt: vk_device_dispatch_table = std::mem::zeroed();
