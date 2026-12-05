@@ -9,12 +9,11 @@ use crate::engine::{self, Copy, Side};
 use crate::entrypoint::{entrypoint, pointee, Handle};
 use crate::ffi::*;
 use crate::fmt;
-use crate::image::{aspect_blocks, blocks, shape, z16_pack, z16_unpack, Image};
-use crate::memory::{Buffer, DeviceMemory};
+use crate::image::{aspect_blocks, blocks, z16_pack, z16_unpack, Image};
+use crate::memory::Buffer;
 use crate::vk::*;
 use crate::texel::{is_partial_ds_aspect, pack_rgba_float, unpack_rgba_float, Texel};
 use crate::texels::Texels;
-use borg_layout::image::Blocks;
 use std::ffi::c_void;
 
 pointee!(VkCopyBufferInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2,
@@ -512,70 +511,6 @@ entrypoint! {
     }
 }
 
-/// A block-compressed image decoded to R32G32B32A32_SFLOAT, with the memory behind it.
-pub struct Decoded {
-    pub img: Image,
-    _buf: Vec<u8>,
-}
-
-impl Drop for Decoded {
-    fn drop(&mut self) {
-        drop(unsafe { Box::from_raw(self.img.mem) });
-    }
-}
-
-/// `s` is mapped.
-pub fn decode_compressed_image(s: &Image) -> Option<Decoded> {
-    let pf = fmt::pipe(s.vk.format);
-    let sb = Blocks { bd: 1, ..blocks(s.vk.format) };
-    let rgba = Blocks { bs: 16, bw: 1, bh: 1, bd: 1 };
-    let layers = s.vk.array_layers.max(1);
-    let mut o = unsafe { std::ptr::read(s) };
-    (o.vk.format, o.vk.tiling) = (VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_TILING_LINEAR);
-    let total = (shape(&o).layer_size(rgba) * layers as u64) as usize;
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(total).ok()?;
-    buf.resize(total, 0u8);
-    let sh = s.host().unwrap();
-    let shr = |e: u32, l: u32| e.checked_shr(l).unwrap_or(0).max(1);
-    for layer in 0..layers {
-        for l in 0..s.vk.mip_levels {
-            let (w, h, d) = (shr(s.vk.extent.width, l), shr(s.vk.extent.height, l),
-                shr(s.vk.extent.depth, l));
-            let (soff, wb) = shape(s).level_offset(l, layer, sb);
-            let (doff, _) = shape(&o).level_offset(l, layer, rgba);
-            let sslice = wb as u64 * h.div_ceil(sb.bh) as u64 * sb.bs as u64;
-            let dslice = w as u64 * h as u64 * 16;
-            // Mesa's unpackers write whole blocks: decode block-aligned, keep the w x h part.
-            let (aw, ah) = (w.next_multiple_of(sb.bw) as usize, h.next_multiple_of(sb.bh) as usize);
-            let mut tmp = vec![0u8; aw * ah * 16];
-            for z in 0..d as u64 {
-                let Some(src) = sh.ptr((soff + z * sslice) as usize,
-                    sslice as usize) else { continue };
-                let at = (doff + z * dslice) as usize;
-                let Some(dst) = buf.get_mut(at..at + dslice as usize) else { continue };
-                unsafe {
-                    util_format_unpack_rgba_rect(
-                        pf,
-                        tmp.as_mut_ptr().cast(),
-                        aw as u32 * 16,
-                        src.cast(),
-                        wb * sb.bs,
-                        aw as u32,
-                        ah as u32,
-                    )
-                };
-                for (d, t) in dst.chunks_exact_mut(w as usize * 16).zip(tmp.chunks_exact(aw * 16)) {
-                    d.copy_from_slice(&t[..w as usize * 16]);
-                }
-            }
-        }
-    }
-    let mem = DeviceMemory { map: buf.as_mut_ptr().cast(), size: total, ..Default::default() };
-    (o.mem, o.offset) = (Box::into_raw(Box::new(mem)), 0);
-    Some(Decoded { img: o, _buf: buf })
-}
-
 fn read_z(pf: pipe_format, t: &Texel) -> f32 {
     if pf == PIPE_FORMAT_Z16_UNORM_S8_UINT {
         return z16_unpack([t[0], t[1]]);
@@ -613,15 +548,10 @@ fn blit(src: &Image, dst: &Image, regions: &[BlitRegion], nearest: bool) {
     if db.bw > 1 || db.bh > 1 {
         return;
     }
-    let decoded;
     let sb = blocks(src.vk.format);
-    let src = if sb.bw > 1 || sb.bh > 1 {
-        let Some(d) = decode_compressed_image(src) else { return };
-        decoded = d;
-        &decoded.img
-    } else {
-        src
-    };
+    if sb.bw > 1 || sb.bh > 1 {
+        return;
+    }
     let (Some(stx), Some(dtx)) = (Texels::of(src), Texels::of(dst)) else { return };
     let (spf, dpf) = (fmt::pipe(src.vk.format), fmt::pipe(dst.vk.format));
     let (is_uint, is_sint) = (fmt::is_pure_uint(spf), fmt::is_pure_sint(spf));

@@ -4,7 +4,6 @@
 //! Textures to the Borg as list builder commands: whole views in the sampler's layout and format,
 //! texel buffers, and the cube's downscaled RGBA8 rows.
 
-use crate::copy::decode_compressed_image;
 use crate::ffi::*;
 use crate::fmt;
 use crate::memory::ViewBuffer;
@@ -191,17 +190,11 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
     Some(Texture { data: out, desc, offs })
 }
 
-/// A sampled view, block-compressed images decoded first.
+/// A sampled view the texture unit does not read in place, converted; never a compressed one.
 pub fn generic_texture(view: &vk_image_view, img: &Image) -> Option<Texture> {
     img.host()?;
     let b = crate::image::blocks(img.vk.format);
-    if b.bw <= 1 && b.bh <= 1 {
-        return build(view, img);
-    }
-    let d = decode_compressed_image(img)?;
-    let mut dview = *view;
-    dview.format = d.img.vk.format;
-    build(&dview, &d.img)
+    (b.bw <= 1 && b.bh <= 1).then(|| build(view, img))?
 }
 
 /// The view's swizzle after `fsw`, the hardware channel of each of the format's.

@@ -12,8 +12,7 @@ borgvk_features(struct vk_features *f, struct vk_device_extension_table *e)
    e->EXT_host_query_reset = true;
 
    f->robustBufferAccess = true;
-   f->textureCompressionBC = true; /* the spec wants one compressed family */
-   f->textureCompressionETC2 = true; /* decoded on Borg (etc2.rs) */
+   f->textureCompressionETC2 = true; /* the spec wants one family: decoded on Borg (etc2.rs) */
    f->largePoints = true;
    f->occlusionQueryPrecise = true; /* OCC_COUNT is exact */
    /* 16-bit values are loaded from and stored to 32-bit words (borg_nir_passes.c). */

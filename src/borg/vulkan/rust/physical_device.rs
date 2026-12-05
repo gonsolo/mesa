@@ -57,13 +57,10 @@ fn is_ycbcr(f: VkFormat) -> bool {
 }
 
 fn is_compressed(f: VkFormat) -> bool {
-    (VK_FORMAT_ASTC_4x4_UNORM_BLOCK..=VK_FORMAT_ASTC_12x12_SRGB_BLOCK).contains(&f)
+    (VK_FORMAT_BC1_RGB_UNORM_BLOCK..=VK_FORMAT_BC7_SRGB_BLOCK).contains(&f)
+        || (VK_FORMAT_ASTC_4x4_UNORM_BLOCK..=VK_FORMAT_ASTC_12x12_SRGB_BLOCK).contains(&f)
         || (1000288000..=1000288029).contains(&f)
         || blocks(f).bd > 1
-}
-
-fn is_bc(f: VkFormat) -> bool {
-    (VK_FORMAT_BC1_RGB_UNORM_BLOCK..=VK_FORMAT_BC7_SRGB_BLOCK).contains(&f)
 }
 
 fn is_scaled(f: VkFormat) -> bool {
@@ -84,7 +81,7 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
         return 0;
     }
     // ETC2 and EAC decode on Borg into a copy the texture unit reads (etc2.rs).
-    if is_bc(f) || crate::image::decoded_format(f).is_some() {
+    if crate::image::decoded_format(f).is_some() {
         return VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
             | VK_FORMAT_FEATURE_BLIT_SRC_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
@@ -199,7 +196,7 @@ fn texel_buffer_features(f: VkFormat) -> VkFormatFeatureFlags {
 /// Linear-tiling, optimal-tiling and buffer features.
 pub fn format_properties(f: VkFormat) -> VkFormatProperties {
     let opt = optimal_features(f);
-    let (ds, bc) = (is_depth_stencil(f), is_bc(f) || crate::image::decoded_format(f).is_some());
+    let (ds, bc) = (is_depth_stencil(f), crate::image::decoded_format(f).is_some());
     let mut lin = if opt != 0 && !bc { VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
         | VK_FORMAT_FEATURE_TRANSFER_DST_BIT } else { 0 };
     if opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT != 0 && !ds && !bc {
