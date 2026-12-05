@@ -132,7 +132,8 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
         r &= !(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
     }
-    if r & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT == 0 {
+    if r & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT == 0 || crate::format::flush_format(f) == 0
+        || !blocks(f).bs.is_power_of_two() {
         r &= !VK_FORMAT_FEATURE_BLIT_DST_BIT;
     }
     if matches!(f, VK_FORMAT_R32_UINT | VK_FORMAT_R32_SINT) {
