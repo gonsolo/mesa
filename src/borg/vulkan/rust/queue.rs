@@ -50,7 +50,7 @@ extern "C" {
 
 /// Replay entries that read or write memory on the host: the work the ring holds runs first.
 /// Each becomes command processor work as its stream moves it to the GPU (copy engine, meta
-/// kernels, compute without staging).
+/// kernels).
 macro_rules! host_steps {
     ($($name:ident($($a:ident: $t:ty),*);)*) => {
         $(#[allow(non_snake_case)]
@@ -91,6 +91,4 @@ host_steps! {
         r: *const VkImageSubresourceRange);
     CmdClearDepthStencilImage(i: VkImage, l: VkImageLayout, v: *const VkClearDepthStencilValue,
         n: u32, r: *const VkImageSubresourceRange);
-    CmdDispatch(x: u32, y: u32, z: u32);
-    CmdDispatchIndirect(b: VkBuffer, off: VkDeviceSize);
 }

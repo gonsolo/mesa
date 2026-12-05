@@ -239,6 +239,14 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdDispatchIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
         offset: VkDeviceSize) {
+        // The command processor reads the counts; a packed program splits them on the host.
+        let packed = c.cs_pipeline().is_some_and(|p| p.cs_flags & 4 != 0);
+        let addr = buffer.and_then(|b| Some(b.memory()?.gpu).filter(|&g| g != 0)
+            .map(|g| g + (b.offset + offset) as u32));
+        if let Some(addr) = addr.filter(|_| !packed && crate::sim::cp_on()) {
+            return run_on(c, [1; 3], Some(addr));
+        }
+        crate::sim::cp_finish();
         for d in crate::draw::indirect::<VkDispatchIndirectCommand>(buffer, offset, 1, 0) {
             dispatch(c, d.x, d.y, d.z);
         }
@@ -246,14 +254,37 @@ entrypoint! {
 }
 
 fn dispatch(c: &mut CommandBuffer, gx: u32, gy: u32, gz: u32) {
+    if gx != 0 && gy != 0 && gz != 0 {
+        run_on(c, [gx, gy, gz], None);
+    }
+}
+
+/// The dispatch's runs into the command processor's ring, in order with the passes: REGS, then
+/// RUN_COMPUTE; with `indirect` the CP reads the counts there, and MEM_TO_REGS puts them in
+/// NumWorkGroups' presets. False without a command processor.
+fn push(pl: &Pipeline, runs: &[Vec<[u32; 2]>], indirect: Option<u32>) -> bool {
+    let mut w = crate::cp::Words::default();
+    for r in runs {
+        w.regs(r);
+        if let Some(a) = indirect {
+            let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
+            for reg in (0..pl.cs_nregs as usize).map(|i| pl.cs_regs[2 * i])
+                .filter(|&r| nwg != 0 && r <= nwg && r + 2 >= nwg) {
+                w.mem_to_regs(a + 4 * (nwg - reg), 4 * reg, 1);
+            }
+        }
+        w.run_compute(indirect);
+    }
+    crate::sim::cp_on() && crate::sim::cp_push(&w.0)
+}
+
+/// A dispatch of `g` groups, or of the counts at `indirect` in device memory.
+fn run_on(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
+    let [gx, gy, gz] = g;
     let Some(pl) = c.cs_pipeline().filter(|p| p.cs_ok && p.cs_code != 0) else { return };
     let pl: *const Pipeline = pl;
     // The pipeline stays alive while the command buffer runs.
     let pl = unsafe { &*pl };
-    let g = [gx, gy, gz];
-    if gx == 0 || gy == 0 || gz == 0 {
-        return;
-    }
     let Some(gathered) = gather(c, pl) else { return };
     let bufs = gathered.bufs.clone();
     let Some(root) = place(c, gathered) else {
@@ -261,7 +292,17 @@ fn dispatch(c: &mut CommandBuffer, gx: u32, gy: u32, gz: u32) {
         return;
     };
     let runs = runs(pl, g, root);
-    let ran = crate::sim::on_gpu(|gpu| runs.iter().all(|r| run(gpu, r)));
+    let ran = if push(pl, &runs, indirect) {
+        // What the corpus hashes is the dispatch's result.
+        if borgvk_corpus_on() {
+            crate::sim::cp_finish();
+        }
+        Some(true)
+    } else if indirect.is_some() {
+        None
+    } else {
+        crate::sim::on_gpu(|gpu| runs.iter().all(|r| run(gpu, r)))
+    };
     match ran {
         Some(true) => c.dispatched = true,
         Some(false) => crate::sim::lose("compute dispatch failed"),
