@@ -743,11 +743,16 @@ pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
         // The command buffer's: it outlives the recording.
         return f(unsafe { &mut *a });
     }
-    let mut a = SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem.take()
-        .unwrap_or_else(|| crate::arena::Arena::new(-1));
+    let a = SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem.take();
+    let mut a = a.unwrap_or_else(|| crate::arena::Arena::new(ring_fd()));
     let r = f(&mut a);
     SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem = Some(a);
     r
+}
+
+/// The DRM device the ring is on, or -1 for the device heap.
+pub fn ring_fd() -> i32 {
+    SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring.as_ref().map_or(-1, |r| r.fd())
 }
 
 /// The end of a submit, or a host step that reads or writes what the GPU may still be

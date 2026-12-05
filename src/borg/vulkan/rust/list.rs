@@ -36,6 +36,13 @@ pub trait Gpu {
             }
         }
     }
+    /// Starts the CP's ring up to byte `tail` of it, a buffer object of the DRM device.
+    fn submit(&mut self, _tail: u32) {}
+    /// A bounded wait, asleep, for the CP's fence `seq` on the DRM device: None while it has not
+    /// come, else Ok, or the CP's error status.
+    fn cp_wait(&mut self, _seq: u32) -> Option<Result<(), u32>> {
+        Some(Err(0))
+    }
     /// Register reads, each after an optional register write.
     fn reads(&mut self, ops: &[(Option<[u32; 2]>, u32)]) -> Vec<u32> {
         ops.iter().map(|&(w, off)| {

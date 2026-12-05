@@ -49,8 +49,10 @@ fn upload(vs: &[u8], fs: &[u8]) -> Option<[Code; 2]> {
         b.data[..s.len()].copy_from_slice(s);
         b.len = s.len() as u32;
     }
+    // On a DRM device its buffer objects; else the device heap.
+    let fd = if crate::sim::cp_on() { crate::sim::ring_fd() } else { -1 };
     let mut pool = CODE.lock().unwrap_or_else(|e| e.into_inner());
-    crate::list::upload_code(&mut pool, -1, &blobs).map(|(c, _)| c)
+    crate::list::upload_code(&mut pool, fd, &blobs).map(|(c, _)| c)
         .filter(|c| c[0].addr != 0 && c[1].addr != 0)
 }
 

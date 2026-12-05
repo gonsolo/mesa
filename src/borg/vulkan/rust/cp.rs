@@ -119,6 +119,13 @@ pub struct Ring {
 // The mapping belongs to the ring; it is used under its owner's lock.
 unsafe impl Send for Ring {}
 
+impl Ring {
+    /// The DRM device it was made on, or -1.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+}
+
 impl Drop for Ring {
     fn drop(&mut self) {
         if !self.map.is_null() {
@@ -135,6 +142,13 @@ impl Ring {
             .unwrap_or((std::ptr::null_mut(), 0, 0));
         let mut r = Ring { fd, gem, gpu, map: map.cast(), tail: 0, pending: 0, seq: 0, on: false };
         if gpu == 0 {
+            return r;
+        }
+        if gem != 0 {
+            // The DRM device sets the ring up itself, and fails without a CP.
+            let mut c = drm_borg_cp_ring { handle: gem, size: 4 * RING_WORDS,
+                fence: 4 * RING_WORDS, pad: 0 };
+            r.on = crate::drm::ioctl(fd, crate::drm::CP_RING, &mut c);
             return r;
         }
         // Older bitstreams have no CP: the fence register reads back as zero.
@@ -194,6 +208,12 @@ impl Ring {
         w.fence(self.seq);
         // `fits` kept the room for it.
         self.put(&w.0);
+        if self.gem != 0 {
+            // A buffer object: the words are in the GPU's memory already.
+            self.pending = 0;
+            g.submit(4 * self.tail);
+            return true;
+        }
         // The words go to the GPU as they are: over a link no page of the ring goes up again.
         let start = (self.tail + RING_WORDS - self.pending) % RING_WORDS;
         let mut i = start;
@@ -210,6 +230,19 @@ impl Ring {
     /// One bounded wait for the kicked commands: whether they finished, and false in it when the
     /// CP stopped on an error.
     pub fn poll(&mut self, g: &mut dyn Gpu) -> Option<bool> {
+        if self.gem != 0 {
+            // The DRM device sleeps until the fence's interrupt.
+            let st = match g.cp_wait(self.seq)? {
+                Ok(()) => return Some(true),
+                Err(st) => st,
+            };
+            crate::sim::lose(&format!("the command processor stopped: {st:#x}"));
+            let mut c = drm_borg_cp_ring { handle: self.gem, size: 4 * RING_WORDS,
+                fence: 4 * RING_WORDS, pad: 0 };
+            crate::drm::ioctl(self.fd, crate::drm::CP_RING, &mut c);
+            self.tail = 0;
+            return Some(false);
+        }
         if g.fence(self.fence(), self.seq) {
             g.reg(r!(irq_status), 1);
             return Some(true);

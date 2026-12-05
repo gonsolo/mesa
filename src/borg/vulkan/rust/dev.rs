@@ -418,18 +418,34 @@ impl crate::list::Gpu for Dev {
         }
     }
 
+    fn submit(&mut self, tail: u32) {
+        self.flush_mem();
+        self.flush_regs();
+        self.ioctl(drm::SUBMIT, &mut drm_borg_submit { tail, pad: 0 });
+    }
+
+    fn cp_wait(&mut self, seqno: u32) -> Option<Result<(), u32>> {
+        let Link::Drm(fd) = self.link else { return Some(Err(0)) };
+        let _s = crate::stats::Span::new(crate::stats::Kind::Wait);
+        // Short sleeps: between them another thread may use the device.
+        let mut w = drm_borg_wait { seqno, timeout_ms: 20, status: 0, pad: 0 };
+        if !drm::ioctl(fd, drm::WAIT, &mut w) {
+            let e = std::io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(62) | Some(4) => None, // ETIME, EINTR
+                _ => {
+                    eprintln!("borgvk: DRM wait: {e}");
+                    self.ok = false;
+                    Some(Err(0))
+                }
+            };
+        }
+        Some(if w.status == 0 { Ok(()) } else { Err(w.status) })
+    }
+
     /// Over a link one poll of IRQ_STATUS's fence bit.
     fn fence(&mut self, _addr: u32, _seq: u32) -> bool {
         let st = std::mem::offset_of!(borg_gpu_t, irq_status) as u32;
-        if matches!(self.link, Link::Drm(_)) {
-            let _s = crate::stats::Span::new(crate::stats::Kind::Wait);
-            loop {
-                let v = self.read(st);
-                if v & 3 != 0 || !self.ok {
-                    return v & 1 != 0 || !self.ok;
-                }
-            }
-        }
         let _s = crate::stats::Span::new(crate::stats::Kind::Wait);
         self.poll(st, 1, 1) & 1 != 0 || !self.ok
     }
