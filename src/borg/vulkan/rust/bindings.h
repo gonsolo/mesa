@@ -58,4 +58,5 @@
 #ifdef BORGVK_NIR
 #include "nir_builder.h"
 #include "vk_pipeline.h"
+#include "borgvk_meta.h"
 #endif

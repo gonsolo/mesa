@@ -1,0 +1,161 @@
+// Copyright © 2026 Andreas Wendleder
+// SPDX-License-Identifier: MIT
+
+//! The driver's own kernels, as Mesa's vk_meta: shaders built with the NIR builder
+//! (borgvk_meta.c), compiled by borgc once per variant and drawn as rectangles in a pass of
+//! their own on one level and layer of an image in device memory.
+
+use crate::ffi::*;
+use crate::image::Image;
+use crate::list::{Batch, Cmd, Code};
+use crate::wire::Draw;
+use std::sync::{Arc, Mutex};
+
+/// A kernel's fragment shader.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Texture 0 at the scaled and offset position, written as `out` (a nir_alu_type).
+    Blit { is3d: bool, out: u32 },
+    /// The pushed words into a raw attachment.
+    Fill,
+}
+
+/// A kernel's vertex and fragment shader, compiled with the fragment options `opt`.
+pub struct Kernel {
+    pub spills: bool, // to the scratch slot of a region at the pass heap's start
+    pub code: [Code; 2], // in device memory
+}
+
+type Cache = Vec<((Kind, u32), Option<Arc<Kernel>>)>;
+static CACHE: Mutex<Cache> = Mutex::new(Vec::new());
+/// The kernels' code, in the device heap, which lives as long as the process.
+static CODE: Mutex<crate::arena::Pool> = Mutex::new(crate::arena::Pool::new());
+
+/// The stages into device memory.
+fn upload(vs: &[u8], fs: &[u8]) -> Option<[Code; 2]> {
+    let mut blobs: [crate::types::ShaderBlob; BORGVK_SHADER_STAGE_COUNT as usize] =
+        Default::default();
+    for (b, s) in blobs.iter_mut().zip([vs, fs]) {
+        b.data[..s.len()].copy_from_slice(s);
+        b.len = s.len() as u32;
+    }
+    let mut pool = CODE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::list::upload_code(&mut pool, -1, &blobs).map(|(c, _)| c)
+        .filter(|c| c[0].addr != 0 && c[1].addr != 0)
+}
+
+/// The kernel of `kind` for an attachment taking the fragment options `opt`.
+pub fn kernel(kind: Kind, opt: u32) -> Option<Arc<Kernel>> {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, k)) = cache.iter().find(|(key, _)| *key == (kind, opt)) {
+        return k.clone();
+    }
+    let k = build(kind, opt).map(Arc::new);
+    cache.push(((kind, opt), k.clone()));
+    k
+}
+
+#[cfg(borgc)]
+fn build(kind: Kind, opt: u32) -> Option<Kernel> {
+    use borgc_rs::{borgc_compile_nir, BorgcInfo};
+    const MAX: u32 = BORGVK_SHADER_BLOB_MAX;
+    // Branches stay branches where flattening them would spill.
+    let compile = |nir: *mut nir_shader, opt: u32, no_flatten: bool| {
+        let mut out = vec![0u8; MAX as usize];
+        let (mut len, mut info) = (0, BorgcInfo { spill_slots: 0, push_window: 0, sample_mask: 0 });
+        unsafe {
+            let o = borg_lower_opts { no_flatten, ..crate::device::NO_LOWER_OPTS };
+            borg_lower_nir_for_borgc_hoist(nir, std::ptr::null(), std::ptr::null_mut(), &o);
+            let cdata = (*nir).constant_data_size;
+            borgc_compile_nir(nir, out.as_mut_ptr(), MAX, &mut len, opt, -1, &mut info);
+            ralloc_free(nir.cast());
+            if cdata != 0 {
+                return None;
+            }
+        }
+        out.truncate(len as usize);
+        (len > 0 && len <= MAX && info.push_window == 0).then_some((out, info.spill_slots > 0))
+    };
+    let fs = unsafe {
+        match kind {
+            Kind::Blit { is3d, out } => borgvk_meta_blit_fs(is3d, out),
+            Kind::Fill => borgvk_meta_fill_fs(),
+        }
+    };
+    let no_flatten = false;
+    let ((vs, _), (fs, spills)) =
+        (compile(unsafe { borgvk_meta_rect_vs() }, 0, false)?, compile(fs, opt, no_flatten)?);
+    let code = upload(&vs, &fs)?;
+    Some(Kernel { spills, code })
+}
+
+#[cfg(not(borgc))]
+fn build(_kind: Kind, _opt: u32) -> Option<Kernel> {
+    None
+}
+
+/// A rectangle [x0, y0, x1, y1) and the words its draw pushes.
+pub type Rect = ([u32; 4], Vec<u32>);
+
+/// Draws the rectangles with `k` into `target`, a single-level, single-layer image tiled in
+/// device memory rendered with the flush format `flush`; `tex` the texture and sampler
+/// descriptor of slot 0. The tiles the rectangles touch load first. Whether it ran.
+pub fn run(target: &Image, flush: u8, k: &Kernel, tex: Option<([u32; 16], [u32; 4])>,
+    rects: &[Rect]) -> bool {
+    let (w, h) = (target.vk.extent.width, target.vk.extent.height);
+    let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
+    let Some((at, pitch)) = crate::sim::placement(Some(target), &[], None, None, [w, h])
+        .filter(|_| crate::hw::serves_extent(w, h, false)) else { return false };
+    let ms = crate::sim::per_sample(target.vk.samples.max(1), wp, hp, false);
+    let mut b = Batch::new();
+    b.pending = vec![Cmd::Pass(flush, (ms as u8) << 4), Cmd::Att(1, [5, 5, 5]),
+        Cmd::Place(at, pitch), Cmd::State([0, 0, 0, 7, 0]), Cmd::Blend(0xF << 27, 0),
+        Cmd::Shader(0, k.code[0]), Cmd::Shader(1, k.code[1])];
+    if let Some((d, s)) = tex {
+        b.pending.extend([Cmd::TexSlot(0, 0, 0), Cmd::TexDesc(d, s)]);
+    }
+    for &([x0, y0, x1, y1], ref push) in rects {
+        if x0 >= x1.min(w) || y0 >= y1.min(h) {
+            continue;
+        }
+        let r = [x0, y0, x1.min(w), y1.min(h)];
+        b.pending.push(Cmd::Viewport([x0 as f32, y0 as f32, (r[2] - x0) as f32,
+            (r[3] - y0) as f32, 0.0, 1.0], r));
+        if !push.is_empty() {
+            b.pending.push(Cmd::Push(0, push.clone()));
+        }
+        // Six vertices; the tiles keep what is outside the rectangle; pushed words at the
+        // fragment stage's load base.
+        b.pending.push(Cmd::Draw(Draw { topology: 0, index_type: 0, restart: 9 << 1 | 2 << 5,
+            words: [6, 1, 0, 0, 0, 0, k.spills as u32, 0] }));
+    }
+    render(b, (wp, hp), Some(target), [w, h])
+}
+
+/// The batch as a pass of its own, in the ring with the passes around it.
+fn render(mut b: Box<Batch>, size: (u32, u32), target: Option<&Image>, area: [u32; 2]) -> bool {
+    crate::sim::ring_arena(|a| {
+        b.build(Some(size), std::ptr::null(), a);
+        let (Some(prog), _) = b.end(a) else { return false };
+        let Some(cp) = prog.ok.then(|| crate::draw::stream(a, &prog, &[])).flatten() else {
+            return false;
+        };
+        crate::sim::render(&prog, Some(cp), target, &[], None, None, area, &[], true);
+        !crate::sim::lost()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(borgc)]
+    #[test]
+    fn kernels_compile() {
+        for kind in [Kind::Fill, Kind::Blit { is3d: false, out: nir_type_float32 as u32 },
+            Kind::Blit { is3d: true, out: nir_type_uint32 as u32 }] {
+            let k = kernel(kind, 0).unwrap();
+            assert!(k.code.iter().all(|c| c.n > 0));
+        }
+    }
+}

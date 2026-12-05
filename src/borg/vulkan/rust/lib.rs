@@ -40,6 +40,7 @@ mod nir_passes;
 mod object;
 mod image;
 mod memory;
+mod meta;
 mod modifier;
 mod physical_device;
 mod pipeline;

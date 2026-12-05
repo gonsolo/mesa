@@ -37,6 +37,7 @@ struct Server {
     sb: u32,
     att: [u32; 4],
     ring: Option<crate::cp::Ring>, // the command processor's, once a pass asked for it
+    ring_mem: Option<crate::arena::Arena>, // what the ring's commands read, until it finishes
 }
 
 // The memory is only touched under SERVER's lock.
@@ -58,6 +59,7 @@ impl Server {
             sb: 0,
             att: [0; 4],
             ring: None,
+            ring_mem: None,
         }
     }
 
@@ -683,7 +685,19 @@ fn finish(s: &mut Server) -> bool {
         ok && g.ok
     };
     s.ring = Some(r);
+    if let Some(a) = s.ring_mem.as_mut() {
+        a.reset();
+    }
     ok
+}
+
+/// `f` with device memory for commands about to go into the ring, kept until it finishes.
+pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
+    let mut a = SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem.take()
+        .unwrap_or_else(|| crate::arena::Arena::new(-1));
+    let r = f(&mut a);
+    SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem = Some(a);
+    r
 }
 
 /// The end of a submit, or a host step that reads or writes what the GPU may still be

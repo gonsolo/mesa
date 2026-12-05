@@ -77,6 +77,7 @@ if with_borgc
     '--allowlist-function', 'nir_function_set_impl|nir_progress',
     '--allowlist-function',
     'borg_lower_.*|vk_pipeline_shader_stage_to_nir|nir_builder_init_simple_shader|ralloc_free',
+    '--allowlist-function', 'borgvk_meta_.*',
     '--allowlist-var', 'borg_(spirv|nir)_options',
     '--opaque-type', 'spirv_to_nir_options.*',
     '--blocklist-type', 'spirv_to_nir_options__.*',
@@ -239,7 +240,9 @@ borgvk_rs_link = [_libborgvk_bindings_rs, libborg_layout]
 borgvk_rs_deps = []
 if with_borgc
   borgvk_rs_args += ['--cfg', 'borgc']
-  borgvk_rs_link += [libborgc_rs]
+  borgvk_rs_link += [libborgc_rs, static_library('borgvk_meta', files('borgvk_meta.c'),
+    dependencies : [idep_borg_nir_passes, idep_nir],
+    gnu_symbol_visibility : 'hidden')]
   borgvk_rs_deps += [idep_compiler_rs]
 endif
 libborgvk_rs = static_library(

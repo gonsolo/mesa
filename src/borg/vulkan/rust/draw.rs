@@ -222,7 +222,8 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
 
 /// The batch's program as a command processor stream in device memory, then the availability of
 /// the queries that end in it.
-fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun]) -> Option<(u32, u32)> {
+pub(crate) fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun])
+    -> Option<(u32, u32)> {
     let mut w = crate::cp::Words(p.stream());
     for o in occ.iter().filter(|o| o.end) {
         w.write(unsafe { &*o.pool }.avail(o.query)?, 1);
