@@ -796,6 +796,10 @@ pub(crate) const OUT_OF_REGISTERS: &str = "out of registers";
 /// One compile with every constant in a register; the late spill makes it fit. Only when it runs
 /// out of registers: loads sunk to their uses and constants built inside branches.
 pub(crate) unsafe fn compile_unified(nir: *mut nir_shader) -> Result<Out, String> {
+    // A packed program runs ceil(x / 4) quads, so an indirect count needs no split on the host.
+    if (*nir).info.workgroup_size == [1, 1, 1] {
+        crate::borg_guard_workgroups(nir);
+    }
     let mut r = Err(String::new());
     for compact in [false, true] {
         r = compile_unified_with(nir, compact, true);

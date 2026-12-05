@@ -2126,3 +2126,19 @@ borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_blend *
    if (getenv("BORGC_DUMP_NIR"))
       nir_print_shader(nir, stderr);
 }
+
+/* A packed compute program runs four one-invocation workgroups along x in a quad, ceil(x / 4)
+ * quads: the invocations past NumWorkGroups.x do nothing. */
+void
+borg_guard_workgroups(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_cf_list body;
+   nir_cf_extract(&body, nir_before_impl(impl), nir_after_impl(impl));
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_def *id = nir_channel(&b, nir_load_workgroup_id(&b), 0);
+   nir_push_if(&b, nir_ult(&b, id, nir_channel(&b, nir_load_num_workgroups(&b), 0)));
+   nir_cf_reinsert(&body, b.cursor);
+   nir_pop_if(&b, NULL);
+   nir_progress(true, impl, nir_metadata_none);
+}

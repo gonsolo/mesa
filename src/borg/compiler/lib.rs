@@ -60,6 +60,8 @@ pub struct BorgcInfo {
 extern "C" {
     /// borgc_capture.c: the shader for borgc-replay, with BORGC_REPLAY_DIR set.
     pub(crate) fn borgc_capture(nir: *const nir_shader, kind: u32, vfetch: u32, out_select: i32);
+    /// borg_nir_passes.c: invocations past NumWorkGroups.x do nothing.
+    pub(crate) fn borg_guard_workgroups(nir: *mut nir_shader);
 }
 
 /// Little-endian words of `b`, the last one zero-padded.

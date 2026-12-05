@@ -32,7 +32,6 @@ const TABLE_OFF: usize = SIZES_OFF + 4 * WINDOWS;
 const BLOCK_BYTES: usize = TABLE_OFF + 8 * WINDOWS;
 /// An unbound slot reads zeros here, after the table.
 const ZEROS_OFF: usize = BLOCK_BYTES;
-const WG_BASE_REG: u32 = 12; // borgc: compute.rs
 
 /// A texture of the dispatch: its descriptor where it is, or texels converted for the sampler.
 enum Tex {
@@ -178,19 +177,16 @@ fn place(c: &mut CommandBuffer, mut g: Gathered) -> Option<u32> {
     Some(at)
 }
 
-/// The register writes of one run: the program, its presets, the block, the grid; the group
-/// base `wg` and size `local` of a packed program's parts.
-fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3],
-    wg: u32) -> Vec<[u32; 2]> {
+/// The register writes of one run: the program, its presets, the block, the grid of `groups`
+/// groups of `local` for a dispatch of `g` workgroups.
+fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3])
+    -> Vec<[u32; 2]> {
     let mut r = vec![[r!(code_base), pl.cs_code], [r!(root), root], [r!(desc_flush), 0]];
     let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
     for i in 0..pl.cs_nregs as usize {
         let (reg, mut v) = (pl.cs_regs[2 * i], pl.cs_regs[2 * i + 1]);
         if nwg != 0 && reg <= nwg && reg + 2 >= nwg {
             v = g[(nwg - reg) as usize];
-        }
-        if reg == WG_BASE_REG {
-            v = wg;
         }
         r.push([4 * reg, v]);
     }
@@ -204,20 +200,10 @@ fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3]
 }
 
 /// The runs of a dispatch: a packed program runs four one-invocation workgroups along x in a
-/// quad, so gx / 4 groups of four, then the gx % 4 left over in one group of that size.
+/// quad, so ceil(gx / 4) groups, and its invocations past gx do nothing (borgc).
 fn runs(pl: &Pipeline, g: [u32; 3], root: u32) -> Vec<Vec<[u32; 2]>> {
-    if pl.cs_flags & 4 == 0 {
-        return vec![regs(pl, g, root, g, pl.cs_local, 0)];
-    }
-    let (px, rem) = (g[0] / 4, g[0] % 4);
-    let mut v = Vec::new();
-    if px != 0 {
-        v.push(regs(pl, g, root, [px, g[1], g[2]], pl.cs_local, 0));
-    }
-    if rem != 0 {
-        v.push(regs(pl, g, root, [1, g[1], g[2]], [rem, 1, 1], px));
-    }
-    v
+    let groups = if pl.cs_flags & 4 == 0 { g } else { [g[0].div_ceil(4), g[1], g[2]] };
+    vec![regs(pl, g, root, groups, pl.cs_local)]
 }
 
 /// One run on `gpu`: its registers, the start, the wait; whether it finished cleanly.
@@ -239,11 +225,11 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdDispatchIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
         offset: VkDeviceSize) {
-        // The command processor reads the counts; a packed program splits them on the host.
-        let packed = c.cs_pipeline().is_some_and(|p| p.cs_flags & 4 != 0);
+        // The command processor reads the counts: a packed program runs a quad per count and
+        // drops the invocations past it.
         let addr = buffer.and_then(|b| Some(b.memory()?.gpu).filter(|&g| g != 0)
             .map(|g| g + (b.offset + offset) as u32));
-        if let Some(addr) = addr.filter(|_| !packed && crate::sim::cp_on()) {
+        if let Some(addr) = addr.filter(|_| crate::sim::cp_on()) {
             return run_on(c, [1; 3], Some(addr));
         }
         crate::sim::cp_finish();

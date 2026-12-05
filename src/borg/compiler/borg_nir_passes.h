@@ -38,6 +38,9 @@ extern const struct nir_shader_compiler_options borg_nir_options;
  * SPIR-V → NIR. */
 void borg_lower_nir_for_borgc(struct nir_shader *nir);
 
+/* The invocations of a packed compute program past NumWorkGroups.x do nothing. */
+void borg_guard_workgroups(struct nir_shader *nir);
+
 /* Whether a fragment shader reads gl_SampleID; at sample >= 0 it becomes that constant (one
  * pipeline per sample, each drawing its own sample). */
 bool borg_lower_sample_id(struct nir_shader *nir, int sample);
