@@ -116,11 +116,6 @@ borg_lower_image_in_place(enum pipe_format f)
 static bool
 borg_texel_buffer_filter(const nir_instr *instr, const void *data)
 {
-   if (instr->type == nir_instr_type_tex) {
-      const nir_tex_instr *tex = nir_instr_as_tex(instr);
-      return tex->op == nir_texop_txf &&
-             (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF || tex->sampler_dim == GLSL_SAMPLER_DIM_2D);
-   }
    if (instr->type == nir_instr_type_intrinsic) {
       const nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
       return i->intrinsic == nir_intrinsic_image_deref_size ||
@@ -455,46 +450,9 @@ borg_texel_buffer_lower(nir_builder *b, nir_instr *instr, void *data)
       nir_store_ssbo(b, val, buf, nir_ishl_imm(b, word, 2), .write_mask = 1, .align_mul = 4);
       return NIR_LOWER_INSTR_PROGRESS_REPLACE;
    }
-   if (instr->type == nir_instr_type_tex) {
-      nir_tex_instr *tex = nir_instr_as_tex(instr);
-      int di = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
-      int ci = nir_tex_instr_src_index(tex, nir_tex_src_coord);
-      if (di < 0 || ci < 0)
-         return NULL;
-      deref = nir_src_as_deref(tex->src[di].src);
-      coord = nir_channel(b, tex->src[ci].src.ssa, 0);
-      if (tex->sampler_dim == GLSL_SAMPLER_DIM_2D) {
-         /* A sampled 2D image or array (the view's base level): the window is 16 bytes of header
-          * (word 0 = width, word 1 = height), then the canonical texels row by row,
-          * layer by layer. */
-         nir_variable *tvar = deref ? nir_deref_instr_get_variable(deref) : NULL;
-         if (!tvar)
-            return NULL;
-         const nir_address_format tf = borg_spirv_options.ssbo_addr_format;
-         nir_def *ti = nir_vulkan_resource_index(b, nir_address_format_num_components(tf),
-                                                 nir_address_format_bit_size(tf),
-                                                 borg_deref_elem(b, deref),
-                                                 .desc_set = tvar->data.descriptor_set,
-                                                 .binding = tvar->data.binding,
-                                                 .desc_type = nir_descriptor_type_storage_buffer);
-         nir_def *td = nir_load_vulkan_descriptor(b, nir_address_format_num_components(tf),
-                                                  nir_address_format_bit_size(tf), ti,
-                                                  .desc_type = nir_descriptor_type_storage_buffer);
-         nir_def *tb = nir_channel(b, td, 0);
-         nir_def *w = nir_load_ssbo(b, 1, 32, tb, nir_imm_int(b, 0), .align_mul = 16);
-         nir_def *y = nir_channel(b, tex->src[ci].src.ssa, 1);
-         if (tex->is_array) {
-            nir_def *h = nir_load_ssbo(b, 1, 32, tb, nir_imm_int(b, 4), .align_mul = 4);
-            y = nir_iadd(b, nir_imul(b, nir_channel(b, tex->src[ci].src.ssa, 2), h), y);
-         }
-         nir_def *texel = nir_iadd_imm(b, nir_iadd(b, nir_imul(b, y, w), coord), 1);
-         return nir_load_ssbo(b, 4, 32, tb, nir_imul_imm(b, texel, 16), .align_mul = 16);
-      }
-   } else {
-      nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
-      deref = nir_src_as_deref(i->src[0]);
-      coord = nir_channel(b, i->src[1].ssa, 0);
-   }
+   nir_intrinsic_instr *i = nir_instr_as_intrinsic(instr);
+   deref = nir_src_as_deref(i->src[0]);
+   coord = nir_channel(b, i->src[1].ssa, 0);
    nir_variable *var = deref ? nir_deref_instr_get_variable(deref) : NULL;
    if (!var)
       return NULL;

@@ -313,25 +313,36 @@ pub fn send_generic_texture(view: &vk_image_view, img: Option<&Image>,
     Some(t.data.len() as u32)
 }
 
+/// A texel buffer in the device heap as a linear 1D texture where it is: its descriptor.
+pub fn buffer_in_place(bv: &vk_buffer_view) -> Option<[u32; 16]> {
+    let (format, tc) = tex_format(bv.format, false)?;
+    let bs = fmt::blocksize(fmt::pipe(bv.format)) as u64;
+    let w = if bs == 0 { 0 } else { (bv.range / bs) as u32 };
+    let gpu = bv.buffer().and_then(|b| b.memory()).map_or(0, |m| m.gpu);
+    if w == 0 || w > 65536 || gpu == 0 || tc.sch != 0 || tc.pack16 != 0 || tc.zstride != 0
+        || tc.obpp as u64 != bs {
+        return None;
+    }
+    let desc = TexDesc { width: w, height: 1, ty: TexType::D1, linear: true,
+        depth_or_layers: 1, levels: 1, format, swizzle: [0; 4], pitch: w * tc.obpp };
+    let mut d = [0u32; 16];
+    d[0] = gpu + (bv.buffer()?.offset + bv.offset) as u32;
+    d[1..4].copy_from_slice(&desc.pack());
+    Some(d)
+}
+
 /// A texel buffer as a linear 1D texture.
 pub fn send_buffer_texture(bv: &vk_buffer_view) -> Option<u32> {
+    if let Some(d) = buffer_in_place(bv) {
+        send_texture_desc(&d, &DEFAULT_SAMPLER);
+        return Some(0);
+    }
     let (format, tc) = tex_format(bv.format, false)?;
     let host = bv.buffer().and_then(|b| b.host())?;
     let bs = fmt::blocksize(fmt::pipe(bv.format)) as u64;
     let w = if bs == 0 { 0 } else { (bv.range / bs) as u32 };
     if w == 0 || w > 65536 {
         return None;
-    }
-    // In the device heap and unconverted: read where it is.
-    let gpu = bv.buffer().and_then(|b| b.memory()).map_or(0, |m| m.gpu);
-    if gpu != 0 && tc.sch == 0 && tc.pack16 == 0 && tc.zstride == 0 && tc.obpp as u64 == bs {
-        let desc = TexDesc { width: w, height: 1, ty: TexType::D1, linear: true,
-            depth_or_layers: 1, levels: 1, format, swizzle: [0; 4], pitch: w * tc.obpp };
-        let mut d = [0u32; 16];
-        d[0] = gpu + (bv.buffer()?.offset + bv.offset) as u32;
-        d[1..4].copy_from_slice(&desc.pack());
-        send_texture_desc(&d, &DEFAULT_SAMPLER);
-        return Some(0);
     }
     let mut out = vec![0u8; (w * tc.obpp).next_multiple_of(4) as usize];
     host.with_bytes(bv.offset as usize, src_len(&tc, w as usize),

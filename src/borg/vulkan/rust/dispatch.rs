@@ -13,7 +13,7 @@ use crate::memory::{Buffer, DeviceMemory, Host, ViewBuffer};
 use crate::pipeline::Pipeline;
 use crate::descriptor_set::{find_flat, DescriptorSet, NO_SET};
 use crate::state_upload::DEFAULT_SAMPLER;
-use crate::texture_upload::{generic_texture, in_place};
+use crate::texture_upload::{buffer_in_place, generic_texture, in_place};
 
 const SLOT_BYTES: u32 = 0x80000 * 4;
 const BASE_BYTES: u32 = 0x40000 * 4;
@@ -108,15 +108,17 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
             let addr = BASE_BYTES + window * SLOT_BYTES;
             let (buf, bv, img) = (set.buffer(b), set.buffer_view(b), set.image(b));
             if let Some(bv) = bv.filter(|_| buf.is_none()) {
-                // A texel buffer, decoded to RGBA32 per texel.
-                let Some(tb) = bv.buffer() else { continue };
+                // A uniform texel buffer is a texture (textures); a storage one, decoded to RGBA32
+                // per texel.
+                let Some(tb) = bv.buffer().filter(|_| set.storage_mask >> b & 1 != 0)
+                    else { continue };
                 let pf = fmt::pipe(bv.format);
                 let bs = fmt::blocksize(pf);
                 let Some(map) = mapped(tb.memory()).filter(|_| pf != PIPE_FORMAT_NONE && bs != 0)
                     else { continue };
                 // In place (borgc: borg_lower_image_in_place): the descriptor, base and element
                 // count.
-                if set.storage_mask >> b & 1 != 0 && unsafe { borg_lower_image_in_place(pf) } {
+                if unsafe { borg_lower_image_in_place(pf) } {
                     let gpu = tb.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
                     let n = (bv.range / bs as u64).min(u32::MAX as u64) as u32;
                     let mut data: Vec<u8> = [gpu + (tb.offset + bv.offset) as u32,
@@ -137,10 +139,14 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                 continue;
             }
             if let Some(img) = img.filter(|i| buf.is_none() && bv.is_none() && i.vk.samples == 1) {
+                // A sampled image is a texture (textures).
+                if set.sampled_mask >> b & 1 != 0 {
+                    continue;
+                }
                 let Some(map) = mapped(img.memory()) else { continue };
                 let src = unsafe { map.add(img.offset as usize) };
                 let Some(host) = img.host() else { continue };
-                // Storage images are linear; a sampled one is read from a linear copy.
+                // A tiled storage image is read from a linear copy.
                 let lin = crate::texels::linear_copy(img);
                 let (src, host) = match &lin {
                     Some(l) => (l.as_ptr().cast_mut(),
@@ -160,29 +166,6 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Vec<CsBuf>> {
                 let off0 = sh.level_offset(lvl, l0, blk).0;
                 let mip = |e: u32| (e >> lvl).max(1);
                 let (w, h, d) = (mip(w), mip(h), mip(img.vk.extent.depth));
-                if set.sampled_mask >> b & 1 != 0 && flat {
-                    // A sampled image: width and height, then every layer's RGBA32 texels, read as
-                    // the view's format.
-                    let pf = fmt::pipe(vf);
-                    let bs = fmt::blocksize(pf);
-                    if pf == PIPE_FORMAT_NONE || bs == 0 || fmt::is_compressed(pf) {
-                        continue;
-                    }
-                    let (per, lb) = (w * h, sh.layer_size(blk));
-                    let n = (per * nl).min(SLOT_BYTES / 16 - 1);
-                    let mut dec = vec![0u8; (1 + n) as usize * 16];
-                    dec[..4].copy_from_slice(&w.to_ne_bytes());
-                    dec[4..8].copy_from_slice(&h.to_ne_bytes());
-                    for t in 0..n {
-                        let at = off0 + (t / per) as u64 * lb + (t % per) as u64 * bs as u64;
-                        unpack(pf, &mut dec[16 + 16 * t as usize..], &host, at as usize);
-                    }
-                    bufs.push(decoded(addr, dec, (1 + n) * 16));
-                    continue;
-                }
-                if set.sampled_mask >> b & 1 != 0 {
-                    continue;
-                }
                 // In place (borgc: borg_lower_image_in_place): the window holds the view's
                 // descriptor, base, row stride, slice or layer stride, width, height, depth or
                 // layers, x stride and tile shift (texels::storage_layout).
@@ -282,7 +265,8 @@ fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<u8> {
     for (k, &[ft, fs]) in pl.tex_pairs[..pl.tex_npairs as usize].iter().enumerate() {
         let sampler = find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER,
             |(s, b)| s.sampler(b));
-        let tex = find_flat(&sets, &pl.set_base, ft).and_then(|(s, b)| s.view(b).zip(s.image(b)));
+        let at = find_flat(&sets, &pl.set_base, ft);
+        let tex = at.and_then(|(s, b)| s.view(b).zip(s.image(b)));
         for (w, v) in sampler.iter().enumerate() {
             data[(SAMPLERS + 16 * k as u32) as usize + 4 * w..][..4]
                 .copy_from_slice(&v.to_ne_bytes());
@@ -292,7 +276,8 @@ fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<u8> {
                 data[64 * k + 4 * w..][..4].copy_from_slice(&v.to_ne_bytes());
             }
         };
-        if let Some(d) = tex.and_then(|(v, i)| in_place(v, i)) {
+        let texels = at.and_then(|(s, b)| s.buffer_view(b)).and_then(buffer_in_place);
+        if let Some(d) = tex.and_then(|(v, i)| in_place(v, i)).or(texels) {
             put(&mut data, &mut d.into_iter());
             continue;
         }
