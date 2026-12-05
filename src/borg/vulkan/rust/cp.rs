@@ -160,6 +160,11 @@ impl Ring {
         if !self.fits(w.len()) {
             return false;
         }
+        self.put(w);
+        true
+    }
+
+    fn put(&mut self, w: &[u32]) {
         let mut rest = w;
         while !rest.is_empty() {
             let n = rest.len().min((RING_WORDS - self.tail) as usize);
@@ -171,7 +176,6 @@ impl Ring {
             rest = &rest[n..];
         }
         self.pending += w.len() as u32;
-        true
     }
 
     /// Fences the pending commands and starts them; false when there are none.
@@ -182,7 +186,8 @@ impl Ring {
         self.seq = self.seq.wrapping_add(1).max(1);
         let mut w = Words::default();
         w.fence(self.seq);
-        self.push(&w.0);
+        // `fits` kept the room for it.
+        self.put(&w.0);
         // The words go to the GPU as they are: over a link no page of the ring goes up again.
         let start = (self.tail + RING_WORDS - self.pending) % RING_WORDS;
         let mut i = start;
