@@ -13,7 +13,6 @@ use crate::ffi::*;
 use crate::fmt;
 use crate::memory::{Buffer, Host, ViewBuffer};
 use crate::texel::Texel;
-use std::sync::atomic::Ordering::Relaxed;
 use crate::image::Image;
 use crate::device::Device;
 use crate::pipeline::{Pipeline, Topology};
@@ -278,10 +277,7 @@ pub fn run(r: &Run) {
         vec![0; r.occ.len()]
     };
     for (o, n) in r.occ.iter().zip(counts) {
-        if let Some(s) = unsafe { &*o.pool }.slot(o.query) {
-            s.result.fetch_add(n, Relaxed);
-            s.avail.fetch_or(o.end, Relaxed);
-        }
+        unsafe { &*o.pool }.add(o.query, n, o.end);
     }
     if rec {
         borgvk_corpus_log(b'F' as _, key, state(seed));
@@ -1080,8 +1076,8 @@ impl Ctx<'_> {
             (c.load_clear, c.batch_clears) = (None, true);
         }
         if !c.occ_pool.is_null() && !c.occ_open && (c.nocc as usize) < c.occ.len() {
-            // Its count's word; the replay sums it on the host for now.
-            let off = c.arena().alloc(4, 4).unwrap_or(u32::MAX - c.nocc);
+            // Its count's word: the query's result.
+            let off = unsafe { &*c.occ_pool }.result(c.occ_query).unwrap_or(u32::MAX - c.nocc);
             c.occ[c.nocc as usize] = OccRun { off, pool: c.occ_pool,
                 query: c.occ_query, end: false };
             (c.nocc, c.occ_open) = (c.nocc + 1, true);

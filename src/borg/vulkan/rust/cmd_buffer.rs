@@ -151,11 +151,7 @@ impl Step {
                 crate::clear::clear_rect(unsafe { &**view }, *aspect, value, *rect, *layer, *layers)
             }
             Step::Load(l) => l.run(arena),
-            Step::Avail(pool, q) => {
-                if let Some(s) = unsafe { &**pool }.slot(*q) {
-                    s.avail.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
+            Step::Avail(pool, q) => unsafe { &**pool }.set(*q, None, true),
         }
     }
 }

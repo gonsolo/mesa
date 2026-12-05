@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! VkQueryPool: occlusion queries count the samples of the draws between begin and end
-//! (OCC_COUNT, summed per render by the firmware); other types read as zero.
+//! (OCC_COUNT, summed per render into the query's word in device memory); other types read as
+//! zero.
 
 use crate::cmd_buffer::CommandBuffer;
 use crate::device::Device;
@@ -11,25 +12,25 @@ use crate::ffi::*;
 use crate::memory::Buffer;
 use crate::object::{allocate, Zeroed};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
+/// A pool's queries in device memory, each its result's low and high word, then its
+/// availability: the GPU writes them.
 #[repr(C)]
 pub struct QueryPool {
     base: vk_object_base,
     count: u32,
-    // `count` slots follow.
+    fd: i32,
+    gem: u32,
+    gpu: u32,
+    map: *mut u32,
 }
 
-#[repr(C)]
-pub struct Slot {
-    pub result: AtomicU64,
-    pub avail: AtomicBool,
-}
+const SLOT_WORDS: u32 = 4;
+const AVAIL: u32 = 2;
 
-/// An occlusion query's part in one batch: the heap word the firmware counts into.
 #[derive(Clone, Copy)]
 pub struct OccRun {
-    pub off: u32,
+    pub off: u32, // its result's word
     pub pool: *const QueryPool,
     pub query: u32,
     pub end: bool, // the query ends in this batch
@@ -38,37 +39,78 @@ pub struct OccRun {
 handle!(VkQueryPool, QueryPool, VK_OBJECT_TYPE_QUERY_POOL);
 pointee!(VkQueryPoolCreateInfo);
 
-// The runtime's object base, which it zero-allocates, a count and atomics.
 unsafe impl Zeroed for QueryPool {}
 
 impl QueryPool {
-    pub fn slots(&self) -> &[Slot] {
-        unsafe { std::slice::from_raw_parts(std::ptr::from_ref(self).add(1).cast(),
-            self.count as usize) }
+    fn bytes(&self) -> usize {
+        (self.count * SLOT_WORDS * 4) as usize
     }
 
-    pub fn slot(&self, q: u32) -> Option<&Slot> {
-        self.slots().get(q as usize)
+    /// The GPU address of query `q`'s word `k`.
+    pub fn word(&self, q: u32, k: u32) -> Option<u32> {
+        (q < self.count && self.gpu != 0).then(|| self.gpu + (q * SLOT_WORDS + k) * 4)
     }
 
-    fn range(&self, first: u32, count: u32) -> &[Slot] {
-        let s = self.slots();
-        let a = (first as usize).min(s.len());
-        &s[a..(a + count as usize).min(s.len())]
+    /// Query `q`'s result word, where the GPU adds what it counts.
+    pub fn result(&self, q: u32) -> Option<u32> {
+        self.word(q, 0)
+    }
+
+    /// Query `q`'s availability word.
+    pub fn avail(&self, q: u32) -> Option<u32> {
+        self.word(q, AVAIL)
+    }
+
+    /// The queries from `first` on, at most `count`.
+    fn range(&self, first: u32, count: u32) -> std::ops::Range<u32> {
+        first.min(self.count)..first.saturating_add(count).min(self.count)
+    }
+
+    /// The host's view of query `q`: its result and availability; what Borg wrote comes from the
+    /// board first.
+    fn get(&self, q: u32) -> (u64, bool) {
+        if let Some(h) = crate::heap::get().filter(|_| self.gpu != 0) {
+            h.access(self.gpu + q * SLOT_WORDS * 4, (SLOT_WORDS * 4) as usize);
+        }
+        let w = |k: u32| unsafe {
+            std::ptr::read_volatile(self.map.add((q * SLOT_WORDS + k) as usize))
+        };
+        (w(0) as u64 | (w(1) as u64) << 32, w(AVAIL) != 0)
+    }
+
+    /// The host sets query `q`'s words.
+    pub fn set(&self, q: u32, result: Option<u64>, avail: bool) {
+        if q >= self.count {
+            return;
+        }
+        let p = unsafe { self.map.add((q * SLOT_WORDS) as usize) };
+        crate::heap::get().inspect(|h| h.access(self.gpu + q * SLOT_WORDS * 4, 16));
+        unsafe {
+            if let Some(v) = result {
+                p.write_volatile(v as u32);
+                p.add(1).write_volatile((v >> 32) as u32);
+            }
+            p.add(AVAIL as usize).write_volatile(avail as u32);
+        }
+        crate::heap::get().inspect(|h| h.wrote(p.cast(), 16));
+    }
+
+    /// The host adds `n` to query `q`'s result.
+    pub fn add(&self, q: u32, n: u64, end: bool) {
+        let (v, a) = self.get(q);
+        self.set(q, Some(v.wrapping_add(n)), a || end);
     }
 }
 
-/// The value and then availability of one query, as GetQueryPoolResults and CmdCopyQueryPoolResults
-/// write them; None when neither is written.
-fn result_words(s: &Slot, flags: VkQueryResultFlags) -> (bool, [u64; 2], usize) {
-    let avail = s.avail.load(Relaxed);
+fn result_words(v: (u64, bool), flags: VkQueryResultFlags) -> (bool, [u64; 2], usize) {
+    let (result, avail) = v;
     let n = 1 + (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT != 0) as usize;
     let value = avail || flags & VK_QUERY_RESULT_PARTIAL_BIT != 0;
-    (value, [s.result.load(Relaxed), avail as u64], n)
+    (value, [result, avail as u64], n)
 }
 
-fn write_result(dst: &mut [u8], s: &Slot, flags: VkQueryResultFlags) {
-    let (value, w, n) = result_words(s, flags);
+fn write_result(dst: &mut [u8], v: (u64, bool), flags: VkQueryResultFlags) {
+    let (value, w, n) = result_words(v, flags);
     let wide = flags & VK_QUERY_RESULT_64_BIT != 0;
     let sz = if wide { 8 } else { 4 };
     for (k, &v) in w[..n].iter().enumerate() {
@@ -84,11 +126,21 @@ fn write_result(dst: &mut [u8], s: &Slot, flags: VkQueryResultFlags) {
 entrypoint! {
     fn borgvk_CreateQueryPool(device: &Device, info: &VkQueryPoolCreateInfo,
         alloc: *const VkAllocationCallbacks, out: &mut VkQueryPool) -> Result<(), VkError> {
-        let extra = info.queryCount as usize * size_of::<Slot>();
         let p = unsafe { allocate::<QueryPool>(|n| vk_object_zalloc(device.vk_ptr(),
-            alloc, n + extra, VK_OBJECT_TYPE_QUERY_POOL)) };
+            alloc, n, VK_OBJECT_TYPE_QUERY_POOL)) };
         let p = p.ok_or_else(|| vk_error!(device, VK_ERROR_OUT_OF_HOST_MEMORY))?;
-        p.count = info.queryCount;
+        let bytes = (info.queryCount.max(1) * SLOT_WORDS * 4) as usize;
+        let (map, gem, gpu) = match crate::memory::back(device.drm_fd, bytes, false) {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe { vk_object_free(device.vk_ptr(), alloc, std::ptr::from_mut(p).cast()) };
+                return Err(vk_error!(device, e));
+            }
+        };
+        unsafe { std::ptr::write_bytes(map.cast::<u8>(), 0, bytes) };
+        crate::heap::get().inspect(|h| h.wrote(map.cast(), bytes));
+        (p.count, p.fd, p.gem, p.gpu, p.map) =
+            (info.queryCount, device.drm_fd, gem, gpu, map.cast());
         *out = VkQueryPool::from_object(p);
         Ok(())
     }
@@ -98,6 +150,8 @@ entrypoint! {
     fn borgvk_DestroyQueryPool(device: &Device, pool: Option<&mut QueryPool>,
         alloc: *const VkAllocationCallbacks) {
         if let Some(p) = pool {
+            let bytes = (p.count.max(1) * SLOT_WORDS * 4) as usize;
+            crate::memory::unback(p.fd, p.map.cast(), bytes, p.gem, p.gpu);
             unsafe { vk_object_free(device.vk_ptr(), alloc, std::ptr::from_mut(p).cast()) };
         }
     }
@@ -112,12 +166,12 @@ entrypoint! {
         }
         let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<u8>(), size) };
         let mut ready = true;
-        // Submits run to completion, so a query that is not available now never will be: no wait.
-        for (i, s) in pool.range(first, count).iter().enumerate() {
-            ready &= s.avail.load(Relaxed);
+        for (i, q) in pool.range(first, count).enumerate() {
+            let v = pool.get(q);
+            ready &= v.1;
             let at = (i as u64 * stride) as usize;
             if at < out.len() {
-                write_result(&mut out[at..], s, flags);
+                write_result(&mut out[at..], v, flags);
             }
         }
         if ready || flags & VK_QUERY_RESULT_WAIT_BIT != 0 { VK_SUCCESS } else { VK_NOT_READY }
@@ -126,9 +180,8 @@ entrypoint! {
 
 entrypoint! {
     fn borgvk_ResetQueryPool(_device: VkDevice, pool: &QueryPool, first: u32, count: u32) {
-        for s in pool.range(first, count) {
-            s.result.store(0, Relaxed);
-            s.avail.store(false, Relaxed);
+        for q in pool.range(first, count) {
+            pool.set(q, Some(0), false);
         }
     }
 }
@@ -136,9 +189,8 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdResetQueryPool(c: &mut CommandBuffer, pool: &QueryPool, first: u32, count: u32) {
         crate::draw::flush_draws(c);
-        for s in pool.range(first, count) {
-            s.result.store(0, Relaxed);
-            s.avail.store(false, Relaxed);
+        for q in pool.range(first, count) {
+            pool.set(q, Some(0), false);
         }
     }
 }
@@ -163,8 +215,8 @@ entrypoint! {
             }
         } else if c.skipping() {
             // The pass's steps make it available.
-        } else if let Some(s) = pool.slot(query) {
-            s.avail.store(true, Relaxed);
+        } else {
+            pool.set(query, None, true);
         }
         c.occ_pool = std::ptr::null();
     }
@@ -176,12 +228,13 @@ entrypoint! {
         stride: VkDeviceSize, flags: VkQueryResultFlags) {
         crate::draw::flush_draws(c);
         let Some(h) = buffer.host() else { return };
-        for (i, s) in pool.range(first, count).iter().enumerate() {
+        for (i, q) in pool.range(first, count).enumerate() {
             let mut b = [0u8; 16];
             let at = (offset + i as u64 * stride) as usize;
-            let (value, _, n) = result_words(s, flags);
+            let v = pool.get(q);
+            let (value, _, n) = result_words(v, flags);
             let sz = if flags & VK_QUERY_RESULT_64_BIT != 0 { 8 } else { 4 };
-            write_result(&mut b, s, flags);
+            write_result(&mut b, v, flags);
             // An unavailable value is left as it is in the buffer.
             let skip = if value { 0 } else { sz };
             h.write(at + skip, &b[skip..n * sz]);
