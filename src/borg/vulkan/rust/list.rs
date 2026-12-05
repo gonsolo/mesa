@@ -73,6 +73,26 @@ pub enum Cmd {
     TexLevels([u32; 12]),
     /// A pass without draws: every tile to the clear values (PLANE_CLEAR, CLEAR_DEPTH) and flushed.
     ClearPass(u32, u32),
+    /// The next render's tiles start from these clears instead of loading the aspects.
+    Clear(TileClear),
+}
+
+/// Load op clears in the tiles: the TILE_LOAD aspects they replace, SEQ_CLEAR_HI, SEQ_CLEAR_LO's
+/// B, PLANE_CLEAR, CLEAR_DEPTH, ATT_CLEAR_EXT0, _W2_0, _W3_0 and the tiles [x0, y0) to [x1, y1).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct TileClear {
+    pub aspects: u32,
+    pub rg: u32,
+    pub b: u16,
+    pub plane: u32,
+    pub depth: u32,
+    pub words: [u32; 3],
+    pub tiles: [u32; 4],
+}
+
+/// The FP16 the flusher stores as byte `v` (k/255 is exact, docs/B3_colour_formats.md).
+pub fn fp16_of_byte(v: u8) -> u16 {
+    f32_to_fp16((v as f32 / 255.0).to_bits())
 }
 
 /// Word `i` of `b`, bytes past its end as zeros.
@@ -257,6 +277,7 @@ pub struct Builder {
     push_at: u32,
     list: List,
     occ: (bool, u32),
+    tile_clear: Option<TileClear>,
 }
 
 impl Builder {
@@ -303,6 +324,7 @@ impl Builder {
             push_at: 0,
             list: List { top: BORG_LIST_ENTRY_BYTES, ..Default::default() },
             occ: (false, 0),
+            tile_clear: None,
         }
     }
 
@@ -662,6 +684,9 @@ impl Builder {
     }
 
     fn trigger(&mut self, g: &mut Prog, list: u32, load: u32) {
+        let tc = self.tile_clear.take();
+        // Cleared aspects do not load, and every tile of the area starts from the clear.
+        let load = tc.map_or(load, |t| load & !(t.aspects | 8));
         let cc_lo = (self.clear[2] as u32) << 16 | FP16_MAX_DEPTH;
         let cc_hi = (self.clear[0] as u32) << 16 | self.clear[1] as u32;
         g.reg(r!(seq_fb_base),
@@ -680,6 +705,11 @@ impl Builder {
         g.reg(r!(frag_pc), BORG_IMEM_FRAG_OFFSET);
         g.reg(r!(sample_mask_cfg), self.sample_cfg());
         g.reg(r!(tile_load), load);
+        if let Some(t) = tc {
+            g.reg(r!(seq_clear_hi), t.rg);
+            g.reg(r!(seq_clear_lo), (t.b as u32) << 16 | FP16_MAX_DEPTH);
+            self.clear_regs(g, t.plane, t.depth, t.words);
+        }
         g.reg(r!(draw_cfg), 1 | self.list.shift << 6);
         for &[o, v] in &self.list.shared {
             g.reg(o, v);
@@ -697,13 +727,38 @@ impl Builder {
         // With KEEP (bit 3) a tile no draw can change is left alone: only the scissors' tiles
         // render.
         let rows = self.fb_h >> 2;
-        let b = match self.list.area.filter(|_| load & 8 != 0 && !self.list.full) {
-            Some(a) => [a[0] >> 2, a[1] >> 2, ((a[2] + 3) >> 2).min(fb_tiles),
+        let b = match (tc, self.list.area.filter(|_| load & 8 != 0 && !self.list.full)) {
+            (Some(t), _) => {
+                [t.tiles[0], t.tiles[1], t.tiles[2].min(fb_tiles), t.tiles[3].min(rows)]
+            }
+            (_, Some(a)) => [a[0] >> 2, a[1] >> 2, ((a[2] + 3) >> 2).min(fb_tiles),
                 ((a[3] + 3) >> 2).min(rows)],
-            None => [0, 0, fb_tiles, rows],
+            _ => [0, 0, fb_tiles, rows],
         };
         g.op(&[TILES, fb_tiles, rows, tw, th, b[0], b[1], b[2], b[3]]);
         g.reg(r!(render_list), 0);
+        if tc.is_some() {
+            self.clear_regs(g, 0xff00, 65504f32.to_bits(), [0; 3]);
+        }
+    }
+
+    /// PLANE_CLEAR, CLEAR_DEPTH and attachment 0's RAW64 and RAW128 clear words.
+    fn clear_regs(&self, g: &mut Prog, plane: u32, depth: u32, words: [u32; 3]) {
+        g.reg(r!(plane_clear), plane);
+        g.reg(r!(clear_depth), depth);
+        let regs = [r!(att_clear_ext0), r!(att_clear_w2_0), r!(att_clear_w3_0)];
+        for (o, w) in regs.into_iter().zip(words) {
+            g.reg(o, w);
+        }
+    }
+
+    /// A clear no draw took: an empty list renders it.
+    fn clear_only(&mut self, g: &mut Prog) {
+        if self.tile_clear.is_some() {
+            g.mem(BORG_LIST_SPI, 0);
+            g.mem(BORG_LIST_SPI + 4, 0);
+            self.trigger(g, BORG_LIST_SPI, self.dp.load);
+        }
     }
 
     /// Renders what is queued.
@@ -741,7 +796,7 @@ impl Builder {
     /// One command; false when it is malformed.
     pub fn apply(&mut self, g: &mut Prog, c: &Cmd) -> bool {
         if matches!(c, Cmd::TexChunk(..) | Cmd::Target(..) | Cmd::Pass(..)
-            | Cmd::Att(..) | Cmd::Occ(..) | Cmd::Place(..)) {
+            | Cmd::Att(..) | Cmd::Occ(..) | Cmd::Place(..) | Cmd::Clear(..)) {
             self.flush(g);
         }
         match c {
@@ -947,6 +1002,7 @@ impl Builder {
                 self.tex_desc_store(g, d);
                 self.sampler_store(g, samp);
             }
+            &Cmd::Clear(t) => self.tile_clear = Some(t),
         }
         true
     }
@@ -1124,6 +1180,7 @@ impl Batch {
     pub fn end(self) -> (Option<Prog>, u64) {
         let prog = self.lists.map(|(mut b, mut g)| {
             b.flush(&mut g);
+            b.clear_only(&mut g);
             g.end_mem();
             g
         });
@@ -1141,6 +1198,13 @@ mod tests {
         assert_eq!(f32_to_fp16(65504.0f32.to_bits()), 0x7BFF);
         assert_eq!(f32_to_fp16(1e9f32.to_bits()), 0x7BFF);
         assert_eq!(f32_to_fp16(6e-8f32.to_bits()), 1);
+    }
+
+    #[test]
+    fn bytes_survive_fp16() {
+        for v in 0..=255u8 {
+            assert_eq!(crate::clear::quantize8(fp16_of_byte(v)), Some(v));
+        }
     }
 
     #[test]

@@ -130,6 +130,10 @@ pub fn send_att(count: u8, fmt: &[u8; 3]) {
     emit(Cmd::Att(count, *fmt));
 }
 
+pub fn send_clear(t: &crate::list::TileClear) {
+    emit(Cmd::Clear(*t));
+}
+
 pub fn send_pass(flush_format: u8, flags: u8) {
     emit(Cmd::Pass(flush_format, flags));
 }

@@ -227,7 +227,7 @@ entrypoint! {
 }
 
 /// The flusher's UNORM8 of an FP16 channel (ColorQuantize.quantize8): round(v * 255).
-fn quantize8(h: u16) -> Option<u8> {
+pub(crate) fn quantize8(h: u16) -> Option<u8> {
     let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f64);
     if e == 31 {
         return None;
