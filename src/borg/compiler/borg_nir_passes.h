@@ -92,9 +92,10 @@ struct borg_lower_opts {
    /* Fragment shaders: keep every `if` as control flow (a retry for a shader that does not fit). */
    bool no_flatten;
 };
-/* A compute storage image of this format is read and written where it is, through a descriptor of
- * six words the binding table points at: base, row pitch, slice or layer stride, width, height,
- * depth or layers (docs/B13_device_memory.md, step 3). Other formats keep their window. */
+/* A storage image or texel buffer of this format is read and written where it is, through
+ * descriptor words the binding table points at: base, row pitch, slice or layer stride, width,
+ * height, depth, layers or cubes, x stride and tile shift (docs/B13_device_memory.md, step 3).
+ * Shaders leave an access to any other format to the backend, which refuses it. */
 bool borg_lower_image_in_place(enum pipe_format f);
 
 /* Blending in the fragment shader (docs/B3_colour_formats.md): the attachment's blend state for
@@ -122,8 +123,6 @@ void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_bl
 /* vfetch: the vertex stage's BORGC_VS_* options (borgc_flags.h). */
 /* out_select: a fragment shader keeps only colour output k (-1: all), for a target drawn on its
  * own. info, if not NULL, gets what the driver stages beside the blob. */
-/* A compute binding's window (compute.rs, dispatch.rs). */
-#define BORG_CS_SLOT_BYTES (0x80000 * 4)
 struct borgc_info {
    uint32_t spill_slots;          /* scratch slots of the draw's buffer region */
    uint32_t push_window;          /* push constants read from the heap window */

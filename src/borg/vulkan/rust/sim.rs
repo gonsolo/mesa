@@ -728,9 +728,9 @@ fn ranges(s: &Server, l: &Layout, t: &Targets, placed: bool) -> Vec<(u32, u32)> 
 }
 
 /// The device: upload the attachments (unless the pass renders in place), run the lists,
-/// download them and the writebacks; the occlusion counts.
+/// download them; the occlusion counts.
 fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
-    prog: &Prog, wb: &[Writeback], placed: bool) -> Vec<(u32, u32)> {
+    prog: &Prog, placed: bool) -> Vec<(u32, u32)> {
     let ranges = ranges(s, l, t, placed);
     use crate::stats::{Kind, Span};
     let heap = crate::heap::get();
@@ -747,9 +747,6 @@ fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
     let _s = Span::new(Kind::Fetch);
     hw_download(d, s, &ranges);
     heap.inspect(|h| h.from_board(d));
-    for r in wb {
-        heap.inspect(|h| h.access(r.off, r.size as usize));
-    }
     counts
 }
 
@@ -757,7 +754,7 @@ fn run_on_device(d: &mut Dev, s: &Server, l: &Layout, t: &Targets,
 /// Deferred, it runs with the submit's end; else the ring is idle and the pass runs now, with the
 /// attachments up and down and its memory words written first. False when the GPU failed.
 fn cp_pass(s: &mut Server, l: &Layout, t: &Targets, prog: &Prog, cp: Option<(u32, u32)>,
-    wb: &[Writeback], placed: bool, defer: bool) -> bool {
+    placed: bool, defer: bool) -> bool {
     let words = match cp {
         Some((a, n)) => {
             let mut w = crate::cp::Words::default();
@@ -800,9 +797,6 @@ fn cp_pass(s: &mut Server, l: &Layout, t: &Targets, prog: &Prog, cp: Option<(u32
             let _s = Span::new(Kind::Fetch);
             hw_download(d, server, &ranges);
             heap.inspect(|h| h.from_board(d));
-            for w in wb {
-                heap.inspect(|h| h.access(w.off, w.size as usize));
-            }
             ok && d.ok
         }).unwrap_or(false)
     } else {
@@ -866,8 +860,8 @@ pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_pass(prog: &Prog, color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
-    simg: Option<&Image>, wb: &[Writeback], area: [u32; 2], occ: &[u32], placed: bool) {
-    render(prog, None, color, extra, zimg, simg, wb, area, occ, placed);
+    simg: Option<&Image>, area: [u32; 2], occ: &[u32], placed: bool) {
+    render(prog, None, color, extra, zimg, simg, area, occ, placed);
 }
 
 /// Renders a pass: on the command processor its stream (`cp`) or its program's words, else by
@@ -880,7 +874,6 @@ pub fn render(
     extra: &[&Image],
     zimg: Option<&Image>,
     simg: Option<&Image>,
-    wb: &[Writeback],
     area: [u32; 2],
     occ: &[u32],
     placed: bool,
@@ -923,9 +916,9 @@ pub fn render(
         s.stop();
         return none;
     }
-    // Nothing waits for a pass in place without writebacks: it runs with the submit's end.
+    // Nothing waits for a pass in place: it runs with the submit's end.
     let on_cp = ring(&mut s).is_some();
-    let defer = on_cp && placed && wb.is_empty() && cp.is_some() && !prog.write_mem(None);
+    let defer = on_cp && placed && cp.is_some() && !prog.write_mem(None);
     if on_cp && !defer && !finish(&mut s) {
         lose("the command processor failed");
         s.stop();
@@ -935,7 +928,7 @@ pub fn render(
         copy_in(&s, &l, 0..h, &t, &mut b);
     }
     let counts = if on_cp {
-        if !cp_pass(&mut s, &l, &t, prog, cp, wb, placed, defer) {
+        if !cp_pass(&mut s, &l, &t, prog, cp, placed, defer) {
             lose("the command processor failed");
             s.stop();
             return none;
@@ -948,7 +941,7 @@ pub fn render(
         if let Some(i) = shadow_due() {
             shadow(i, &l, &t, prog, wp, hp, placed);
         }
-        crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, wb, placed))
+        crate::dev::with(|d| run_on_device(d, &s, &l, &t, prog, placed))
             .or(Some(Vec::new()))
     } else if let Some(c) = run_sim(&mut s, prog) {
         Some(c)
@@ -958,24 +951,6 @@ pub fn render(
         return none;
     };
     let changed = if placed { 0 } else { copy_out(&s, &l, 0..h, &t, &b) };
-    for r in wb {
-        crate::heap::get().inspect(|h| h.wrote(r.host, r.host_size()));
-        let host = unsafe { std::slice::from_raw_parts_mut(r.host, r.host_size()) };
-        let win = unsafe { std::slice::from_raw_parts(r.win, r.size as usize) };
-        if r.pf == PIPE_FORMAT_NONE {
-            host.copy_from_slice(win);
-            continue;
-        }
-        let bs = crate::fmt::blocksize(r.pf) as usize;
-        for (t, new) in host.chunks_exact_mut(bs).zip(win.chunks_exact(16)) {
-            let new = <&[u8; 16]>::try_from(new).unwrap();
-            let mut old = [0u8; 16];
-            crate::fmt::unpack_rgba(r.pf, t, &mut old);
-            if old != *new {
-                crate::fmt::pack_rgba(r.pf, t, new);
-            }
-        }
-    }
     if std::env::var_os("BORGVK_DEBUG").is_some() {
         log(MESA_LOG_INFO,
             format!("borgvk: pass changed {changed} of {npx} pixels (format {fmt})"));

@@ -6,12 +6,12 @@
 
 use crate::arena::Arena;
 use crate::cmd_buffer::CommandBuffer;
-use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash, hash_image};
+use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash_image};
 use crate::entrypoint::{entrypoint, Handle};
 use crate::descriptor_set::{find_flat, in_layout, DescriptorSet};
 use crate::ffi::*;
 use crate::fmt;
-use crate::memory::{Buffer, ViewBuffer};
+use crate::memory::Buffer;
 use crate::texel::Texel;
 use crate::image::Image;
 use crate::device::Device;
@@ -19,7 +19,6 @@ use crate::pipeline::{Pipeline, Topology};
 use crate::query::OccRun;
 use crate::format::{depth_is_d32, flush_format, raw32, vertex_fetch, Fetch};
 use crate::hw::{enabled, serves_extent};
-use crate::image::blocks;
 use crate::list::Cmd;
 use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_pass, send_place,
     send_shader, send_target, send_texture_slot, send_vattr, Draw};
@@ -150,15 +149,12 @@ fn bytes_of<T>(v: &[T]) -> &[u8] {
 }
 
 fn corpus_state(h: u64, img: Option<&Image>, extra: &[&Image], depth: Option<&Image>,
-    stencil: Option<&Image>, wb: &[Writeback]) -> u64 {
-    let h = extra.iter().copied().chain(depth).chain(stencil).fold(hash_image(h, img),
-        |h, e| hash_image(h, Some(e)));
-    // A writeback's bytes are the app's mapped memory, alive until the submit ends.
-    wb.iter().fold(h, |h, w| if w.size == 0 { h } else { hash(h,
-        unsafe { std::slice::from_raw_parts(w.host, w.host_size()) }) })
+    stencil: Option<&Image>) -> u64 {
+    extra.iter().copied().chain(depth).chain(stencil).fold(hash_image(h, img),
+        |h, e| hash_image(h, Some(e)))
 }
 
-/// A batch of draws, taken at its end: its lists, attachments, writebacks and query runs.
+/// A batch of draws, taken at its end: its lists, attachments and query runs.
 pub struct Run {
     prog: Option<crate::list::Prog>,
     cp: Option<(u32, u32)>, // the command processor's stream of it: address and words
@@ -169,7 +165,6 @@ pub struct Run {
     stencil: *mut Image,
     serve: bool,
     area: [u32; 2],
-    wb: Vec<Writeback>,
     placed: bool,
     occ: Vec<OccRun>,
     pub clears: bool, // takes the pass's load clears
@@ -215,13 +210,11 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
         stencil: c.batch_stencil,
         serve: c.batch_serve,
         area: c.batch_area,
-        wb: c.wb[..c.nwb as usize].to_vec(),
         placed: c.batch_in_place,
         occ,
         clears: std::mem::take(&mut c.batch_clears),
     };
     c.nocc = 0;
-    c.nwb = 0;
     c.region_set = null_mut();
     (c.batch_draws, c.batch_img, c.batch_nextra) = (0, null_mut(), 0);
     Some(r)
@@ -264,13 +257,13 @@ pub fn run(r: &Run) {
     let (depth, stencil) = unsafe { (r.depth.as_ref(), r.stencil.as_ref()) };
     let rec = borgvk_corpus_on();
     let seed = BORGVK_CORPUS_SEED as u64;
-    let state = |h| corpus_state(h, img, &extra, depth, stencil, &r.wb);
+    let state = |h| corpus_state(h, img, &extra, depth, stencil);
     let key = if rec { state(r.key) } else { seed };
     let words: Vec<u32> = r.occ.iter().map(|o| o.off).collect();
     let counts = if r.serve {
         let n = match &r.prog {
             Some(p) if p.ok => crate::sim::render(p, r.cp, img, &extra, depth, stencil,
-                &r.wb, r.area, &words, r.placed),
+                r.area, &words, r.placed),
             _ => Some(vec![0; r.occ.len()]),
         };
         if let (Some(path), Some(i)) =
@@ -731,31 +724,21 @@ impl Ctx<'_> {
                     let Some(ds) = ds else { continue };
                     for b in 0..BINDINGS {
                         let fb = pl.set_base[si] as u32 + b as u32;
-                        if let Some(bv) = storage_texels(ds, b) {
-                            let at = base + window_slot(fb) * SLOT_BYTES;
-                            match texels_in_place(c.arena(), bv, at) {
-                                Some(e) => set_entry(&mut table, fb, e),
-                                None => upload_storage_texels(c, bv, at),
-                            }
-                            continue;
-                        }
-                        if let Some(simg) = storage_image(ds, b) {
-                            let at = base + window_slot(fb) * SLOT_BYTES;
-                            if let Some(e) = image_in_place(c.arena(), ds, b, simg, at) {
-                                set_entry(&mut table, fb, e);
+                        // Storage texel buffers and images: their descriptor words in the window.
+                        let words = match (storage_texels(ds, b), storage_image(ds, b)) {
+                            (Some(bv), _) => Some(crate::texels::texel_words(bv)),
+                            (_, Some(img)) => Some(image_words(ds, b, img)),
+                            _ => None,
+                        };
+                        match words {
+                            Some(Some(w)) => {
+                                let at = base + window_slot(fb) * SLOT_BYTES;
+                                c.arena().write(at, bytes_of(&w));
+                                set_entry(&mut table, fb, entry(at, 32));
                                 continue;
                             }
-                            let n = (simg.vk.extent.width.wrapping_mul(simg.vk.extent.height))
-                                .min(SLOT_BYTES / 4 - 1);
-                            let host = simg.host().unwrap();
-                            let at = base + window_slot(fb) * SLOT_BYTES;
-                            let mut win = simg.vk.extent.width.to_ne_bytes().to_vec();
-                            host.with_bytes(0, n as usize * 4, |b| win.extend_from_slice(b));
-                            c.arena().write(at, &win);
-                            if let Some(p) = host.ptr(0, n as usize * 4) {
-                                push_writeback(c, at + 4, n * 4, p, PIPE_FORMAT_NONE);
-                            }
-                            continue;
+                            Some(None) => continue,
+                            None => {}
                         }
                         let Some(ub) = ds.buffer(b) else { continue };
                         let Some(mem) = ub.memory() else { continue };
@@ -955,48 +938,8 @@ pub fn close_query(c: &mut CommandBuffer, end: bool) {
     c.occ_open = false;
 }
 
-fn push_writeback(c: &mut CommandBuffer, off: u32, size: u32, host: *mut u8, pf: pipe_format) {
-    let win = c.arena().host(off).unwrap_or(std::ptr::null_mut());
-    if c.nwb < BORGVK_MAX_WRITEBACKS && !win.is_null() {
-        c.wb[c.nwb as usize] = Writeback { off, size, host, pf, win };
-        c.nwb += 1;
-    }
-}
-
 fn storage_texels(set: &DescriptorSet, b: usize) -> Option<&vk_buffer_view> {
     set.buffer_view(b).filter(|_| set.storage_mask >> b & 1 != 0)
-}
-
-/// A storage texel buffer the shader addresses itself (borgc: borg_lower_image_in_place): its
-/// window holds the descriptor, base and element count.
-fn texels_in_place(a: &Arena, bv: &vk_buffer_view, at: u32) -> Option<[u32; 2]> {
-    let pf = fmt::pipe(bv.format);
-    let bs = fmt::blocksize(pf);
-    if bs == 0 || !unsafe { borg_lower_image_in_place(pf) } {
-        return None;
-    }
-    let tb = bv.buffer()?;
-    let gpu = tb.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-    let n = (bv.range / bs as u64).min(u32::MAX as u64) as u32;
-    a.write(at, bytes_of(&[gpu + (tb.offset + bv.offset) as u32, 0, 0, n, 1, 1]));
-    Some(entry(at, 24))
-}
-
-/// A storage texel buffer's window: RGBA32 per texel, encoded back after the pass.
-fn upload_storage_texels(c: &mut CommandBuffer, bv: &vk_buffer_view, at: u32) {
-    let pf = fmt::pipe(bv.format);
-    let bs = fmt::blocksize(pf) as u64;
-    let Some(host) = bv.buffer().and_then(|b| b.host()).filter(|_| bs != 0) else { return };
-    let n = (bv.range / bs).min(SLOT_BYTES as u64 / 16) as usize;
-    let mut win = vec![0u8; n * 16];
-    for t in 0..n {
-        crate::dispatch::unpack(pf, &mut win[t * 16..], &host,
-            bv.offset as usize + t * bs as usize);
-    }
-    c.arena().write(at, &win);
-    if let Some(p) = host.ptr(bv.offset as usize, n * bs as usize) {
-        push_writeback(c, at, n as u32 * 16, p, pf);
-    }
 }
 
 fn storage_image(set: &DescriptorSet, b: usize) -> Option<&Image> {
@@ -1004,32 +947,16 @@ fn storage_image(set: &DescriptorSet, b: usize) -> Option<&Image> {
         || set.sampled_mask >> b & 1 != 0 {
         return None;
     }
-    let img = set.image(b).filter(|i| i.host().is_some())?;
-    let fits = blocks(img.vk.format).bs == 4 || in_place_format(set, b, img);
-    (img.vk.image_type == VK_IMAGE_TYPE_2D && img.vk.samples == 1 && fits).then_some(img)
+    set.image(b)
 }
 
-fn in_place_format(set: &DescriptorSet, b: usize, img: &Image) -> bool {
-    let vf = set.view(b).map_or(img.vk.format, |v| v.format);
+/// A storage image's descriptor words (texels::storage_words), for a view format the shader
+/// addresses in place.
+fn image_words(set: &DescriptorSet, b: usize, img: &Image) -> Option<[u32; 8]> {
+    let view = set.view(b);
+    let vf = view.map_or(img.vk.format, |v| v.format);
     unsafe { borg_lower_image_in_place(fmt::pipe(vf)) }
-}
-
-/// A storage image the fragment shader addresses itself (borgc: borg_lower_image_in_place): its
-/// window holds the view's descriptor, base, row stride, layer stride, width, height, layers, x
-/// stride and tile shift (texels::storage_layout). The binding table entry.
-fn image_in_place(a: &Arena, set: &DescriptorSet, b: usize, img: &Image,
-    at: u32) -> Option<[u32; 2]> {
-    if !in_place_format(set, b, img) {
-        return None;
-    }
-    let (lvl, l0) = set.view(b).map_or((0, 0), |v| (v.base_mip_level, v.base_array_layer));
-    let [off, row, step, xs, shift] = crate::texels::storage_layout(img, lvl, l0)?;
-    let mip = |e: u32| (e >> lvl).max(1);
-    let (w, h) = (mip(img.vk.extent.width), mip(img.vk.extent.height));
-    let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-    a.write(at, bytes_of(&[gpu + (img.offset + off) as u32, row as u32,
-        step as u32, w, h, 1, xs as u32, shift as u32]));
-    Some(entry(at, 32))
+        .then(|| crate::texels::storage_words(img, view))?
 }
 
 fn draw_one(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
@@ -1106,11 +1033,7 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
     g.first_of_batch = g.c.batch_draws == 0;
     g.state();
     g.begin_pass();
-    let nwb = g.c.nwb;
     let r = g.record();
-    if r.is_err() {
-        g.c.nwb = nwb;
-    }
     let ok = g.finish(r.is_ok());
     r.map(|_| ok)
 }

@@ -9,7 +9,7 @@
 use crate::ffi::*;
 use crate::fmt;
 use crate::image::{blocks, Image};
-use crate::memory::Host;
+use crate::memory::{Host, ViewBuffer};
 use borg_layout::image::{Blocks, Shape, Tiled};
 
 const Z24_MAX: f64 = 16777215.0;
@@ -417,6 +417,35 @@ pub fn storage_layout(img: &Image, lvl: u32, l0: u32) -> Option<[u64; 5]> {
         }
         _ => None,
     }
+}
+
+/// A storage image view's descriptor words for a shader that addresses it in place (borgc:
+/// borg_image_desc): base, the strides of storage_layout, width, height, and depth, layers or
+/// cubes for imageSize, the x stride and the tile shift.
+pub fn storage_words(img: &Image, view: Option<&vk_image_view>) -> Option<[u32; 8]> {
+    let (lvl, l0, nl) = view.map_or((0, 0, img.vk.array_layers),
+        |v| (v.base_mip_level, v.base_array_layer, v.layer_count));
+    let [off, row, step, xs, shift] = storage_layout(img, lvl, l0)?;
+    let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0 && img.vk.samples == 1)?;
+    let mip = |e: u32| (e >> lvl).max(1);
+    let n = if img.vk.image_type == VK_IMAGE_TYPE_3D { mip(img.vk.extent.depth) }
+        else if view.is_some_and(|v| v.view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) { nl / 6 }
+        else { nl };
+    Some([gpu + (img.offset + off) as u32, row as u32, step as u32, mip(img.vk.extent.width),
+        mip(img.vk.extent.height), n, xs as u32, shift as u32])
+}
+
+/// A storage texel buffer's descriptor words: its address and texel count.
+pub fn texel_words(bv: &vk_buffer_view) -> Option<[u32; 8]> {
+    let pf = fmt::pipe(bv.format);
+    let bs = fmt::blocksize(pf) as u64;
+    if bs == 0 || !unsafe { borg_lower_image_in_place(pf) } {
+        return None;
+    }
+    let tb = bv.buffer()?;
+    let gpu = tb.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
+    let n = (bv.range / bs).min(u32::MAX as u64) as u32;
+    Some([gpu + (tb.offset + bv.offset) as u32, 0, 0, n, 1, 1, 0, 0])
 }
 
 pub fn linear_copy(img: &Image) -> Option<Vec<u8>> {

@@ -71,8 +71,6 @@ pub struct CommandBuffer {
     pub batch_area: [u32; 2], // the pass size when it has no attachment
     pub batch_depth: *mut Image,
     pub batch_stencil: *mut Image,
-    pub wb: [Writeback; BORGVK_MAX_WRITEBACKS as usize],
-    pub nwb: u32,
     pub occ_pool: *const QueryPool, // the active occlusion query
     pub occ_query: u32,
     pub occ_open: bool, // counted in the open batch, its run is the last

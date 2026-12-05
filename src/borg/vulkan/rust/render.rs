@@ -156,7 +156,7 @@ impl LoadClear {
         b.build(Some(((w + 3) & !3, (h + 3) & !3)), self.alloc, arena);
         let (Some(prog), _) = b.end(arena) else { return false };
         if prog.ok {
-            run_pass(&prog, color, &[], z, s, &[], [w, h], &[], true);
+            run_pass(&prog, color, &[], z, s, [w, h], &[], true);
         }
         prog.ok
     }

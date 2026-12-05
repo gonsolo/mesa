@@ -364,6 +364,6 @@ pub fn on_gpu(view: &vk_image_view, aspect: VkImageAspectFlags, value: &VkClearV
     if !prog.ok {
         return false;
     }
-    crate::sim::run_pass(&prog, color, &[], zimg, None, &[], [w, h], &[], true);
+    crate::sim::run_pass(&prog, color, &[], zimg, None, [w, h], &[], true);
     true
 }
