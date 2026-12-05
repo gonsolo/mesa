@@ -165,7 +165,8 @@ impl Ring {
             let n = rest.len().min((RING_WORDS - self.tail) as usize);
             let at = unsafe { self.map.add(self.tail as usize) };
             unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), at, n) };
-            crate::heap::get().inspect(|h| h.wrote(at.cast(), n * 4));
+            // Kick sends them: the board's copy has them already.
+            crate::heap::get().inspect(|h| h.sent(self.gpu + 4 * self.tail, n * 4));
             self.tail = (self.tail + n as u32) % RING_WORDS;
             rest = &rest[n..];
         }
@@ -182,6 +183,14 @@ impl Ring {
         let mut w = Words::default();
         w.fence(self.seq);
         self.push(&w.0);
+        // The words go to the GPU as they are: over a link no page of the ring goes up again.
+        let start = (self.tail + RING_WORDS - self.pending) % RING_WORDS;
+        let mut i = start;
+        while i != self.tail {
+            let n = if i < self.tail { self.tail - i } else { RING_WORDS - i };
+            (i..i + n).for_each(|k| g.mem(self.gpu + 4 * k, unsafe { *self.map.add(k as usize) }));
+            i = (i + n) % RING_WORDS;
+        }
         self.pending = 0;
         g.reg(r!(cp_tail), self.gpu + 4 * self.tail);
         true

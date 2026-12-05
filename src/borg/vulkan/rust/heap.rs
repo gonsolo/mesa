@@ -350,6 +350,18 @@ impl Heap {
         (off / PAGE * PAGE..end).step_by(PAGE).for_each(|q| set(&mut b.wrote, q, true));
     }
 
+    /// The driver wrote `n` bytes at `gpu` to the board itself: unless their pages were never
+    /// sent, the board's copy has them, so they go up again only for other changes.
+    pub fn sent(&self, gpu: u32, n: usize) {
+        let Some(board) = &self.board else { return };
+        let Some(off) = gpu.checked_sub(BORG_DEVICE_BASE).map(|o| o as usize)
+            .filter(|&o| o + n <= BYTES) else { return };
+        let b = board.lock().unwrap_or_else(|e| e.into_inner());
+        if (off / PAGE * PAGE..off + n).step_by(PAGE).all(|p| bit(&b.sent, p)) {
+            unsafe { std::ptr::copy_nonoverlapping(self.base.add(off), b.copy.add(off), n) };
+        }
+    }
+
     /// The driver reads or writes `size` bytes at `gpu` now: their pages come from the board if
     /// Borg wrote them, and are compared before the next pass. Unlike `touch`, later passes do not
     /// download them.
