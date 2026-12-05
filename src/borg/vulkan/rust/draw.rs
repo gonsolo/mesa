@@ -23,9 +23,9 @@ use crate::hw::{enabled, serves_extent};
 use crate::image::blocks;
 use crate::list::Cmd;
 use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_pass, send_place,
-    send_target, send_texture_slot, send_vattr, Draw};
+    send_shader, send_target, send_texture_slot, send_vattr, Draw};
 use crate::sim::{extent, per_sample, run_pass};
-use crate::state_upload::{send_draw_state, send_shaders, DEFAULT_SAMPLER};
+use crate::state_upload::{send_draw_state, DEFAULT_SAMPLER};
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
 use crate::transport::{borgvk_transport_capture_begin, capture_end};
 use crate::util::log;
@@ -408,8 +408,7 @@ impl Ctx<'_> {
             Topology::Triangles | Topology::Points | Topology::Lines | Topology::LineStrip => 0,
             Topology::Unsupported => return Err(Reject::Undrawable),
         };
-        if pl.blob[BORGVK_STAGE_VERT as usize].len == 0
-            || pl.blob[BORGVK_STAGE_FRAG as usize].len == 0 {
+        if pl.code.iter().any(|c| c.addr == 0) {
             return Err(Reject::NoShader);
         }
         self.points = pl.topology == Topology::Points;
@@ -566,7 +565,6 @@ impl Ctx<'_> {
         let (c, pl) = (&*self.c, self.pl);
         let mut d = self.device.scratch.lock().unwrap();
         borgvk_transport_capture_begin();
-        d.shader_blob = pl.blob;
         (d.blend_cfg, d.blend_const, d.state_reg, d.state_valid, d.vp) =
             (pl.blend_cfg, pl.blend_const, pl.state_reg, pl.state_valid, pl.vp);
         // Without a stencil attachment the stencil test always passes.
@@ -601,7 +599,9 @@ impl Ctx<'_> {
                 d.state_reg[r] = d.state_reg[r] & !(0xFF << (8 * k)) | v << (8 * k);
             }
         }
-        send_shaders(&d);
+        for (st, &code) in pl.code.iter().enumerate() {
+            send_shader(st as u8, code);
+        }
         send_draw_state(&d, c.push_range());
         self.state = capture_end();
         self.state_same = !self.state.is_empty()
@@ -771,16 +771,14 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// The stage's constant data, where its pipeline put it.
     fn constant_data(&mut self, vert: bool) -> Result<(), Reject> {
         let stage = if vert { BORGVK_STAGE_VERT } else { BORGVK_STAGE_FRAG };
-        let fb = &self.pl.blob[stage as usize];
-        if fb.ncdata > 0 {
-            let mut words = vec![0u32; fb.ncdata.next_multiple_of(4) as usize];
-            words[..fb.ncdata as usize].copy_from_slice(&fb.cdata[..fb.ncdata as usize]);
-            let off = upload(self.c.arena(), bytes_of(&words))?;
+        let code = self.pl.code[stage as usize];
+        if code.rows > 0 {
             let f = fetch(VK_FORMAT_R32G32B32A32_UINT)?;
             send_vattr(if vert { BORGVK_VCDATA_SLOT } else { BORGVK_CDATA_SLOT },
-                f.code, off, words.len() as u32 / 4, f.read_bytes, f.swz);
+                f.code, code.cdata, code.rows, f.read_bytes, f.swz);
         }
         Ok(())
     }

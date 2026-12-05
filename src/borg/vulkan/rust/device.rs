@@ -29,6 +29,7 @@ pub struct Device {
     pub drm_fd: i32, // the physical device's; -1 without one (malloc'd memory)
     // Locked: the runtime's submit thread replays draws while the app builds pipelines.
     pub scratch: Mutex<Scratch>,
+    pub code: Mutex<crate::arena::Pool>, // the pipelines' code in device memory
 }
 
 /// The lowering options of a compile with none set.
@@ -272,8 +273,10 @@ entrypoint! {
             return vk_error!(pdev, VK_ERROR_OUT_OF_HOST_MEMORY).0;
         }
         std::ptr::addr_of_mut!((*d).scratch).write(Mutex::new(Scratch::default()));
+        std::ptr::addr_of_mut!((*d).code).write(Mutex::new(crate::arena::Pool::new()));
         let mut d = Owned::new(&mut *d, |d| {
             std::ptr::drop_in_place(&mut d.scratch);
+            std::ptr::drop_in_place(&mut d.code);
             vk_free2(ialloc, alloc, std::ptr::from_mut(d).cast());
         });
 
@@ -352,6 +355,7 @@ entrypoint! {
             vk_queue_finish(&mut d.queue);
             vk_device_finish(&mut d.vk);
             std::ptr::drop_in_place(&mut d.scratch);
+            std::ptr::drop_in_place(&mut d.code);
             vk_free2(&d.vk.alloc, alloc, std::ptr::from_mut(d).cast());
         }
     }

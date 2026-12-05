@@ -1,7 +1,7 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 
-//! A draw's state and shaders as list builder commands.
+//! A draw's state as list builder commands.
 
 use crate::device::Scratch;
 use crate::wire::*;
@@ -25,11 +25,5 @@ pub fn send_draw_state(sc: &Scratch, push: Option<(u32, &[u32])>) {
     }
     if sc.blend_cfg != 0 {
         send_blend(sc.blend_cfg, sc.blend_const);
-    }
-}
-
-pub fn send_shaders(sc: &Scratch) {
-    for (st, b) in sc.shader_blob.iter().enumerate().filter(|(_, b)| b.len != 0) {
-        send_shader(st as u8, &b.data[..b.len as usize]);
     }
 }

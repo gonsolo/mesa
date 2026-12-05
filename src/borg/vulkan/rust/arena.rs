@@ -107,6 +107,66 @@ impl Arena {
     }
 }
 
+/// What a fragment shader's code base reaches: FRAG_PC is 14 bits of words.
+pub const CODE_BLOCK: u32 = 64 << 10;
+
+/// Memory handed out and given back piece by piece, in blocks of CODE_BLOCK: the pipelines' code,
+/// so the fragment shaders of a block share one code base.
+pub struct Pool {
+    blocks: Vec<(Block, Vec<(u32, u32)>)>, // each block's free (offset, length), sorted
+}
+
+unsafe impl Send for Pool {}
+
+impl Pool {
+    pub const fn new() -> Self {
+        Pool { blocks: Vec::new() }
+    }
+
+    /// `bytes`, 16-byte aligned: the GPU address, its mapping and its block's address.
+    pub fn alloc(&mut self, fd: i32, bytes: u32) -> Option<(u32, *mut u8, u32)> {
+        let n = bytes.max(1).next_multiple_of(16);
+        let fits = self.blocks.iter().position(|(_, f)| f.iter().any(|&(_, len)| len >= n));
+        let i = match fits {
+            Some(i) => i,
+            None => {
+                let b = Block::new(fd, n.max(CODE_BLOCK).next_multiple_of(4096))?;
+                let size = b.size;
+                self.blocks.push((b, vec![(0, size)]));
+                self.blocks.len() - 1
+            }
+        };
+        let (b, free) = &mut self.blocks[i];
+        let k = free.iter().position(|&(_, len)| len >= n).unwrap();
+        let off = free[k].0;
+        if free[k].1 == n {
+            free.remove(k);
+        } else {
+            free[k] = (off + n, free[k].1 - n);
+        }
+        let p = b.map.wrapping_add(off as usize);
+        wrote(p, n as usize);
+        Some((b.gpu + off, p, b.gpu))
+    }
+
+    pub fn free(&mut self, gpu: u32, bytes: u32) {
+        let n = bytes.max(1).next_multiple_of(16);
+        let Some((b, free)) = self.blocks.iter_mut().find(|(b, _)| b.host(gpu).is_some())
+            else { return };
+        let off = gpu - b.gpu;
+        let i = free.partition_point(|&(o, _)| o < off);
+        free.insert(i, (off, n));
+        if i + 1 < free.len() && free[i].0 + free[i].1 == free[i + 1].0 {
+            free[i].1 += free[i + 1].1;
+            free.remove(i + 1);
+        }
+        if i > 0 && free[i - 1].0 + free[i - 1].1 == free[i].0 {
+            free[i - 1].1 += free[i].1;
+            free.remove(i);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +183,21 @@ mod tests {
         let again: Vec<u32> = sizes.iter().map(|&n| a.alloc(n, 64).unwrap()).collect();
         assert_eq!(first, again);
         assert_eq!(unsafe { a.host(again[3]).unwrap().cast::<u32>().read_unaligned() }, 7);
+    }
+
+    #[test]
+    fn pool_pieces_are_reused_and_coalesce() {
+        let mut p = Pool::new();
+        let (a, _, base) = p.alloc(-1, 100).unwrap();
+        let (b, _, _) = p.alloc(-1, 16).unwrap();
+        assert_eq!((a, b), (base, base + 112));
+        p.free(a, 100);
+        assert_eq!(p.alloc(-1, 50).unwrap().0, base);
+        p.free(base, 50);
+        p.free(b, 16);
+        assert_eq!(p.blocks[0].1, vec![(0, CODE_BLOCK)]);
+        let (c, _, cb) = p.alloc(-1, CODE_BLOCK + 4).unwrap();
+        assert_ne!(cb, base);
+        assert_eq!(c, cb);
     }
 }

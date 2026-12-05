@@ -4,28 +4,23 @@
 //! The commands a recorded draw sends the list builder, and the state words they carry.
 
 use crate::ffi::*;
-use crate::list::{Cmd, PUSH_MAX_WORDS};
+use crate::list::{Cmd, Code, PUSH_MAX_WORDS};
 use crate::vk::*;
 use crate::transport::capturing;
 use crate::util::{log, MESA_LOG_INFO, MESA_LOG_WARN};
 
-const SHADER_MAX: usize = BORGVK_SHADER_BLOB_MAX as usize;
 const TEXG_CHUNK: usize = BORGVK_TEXG_CHUNK as usize;
 
 fn emit(c: Cmd) {
     crate::transport::emit(c);
 }
 
-pub fn send_shader(stage: u8, blob: &[u8]) {
-    let len = blob.len();
-    if len == 0 || len > SHADER_MAX {
-        log(MESA_LOG_WARN, format!("borgvk: refusing to send shader (stage {stage}, len {len})"));
+/// A stage's code in device memory, uploaded with its pipeline.
+pub fn send_shader(stage: u8, code: Code) {
+    if code.addr == 0 {
         return;
     }
-    emit(Cmd::Shader(stage, blob.to_vec()));
-    let (what, kind) = (if capturing() { "captured" } else { "uploaded" },
-        if stage == 0 { "vertex" } else { "fragment" });
-    log(MESA_LOG_INFO, format!("borgvk: {what} {kind} shader ({len} bytes)"));
+    emit(Cmd::Shader(stage, code));
 }
 
 pub fn send_push_constants(offset: u32, values: &[u8]) {
@@ -216,8 +211,9 @@ mod tests {
 
     #[test]
     fn shaders_and_texture_chunks() {
-        assert_eq!(captured(|| send_shader(1, &[7, 8, 9])), [Cmd::Shader(1, vec![7, 8, 9])]);
-        assert!(captured(|| send_shader(0, &[])).is_empty(), "an empty shader is refused");
+        let code = Code { addr: 0x840_0000, n: 3, ..Default::default() };
+        assert_eq!(captured(|| send_shader(1, code)), [Cmd::Shader(1, code)]);
+        assert!(captured(|| send_shader(0, Code::default())).is_empty(), "no code, no shader");
         let c = captured(|| send_texture_chunk(0x1234, &[5; 300], &[1, 2, 3], &[4, 5, 6, 7]));
         assert_eq!(c, [Cmd::TexChunk(0x1234, vec![5; TEXG_CHUNK], [1, 2, 3], [4, 5, 6, 7])]);
     }

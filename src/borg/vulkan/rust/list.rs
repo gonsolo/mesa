@@ -7,7 +7,7 @@
 //! keeps, and a `Prog` of the renders' registers and tile windows, which a device replays at
 //! submit.
 
-use crate::arena::Arena;
+use crate::arena::{Arena, Pool};
 use crate::ffi::*;
 use crate::types::BORGVK_CDATA_SLOT;
 use crate::object::VkBuf;
@@ -54,7 +54,7 @@ pub const PUSH_MAX_WORDS: u32 = 32;
 /// What the driver records for the list builder.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Cmd {
-    Shader(u8, Vec<u8>),
+    Shader(u8, Code),
     Push(u32, Vec<u32>),
     Blend(u32, u32),
     State([u32; 5]),
@@ -183,13 +183,75 @@ fn blob_instrs(b: &[u8]) -> u32 {
     u16::from_le_bytes([b[0], b[1]]) as u32
 }
 
+/// A shader stage in device memory, uploaded with its pipeline: its code, the constant window,
+/// the code base a fragment shader shares with the others of its block, the instruction count,
+/// the varying components a vertex shader writes, and the constant data's rows.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Code {
+    pub addr: u32,
+    pub consts: u32,
+    pub base: u32,
+    pub n: u32,
+    pub varyings: u32,
+    pub cdata: u32,
+    pub rows: u32,
+}
+
+/// The stages of `blobs` into the code pool, the fragment shader first so that its block's code
+/// base reaches it: the stages and the allocation. A malformed stage is left out.
+pub fn upload_code(pool: &mut Pool, fd: i32,
+    blobs: &[ShaderBlob; BORGVK_SHADER_STAGE_COUNT as usize]) -> Option<([Code; 2], (u32, u32))> {
+    let ok = |s: usize| {
+        let b = &blobs[s].data[..(blobs[s].len as usize).min(blobs[s].data.len())];
+        let max = if s == 0 { DRAW_VERT_SHADER_MAX_WORDS } else { DRAW_FRAG_SHADER_MAX_WORDS };
+        let v = blob_varyings(b).filter(|_| b.len() >= 6 && blob_instrs(b) <= max)?;
+        Some((b, blob_instrs(b), v))
+    };
+    let stages = [ok(0), ok(1)];
+    let mut code = [Code::default(); 2];
+    let mut at = 0;
+    for s in [1, 0] {
+        let Some((_, n, varyings)) = stages[s] else { continue };
+        let words = if s == 0 { DRAW_VS_CONST_MAX_WORDS } else { DRAW_FS_CONST_WORDS };
+        code[s] = Code { addr: at, consts: at + (n + 1) * 4, n, varyings, ..Default::default() };
+        at = (at + (n + 1 + words) * 4).next_multiple_of(16);
+    }
+    for s in [1, 0] {
+        let rows = blobs[s].ncdata.min(BORGVK_CDATA_MAX).div_ceil(4);
+        if stages[s].is_some() && rows != 0 {
+            (code[s].cdata, code[s].rows) = (at, rows);
+            at += rows * 16;
+        }
+    }
+    let (gpu, p, block) = pool.alloc(fd, at.max(16))?;
+    let put = |off: u32, v: &[u32]| unsafe {
+        std::ptr::copy_nonoverlapping(v.as_ptr().cast::<u8>(), p.add(off as usize), v.len() * 4)
+    };
+    for s in 0..2 {
+        let Some((b, n, _)) = stages[s] else { continue };
+        let mut w: Vec<u32> = (0..n as usize).map(|i| le32(&b[BLOB_HEADER + 4 * i..])).collect();
+        w.push(0);
+        w.resize((code[s].consts - code[s].addr) as usize / 4
+            + if s == 0 { DRAW_VS_CONST_MAX_WORDS } else { DRAW_FS_CONST_WORDS } as usize, 0);
+        put(code[s].addr, &w);
+        let nc = blobs[s].ncdata.min(BORGVK_CDATA_MAX) as usize;
+        let mut cd = blobs[s].cdata[..nc].to_vec();
+        cd.resize(code[s].rows as usize * 4, 0);
+        put(code[s].cdata, &cd);
+        let c = &mut code[s];
+        (c.addr, c.consts, c.base) = (gpu + c.addr, gpu + c.consts, block - 4);
+        if c.rows != 0 {
+            c.cdata += gpu;
+        }
+    }
+    Some((code, (gpu, at.max(16))))
+}
+
 #[derive(Default)]
 struct Stage {
-    blob: Vec<u8>,
-    code: u32,
-    consts: u32,
-    base: u32,
-    pc: u32,
+    code: Code,
+    /// The fragment shader's FRAG_PC and code base in this list, once placed.
+    pc: Option<[u32; 2]>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -234,8 +296,6 @@ struct List {
     /// The pixels its draws can change: the union of their scissors, unless one has none.
     area: Option<[u32; 4]>,
     full: bool,
-    /// Each shader once: stage, blob, code and constants.
-    codes: Vec<(usize, Vec<u8>, u32, u32)>,
     /// The fragment shaders' code base: one I-cache image while their FRAG_PC fits.
     frag_base: u32,
 }
@@ -375,33 +435,14 @@ impl Builder {
         self.apply_layout(g);
     }
 
-    fn stage_shader(&mut self, g: &mut Out, stage: usize, blob: &[u8]) {
-        let n = blob_instrs(blob);
-        let max = if stage == 0 { DRAW_VERT_SHADER_MAX_WORDS } else { DRAW_FRAG_SHADER_MAX_WORDS };
-        if n > max {
-            return;
-        }
-        let Some(varyings) = blob_varyings(blob) else { return };
-        let bytes = BLOB_HEADER + n as usize * 4;
-        if bytes <= blob.len() && self.sh[stage].blob[..] != blob[..bytes] {
-            self.sh[stage].blob = blob[..bytes].to_vec();
-            self.sh[stage].code = 0;
-        }
-        let addr = if stage == 0 { DRAW_VERT_SHADER_SPI } else { DRAW_FRAG_SHADER_SPI };
-        for i in 0..n {
-            g.mem(addr + i * 4, le32(&blob[BLOB_HEADER + 4 * i as usize..]));
-        }
-        if n < max {
-            g.mem(addr + n * 4, 0);
+    fn stage_shader(&mut self, stage: usize, code: Code) {
+        if self.sh[stage].code != code {
+            self.sh[stage] = Stage { code, pc: None };
         }
         if stage == 0 {
-            g.reg(r!(seq_vert_addr), DRAW_VERT_SHADER_SPI);
-            g.reg(r!(seq_vert_len), n);
-            self.vert = Some(varyings);
+            self.vert = Some(code.varyings);
         } else {
-            g.reg(r!(seq_frag_addr), DRAW_FRAG_SHADER_SPI);
-            g.reg(r!(seq_frag_len), n);
-            self.frag = Some(varyings);
+            self.frag = Some(code.varyings);
         }
     }
 
@@ -457,38 +498,16 @@ impl Builder {
         a
     }
 
-    fn list_stage(&mut self, g: &mut Out, stage: usize) {
-        if self.sh[stage].code != 0 {
-            return;
-        }
-        let n = blob_instrs(&self.sh[stage].blob);
-        let (a, c) = match self.list.codes.iter().find(|e| e.0 == stage
-            && e.1 == self.sh[stage].blob) {
-            Some(e) => (e.2, e.3),
-            None => self.list_code(g, stage, n),
-        };
+    /// The fragment shader's FRAG_PC from the list's code base, a new base when it is out of
+    /// reach.
+    fn list_frag(&mut self) -> [u32; 2] {
+        let Code { addr: a, n, base, .. } = self.sh[1].code;
         let fits = |b: u32| a > b && (a - b) / 4 + n + 2 <= 1 << 14;
-        if stage == 1 && (self.list.frag_base == 0 || !fits(self.list.frag_base)) {
-            self.list.frag_base = a - 4;
+        if self.sh[1].pc.is_none() && (self.list.frag_base == 0 || !fits(self.list.frag_base)) {
+            self.list.frag_base = base;
         }
-        let base = self.list.frag_base;
-        self.sh[stage] = Stage { code: a, consts: c, base, pc: (a - base) / 4,
-            blob: std::mem::take(&mut self.sh[stage].blob) };
-    }
-
-    fn list_code(&mut self, g: &mut Out, stage: usize, n: u32) -> (u32, u32) {
-        let words = if stage == 0 { DRAW_VS_CONST_MAX_WORDS } else { DRAW_FS_CONST_WORDS };
-        let a = g.alloc((n + 1) * 4, 4);
-        for i in 0..n {
-            g.mem(a + i * 4, le32(&self.sh[stage].blob[BLOB_HEADER + 4 * i as usize..]));
-        }
-        g.mem(a + n * 4, 0);
-        let c = g.alloc(words * 4, 4);
-        for i in 0..words {
-            g.mem(c + i * 4, 0);
-        }
-        self.list.codes.push((stage, self.sh[stage].blob.clone(), a, c));
-        (a, c)
+        let b = self.list.frag_base;
+        *self.sh[1].pc.get_or_insert([(a - b) / 4, b])
     }
 
     fn setup_room_tris(&self, shift: u32) -> u32 {
@@ -497,8 +516,7 @@ impl Builder {
 
     fn list_reset(&mut self) {
         self.list = List::default();
-        self.sh[0].code = 0;
-        self.sh[1].code = 0;
+        self.sh[1].pc = None;
         self.vtab_dirty = true;
         self.ftab_dirty = true;
         self.push_at = 0;
@@ -529,7 +547,7 @@ impl Builder {
         let (bias_c, bias_s) = (self.bias[0], self.bias[1]);
         self.bias = [0; 2];
         let Some(shift) = self.vert.and_then(record_shift) else { return };
-        if self.vertex_count == 0 || self.sh[0].blob.is_empty() || self.sh[1].blob.is_empty()
+        if self.vertex_count == 0 || self.sh[0].code.addr == 0 || self.sh[1].code.addr == 0
             || self.frag.is_none() {
             return;
         }
@@ -550,8 +568,7 @@ impl Builder {
             (self.list.load, self.list.shift) = (self.dp.load, shift);
         }
         self.list.tris += tris;
-        self.list_stage(g, 0);
-        self.list_stage(g, 1);
+        let [pc, fbase] = self.list_frag();
         if self.vtab_dirty || self.list.vtab_addr == 0 {
             let a = g.alloc((BORG_MAX_VATTRS + self.tex_n) * 64, 64);
             for s in 0..BORG_MAX_VATTRS {
@@ -595,15 +612,15 @@ impl Builder {
             (self.list.ftab_addr, self.list.ftab_samp, self.ftab_dirty) = (a, a + nt * 64, false);
         }
         let (ftex, fsamp) = (self.list.ftab_addr, self.list.ftab_samp);
-        let blen = |b: &[u8]| blob_instrs(b);
+        let (vs, fs) = (self.sh[0].code, self.sh[1].code);
         let mut st: Vec<[u32; 2]> = Vec::with_capacity(LIST_MAX_REGS);
-        st.push([r!(seq_vert_addr), self.sh[0].code]);
-        st.push([r!(seq_vert_len), blen(&self.sh[0].blob)]);
-        st.push([r!(seq_frag_addr), self.sh[1].base + 4]);
-        st.push([r!(frag_pc), self.sh[1].pc]);
-        st.push([r!(seq_frag_len), blen(&self.sh[1].blob).min(63)]);
-        st.push([r!(draw_vs_const), self.sh[0].consts]);
-        st.push([r!(draw_fs_const), self.sh[1].consts]);
+        st.push([r!(seq_vert_addr), vs.addr]);
+        st.push([r!(seq_vert_len), vs.n]);
+        st.push([r!(seq_frag_addr), fbase + 4]);
+        st.push([r!(frag_pc), pc]);
+        st.push([r!(seq_frag_len), fs.n.min(63)]);
+        st.push([r!(draw_vs_const), vs.consts]);
+        st.push([r!(draw_fs_const), fs.consts]);
         st.push([r!(desc_flush), 0]);
         let root_i = st.len();
         st.push([r!(root), self.ls_base(1)]);
@@ -795,11 +812,11 @@ impl Builder {
             self.flush(g);
         }
         match c {
-            Cmd::Shader(stage, blob) => {
-                if *stage > 1 || blob.len() < 6 {
+            &Cmd::Shader(stage, code) => {
+                if stage > 1 || code.addr == 0 {
                     return false;
                 }
-                self.stage_shader(g, *stage as usize, blob);
+                self.stage_shader(stage as usize, code);
             }
             Cmd::Push(off, words) => {
                 let (off, nw) = (*off, words.len() as u32);

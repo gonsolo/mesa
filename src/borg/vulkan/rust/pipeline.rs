@@ -73,6 +73,8 @@ pub struct Pipeline {
     pub tex_npairs: u8,
     pub vfetch: u32,
     pub blob: [ShaderBlob; BORGVK_SHADER_STAGE_COUNT as usize],
+    pub code: [crate::list::Code; 2], // the stages in device memory
+    pub code_mem: (u32, u32),         // their allocation: address and bytes
     pub blend_cfg: u32,
     pub blend_const: u32,
     pub state_reg: [u32; 5],
@@ -342,6 +344,10 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
 
     let pl = create(dev, alloc)?;
     pl.blob = sc.shader_blob;
+    if let Some((code, mem)) =
+        crate::list::upload_code(&mut dev.code.lock().unwrap(), dev.drm_fd, &pl.blob) {
+        (pl.code, pl.code_mem) = (code, mem);
+    }
     pl.vfetch = vfetch;
     pl.pulled = pull.is_some();
     // One texture per draw: the fragment shader's, else the vertex shader's.
@@ -629,6 +635,9 @@ entrypoint! {
 fn destroy(dev: &Device, pl: &mut Pipeline, alloc: *const VkAllocationCallbacks) {
     for p in pl.emul.into_iter().chain(pl.sample_pl).filter_map(|p| unsafe { p.get() }) {
         destroy(dev, p, alloc);
+    }
+    if pl.code_mem.0 != 0 {
+        dev.code.lock().unwrap().free(pl.code_mem.0, pl.code_mem.1);
     }
     unsafe { vk_object_free(dev.vk_ptr(), alloc, std::ptr::from_mut(pl).cast()) };
 }
