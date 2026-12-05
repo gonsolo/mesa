@@ -19,6 +19,9 @@ pub const REG_WRITES: u64 = borg(1, DRM_BORG_REG_WRITES, size_of::<drm_borg_reg_
 pub const REG_READ: u64 = borg(3, DRM_BORG_REG_READ, size_of::<drm_borg_reg_read>());
 pub const MEM_WRITE: u64 = borg(1, DRM_BORG_MEM_WRITE, size_of::<drm_borg_mem>());
 pub const MEM_READ: u64 = borg(1, DRM_BORG_MEM_READ, size_of::<drm_borg_mem>());
+pub const CP_RING: u64 = borg(1, DRM_BORG_CP_RING, size_of::<drm_borg_cp_ring>());
+pub const SUBMIT: u64 = borg(1, DRM_BORG_SUBMIT, size_of::<drm_borg_submit>());
+pub const WAIT: u64 = borg(3, DRM_BORG_WAIT, size_of::<drm_borg_wait>());
 
 pub fn ioctl<T>(fd: i32, request: u64, arg: &mut T) -> bool {
     unsafe { drmIoctl(fd, request as _, (arg as *mut T).cast()) >= 0 }
@@ -41,5 +44,8 @@ mod tests {
         assert_eq!(REG_READ, 0xc008_6442);
         assert_eq!(MEM_WRITE, 0x4010_6443);
         assert_eq!(MEM_READ, 0x4010_6444);
+        assert_eq!(CP_RING, 0x4010_6447);
+        assert_eq!(SUBMIT, 0x4008_6448);
+        assert_eq!(WAIT, 0xc010_6449);
     }
 }

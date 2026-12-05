@@ -114,6 +114,7 @@ _borgvk_bindings_rs = rust.bindgen(
     '--allowlist-type', 'VkDeviceBufferMemoryRequirements|VkMemoryRequirements2',
     '--allowlist-type', 'VkMemoryDedicatedRequirements|VkBindBufferMemoryInfo|VkBaseOutStructure',
     '--allowlist-type', 'drm_borg_(gem_create|gem_mmap|reg_writes|reg_read|mem)|drm_gem_close',
+    '--allowlist-type', 'drm_borg_(cp_ring|submit|wait)',
     '--allowlist-var', 'DRM_COMMAND_BASE|DRM_BORG_.*|VK_(TRUE|FALSE)|BORGVK_API_VERSION',
     '--allowlist-function',
     'vk_image_(view_)?(create|destroy)|vk_format_get_aspect_format|os_time_get_nano',

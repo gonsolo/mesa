@@ -2,7 +2,7 @@
 /*
  * Borg GPU DRM uAPI, the part borgvk and libborg_drm_shim.so share with the kernel
  * driver (software/linux/overlay/include/uapi/drm/borg_drm.h): register and memory access,
- * GEM buffers.
+ * GEM buffers, the command processor's ring and fences.
  */
 #ifndef BORG_DRM_H
 #define BORG_DRM_H
@@ -25,6 +25,9 @@
 #define DRM_BORG_MEM_READ     0x04
 #define DRM_BORG_GEM_CREATE   0x05
 #define DRM_BORG_GEM_MMAP     0x06
+#define DRM_BORG_CP_RING      0x07
+#define DRM_BORG_SUBMIT       0x08
+#define DRM_BORG_WAIT         0x09
 
 /* `writes` points to `count` pairs of uint32_t {offset, value}. */
 struct drm_borg_reg_writes {
@@ -57,6 +60,30 @@ struct drm_borg_gem_mmap {
    uint32_t handle;   /* in:  GEM handle                         */
    uint32_t pad;
    uint64_t offset;   /* out: mmap offset                        */
+};
+
+/* The command processor's ring: the first `size` bytes of `handle`, its fence word at byte
+ * `fence` of it. The command processor must be idle or stopped on an error. */
+struct drm_borg_cp_ring {
+   uint32_t handle;
+   uint32_t size;
+   uint32_t fence;
+   uint32_t pad;
+};
+
+/* Runs the ring up to byte `tail` of it. */
+struct drm_borg_submit {
+   uint32_t tail;
+   uint32_t pad;
+};
+
+/* Sleeps until the fence word reaches `seqno` or the command processor stops on an error, at
+ * most `timeout_ms` (ETIME after). `status`: 0, or IRQ_STATUS of the error. */
+struct drm_borg_wait {
+   uint32_t seqno;
+   uint32_t timeout_ms;
+   uint32_t status;
+   uint32_t pad;
 };
 
 #define DRM_IOCTL_BORG_GEM_CREATE \
