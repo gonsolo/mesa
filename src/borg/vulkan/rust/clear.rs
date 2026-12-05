@@ -208,12 +208,13 @@ fn draw_clear(view: &vk_image_view, image: &Image, px: &[u8; 16], bs: u32, rect:
         2 => VK_FORMAT_R16_UINT,
         4 => VK_FORMAT_R32_UINT,
         8 => VK_FORMAT_R32G32_UINT,
+        16 => VK_FORMAT_R32G32B32A32_UINT,
         _ => return false,
     };
     let targets: Option<Vec<Image>> = (0..layers).map(|l| crate::render::at_level(image,
         view.base_mip_level, view.base_array_layer + base_layer + l, view.format)
-        .filter(|t| crate::sim::placement(Some(t), &[], None, None,
-            [t.vk.extent.width, t.vk.extent.height]).is_some())).collect();
+        .filter(|t| crate::sim::placement_of(Some(t), &[], None, None,
+            [t.vk.extent.width, t.vk.extent.height], true).is_some())).collect();
     let opt = crate::pipeline::frag_options(&[raw], false, 0);
     let (Some(targets), Some(k)) = (targets, crate::meta::kernel(crate::meta::Kind::Fill, opt))
         else { return false };

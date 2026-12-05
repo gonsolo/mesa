@@ -378,6 +378,13 @@ fn flush_bytes(fmt: u8) -> u32 {
 /// tiles they share. None: the pass copies them in and out of the fixed planes.
 pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
     simg: Option<&Image>, area: [u32; 2]) -> Option<([u32; 6], u32)> {
+    placement_of(color, extra, zimg, simg, area, false)
+}
+
+/// As `placement`; with `raw128` a RAW128 colour attachment renders in place too, as the
+/// driver's kernels have it.
+pub fn placement_of(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
+    simg: Option<&Image>, area: [u32; 2], raw128: bool) -> Option<([u32; 6], u32)> {
     let (w, h) = match color.or(zimg).or(simg) {
         _ if area[0] != 0 => (area[0], area[1]),
         Some(i) => (i.vk.extent.width, i.vk.extent.height),
@@ -400,7 +407,7 @@ pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
     let mut at = [0u32; 6];
     if let Some(c) = color {
         let same = if fmt == 0 { c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16 }
-            else { fmt != 7 && blocksize(c.vk.format) == flush_bytes(fmt) };
+            else { (fmt != 7 || raw128) && blocksize(c.vk.format) == flush_bytes(fmt) };
         at[0] = base(c, 0).filter(|_| same)?;
     }
     for (k, e) in extra.iter().enumerate() {
