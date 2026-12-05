@@ -64,7 +64,8 @@ fn for_each_texel(image: &Image, ranges: &[VkImageSubresourceRange],
 pointee!(VkClearColorValue, VkClearDepthStencilValue);
 
 /// Fills of `aspect`'s plane in every level and layer (or 3D slice) of `r` with the bytes of
-/// `texel` on the copy engine; None where it does not take one.
+/// `texel` on the copy engine, texels of 3, 6 or 12 bytes as copies of `pattern`; None where it
+/// does not take one.
 fn fills(image: &Image, aspect: VkImageAspectFlags, r: &VkImageSubresourceRange, texel: &[u8])
     -> Option<Vec<Copy>> {
     let is3d = image.vk.image_type == VK_IMAGE_TYPE_3D;
@@ -75,6 +76,11 @@ fn fills(image: &Image, aspect: VkImageAspectFlags, r: &VkImageSubresourceRange,
         let (n, first) = if is3d { (dim(e.depth, 1), 0) }
             else { (layer_count(&image.vk, r), r.baseArrayLayer) };
         let (side, bs) = engine::image_side(image, aspect, level, first, [0, 0])?;
+        if !bs.is_power_of_two() && !side.tiled && bs <= 16 {
+            // Bytes of a row of texels from the list's data (`pattern`), each row reading it.
+            return Some(Copy { lbs: 0, src: Side::linear(0, 0, 0), dst: side,
+                extent: [dim(e.width, b.bw) * bs, dim(e.height, b.bh), n], fill: None });
+        }
         if !bs.is_power_of_two() || bs as usize > texel.len().min(16) {
             return None;
         }
@@ -95,7 +101,10 @@ entrypoint! {
         pack_clear_color(image.vk.format, fmt::pipe(image.vk.format), &mut pixel, color);
         let copies = ranges.iter().map(|r| fills(image, VK_IMAGE_ASPECT_COLOR_BIT, r, &pixel))
             .collect::<Option<Vec<_>>>();
-        if copies.is_some_and(|c| engine::run(&c.concat(), &[])) {
+        let bs = fmt::blocksize(fmt::pipe(image.vk.format)) as usize;
+        let pattern = if bs.is_power_of_two() { Vec::new() }
+            else { pixel[..bs.min(16)].repeat(image.vk.extent.width as usize) };
+        if copies.is_some_and(|c| engine::run(&c.concat(), &pattern)) {
             return;
         }
         let Some((t, _)) = mapped(image) else { return };
