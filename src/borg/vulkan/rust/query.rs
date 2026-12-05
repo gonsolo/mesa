@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! VkQueryPool: occlusion queries count the samples of the draws between begin and end
-//! (OCC_COUNT, summed per render into the query's word in device memory); other types read as
-//! zero.
+//! (OCC_COUNT, added per render into the query's word in device memory by the command
+//! processor); other types read as zero.
 
 use crate::cmd_buffer::CommandBuffer;
 use crate::device::Device;
@@ -89,6 +89,20 @@ impl QueryPool {
             p.add(AVAIL as usize).write_volatile(avail as u32);
         }
         crate::heap::get().inspect(|h| h.wrote(p.cast(), 16));
+    }
+
+    /// Commands to the ring; the host does them now without a command processor.
+    fn command(&self, w: crate::cp::Words, host: impl FnOnce()) {
+        if self.gpu == 0 || !crate::sim::cp_push(&w.0) {
+            host();
+        }
+    }
+
+    /// The ring makes query `q` available.
+    pub fn make_available(&self, q: u32) {
+        let mut w = crate::cp::Words::default();
+        w.write(self.avail(q).unwrap_or(0), 1);
+        self.command(w, || self.set(q, None, true));
     }
 
     /// The host adds `n` to query `q`'s result.
@@ -185,10 +199,11 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdResetQueryPool(c: &mut CommandBuffer, pool: &QueryPool, first: u32, count: u32) {
         crate::draw::flush_draws(c);
-        crate::sim::cp_finish();
+        let mut w = crate::cp::Words::default();
         for q in pool.range(first, count) {
-            pool.set(q, Some(0), false);
+            (0..SLOT_WORDS).for_each(|k| w.write(pool.word(q, k).unwrap_or(0), 0));
         }
+        pool.command(w, || pool.range(first, count).for_each(|q| pool.set(q, Some(0), false)));
     }
 }
 
@@ -213,7 +228,7 @@ entrypoint! {
         } else if c.skipping() {
             // The pass's steps make it available.
         } else {
-            pool.set(query, None, true);
+            pool.make_available(query);
         }
         c.occ_pool = std::ptr::null();
     }

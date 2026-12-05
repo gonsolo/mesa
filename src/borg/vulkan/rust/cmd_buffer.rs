@@ -151,7 +151,7 @@ impl Step {
                 crate::clear::clear_rect(unsafe { &**view }, *aspect, value, *rect, *layer, *layers)
             }
             Step::Load(l) => l.run(arena),
-            Step::Avail(pool, q) => unsafe { &**pool }.set(*q, None, true),
+            Step::Avail(pool, q) => unsafe { &**pool }.make_available(*q),
         }
     }
 }
