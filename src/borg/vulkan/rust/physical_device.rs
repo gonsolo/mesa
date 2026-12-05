@@ -195,7 +195,10 @@ pub fn format_properties(f: VkFormat) -> VkFormatProperties {
         lin |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
             | opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     }
-    let vb = if fmt::is_srgb(fmt::pipe(f)) { 0 } else { VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT };
+    // The vertex shader converts plain formats; the special floats, which no mandatory format
+    // table (formats.adoc) requires for vertex buffers, are left out.
+    let pulled = !fmt::is_srgb(fmt::pipe(f)) && crate::pipeline::pullable(fmt::pipe(f));
+    let vb = if pulled { VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT } else { 0 };
     let buf = if (opt != 0 || is_scaled(f)) && !ds
         && !bc { vb | texel_buffer_features(f) } else { 0 };
     VkFormatProperties { linearTilingFeatures: lin, optimalTilingFeatures: opt,
@@ -562,5 +565,38 @@ pub unsafe extern "C" fn destroy_physical_device(pdev: *mut vk_physical_device) 
         }
         vk_physical_device_finish(pdev);
         vk_free(&(*(*pdev).instance).alloc, pdev.cast());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertex_buffer_formats() {
+        // The formats the mandatory format tables (formats.adoc) give VERTEX_BUFFER_BIT.
+        let required = [VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT,
+            VK_FORMAT_R8_SINT, VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT,
+            VK_FORMAT_R8G8_SINT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM,
+            VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_B8G8R8A8_UNORM,
+            VK_FORMAT_A8B8G8R8_UNORM_PACK32, VK_FORMAT_A8B8G8R8_SNORM_PACK32,
+            VK_FORMAT_A8B8G8R8_UINT_PACK32, VK_FORMAT_A8B8G8R8_SINT_PACK32,
+            VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM,
+            VK_FORMAT_R16_UINT, VK_FORMAT_R16_SINT, VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16_UNORM,
+            VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_SINT,
+            VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R16G16B16A16_SNORM,
+            VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT,
+            VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT,
+            VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT,
+            VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32_SINT,
+            VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT,
+            VK_FORMAT_R32G32B32A32_SFLOAT];
+        let vb = |f| format_properties(f).bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
+        assert!(required.iter().all(|&f| vb(f) != 0));
+        for f in [VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
+            VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R64_SFLOAT] {
+            assert_eq!(vb(f), 0);
+        }
+        assert_ne!(vb(VK_FORMAT_A2B10G10R10_USCALED_PACK32), 0);
     }
 }

@@ -9,6 +9,7 @@
 #include "glsl_types.h"
 #include "nir_builder.h"
 #include "nir_builtin_builder.h"
+#include "nir_format_convert.h"
 #include "util/format/u_format.h"
 #include "util/ralloc.h"
 
@@ -176,8 +177,8 @@ borg_deref_elem(nir_builder *b, nir_deref_instr *d)
              ? nir_imm_int(b, nir_src_as_uint(d->arr.index)) : nir_imm_int(b, 0);
 }
 
-static nir_def *borg_pull_channel(nir_builder *b, nir_def *const *words,
-                                  const struct util_format_channel_description *ch);
+static nir_def *borg_unpack(nir_builder *b, nir_def *const *words, enum pipe_format f,
+                            unsigned n);
 
 /* A compute storage image in place (borg_lower_image_in_place): its descriptor's words. */
 static bool
@@ -293,15 +294,7 @@ borg_image_direct_lower(nir_builder *b, nir_intrinsic_instr *st, nir_variable *v
    nir_def *words[4];
    for (unsigned k = 0; k < ld->num_components; k++)
       words[k] = nir_channel(b, ld, k);
-   const bool pure = util_format_is_pure_integer(f);
-   nir_def *chan[4];
-   for (unsigned k = 0; k < 4; k++) {
-      const unsigned s = d->swizzle[k];
-      chan[k] = s <= PIPE_SWIZZLE_W ? borg_pull_channel(b, words, &d->channel[s])
-                : s == PIPE_SWIZZLE_1 ? (pure ? nir_imm_int(b, 1) : nir_imm_float(b, 1.0f))
-                : nir_imm_int(b, 0);
-   }
-   return nir_vec(b, chan, st->def.num_components);
+   return borg_unpack(b, words, f, st->def.num_components);
 }
 
 /* imageSize: the driver keeps width, height and depth or layers in the last 16 bytes of the
@@ -1114,13 +1107,13 @@ borg_b2b1_lower(nir_builder *b, nir_instr *instr, void *data)
    return nir_ine_imm(b, nir_ssa_for_alu_src(b, nir_instr_as_alu(instr), 0), 0);
 }
 
-/* One channel of a vertex attribute from its words, as the shader reads it. */
+/* One channel of a vertex attribute or texel from its words, as the shader reads it. */
 static nir_def *
 borg_pull_channel(nir_builder *b, nir_def *const *words,
                   const struct util_format_channel_description *ch)
 {
    nir_def *w = words[ch->shift / 32];
-   const unsigned sh = ch->shift % 32, sz = ch->size;
+   const unsigned sh = ch->shift % 32, sz = ch->size, bits[1] = { sz };
    nir_def *v = w;
    if (sz < 32)
       v = ch->type == UTIL_FORMAT_TYPE_SIGNED
@@ -1131,57 +1124,132 @@ borg_pull_channel(nir_builder *b, nir_def *const *words,
    if (ch->pure_integer)
       return v;
    const bool sgn = ch->type == UTIL_FORMAT_TYPE_SIGNED;
-   nir_def *f = sgn ? nir_i2f32(b, v) : nir_u2f32(b, v);
-   if (!ch->normalized)
-      return f;
-   f = nir_fdiv(b, f, nir_imm_float(b, (float)((1u << (sz - sgn)) - 1)));
-   return sgn ? nir_fmax(b, f, nir_imm_float(b, -1.0f)) : f;
+   if (ch->normalized)
+      return sgn ? nir_format_snorm_to_float(b, v, bits) : nir_format_unorm_to_float(b, v, bits);
+   return sgn ? nir_i2f32(b, v) : nir_u2f32(b, v);
 }
 
-static bool
-borg_vertex_pull(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+/* An RGBA value from a texel's or attribute's words. */
+static nir_def *
+borg_unpack(nir_builder *b, nir_def *const *words, enum pipe_format f, unsigned n)
 {
-   if (intr->intrinsic != nir_intrinsic_load_input)
-      return false;
-   if (!nir_src_is_const(intr->src[0]))
-      return false;
-   const int loc = (int)nir_intrinsic_io_semantics(intr).location - VERT_ATTRIB_GENERIC0 +
-                   (int)nir_src_as_uint(intr->src[0]);
-   const struct borg_vertex_pull *pull = data;
-   if (loc < 0 || loc >= 16 || !pull->attr[loc].format)
-      return false;
-   const struct borg_vertex_attr *a = &pull->attr[loc];
-   const struct util_format_description *d = util_format_description(a->format);
-   b->cursor = nir_before_instr(&intr->instr);
-   nir_def *idx = a->instance ? nir_load_instance_id(b) : nir_load_vertex_id(b);
-   nir_def *off = nir_iadd_imm(b, nir_imul_imm(b, idx, a->stride), a->offset);
-   const nir_address_format f = borg_spirv_options.ssbo_addr_format;
-   nir_def *res = nir_vulkan_resource_index(b, nir_address_format_num_components(f),
-                                            nir_address_format_bit_size(f),
-                                            nir_imm_int(b, 0), .desc_set = 0,
-                                            .binding = BORG_VB_SLOT0 + a->binding,
-                                            .desc_type = nir_descriptor_type_storage_buffer);
-   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f),
-                                              nir_address_format_bit_size(f),
-                                              res, .desc_type = nir_descriptor_type_storage_buffer);
-   const unsigned nw = DIV_ROUND_UP(d->block.bits, 32);
-   nir_def *ld = nir_load_ssbo(b, nw, 32, nir_channel(b, desc, 0), off, .align_mul = 4);
-   nir_def *words[4];
-   for (unsigned i = 0; i < nw; i++)
-      words[i] = nir_channel(b, ld, i);
-   const bool pure = util_format_is_pure_integer(a->format);
+   const struct util_format_description *d = util_format_description(f);
+   const bool pure = util_format_is_pure_integer(f);
    nir_def *chan[4];
    for (unsigned c = 0; c < 4; c++) {
       const unsigned s = d->swizzle[c];
-      if (s <= PIPE_SWIZZLE_W)
-         chan[c] = borg_pull_channel(b, words, &d->channel[s]);
-      else
-         chan[c] = s == PIPE_SWIZZLE_1 ? (pure ? nir_imm_int(b, 1) : nir_imm_float(b, 1.0f))
-                                       : nir_imm_int(b, 0);
+      chan[c] = s <= PIPE_SWIZZLE_W ? borg_pull_channel(b, words, &d->channel[s])
+                : s == PIPE_SWIZZLE_1 ? (pure ? nir_imm_int(b, 1) : nir_imm_float(b, 1.0f))
+                : nir_imm_int(b, 0);
    }
-   nir_def_replace(&intr->def, nir_vec(b, chan + nir_intrinsic_component(intr),
-                                       intr->def.num_components));
-   return true;
+   return nir_vec(b, chan, n);
+}
+
+/* The bytes an attribute's address is a multiple of (Vulkan's vertex input extraction): a packed
+ * format's size, else its component's. */
+static unsigned
+borg_attr_align(const struct util_format_description *d)
+{
+   return d->is_array ? d->channel[0].size / 8 : d->block.bits / 8;
+}
+
+/* The words of `bytes` bytes at `addr`, a multiple of `align`, as if they started at bit 0. */
+static void
+borg_load_words(nir_builder *b, nir_def *addr, unsigned bytes, unsigned align, nir_def **w)
+{
+   const unsigned nw = DIV_ROUND_UP(bytes, 4);
+   if (align >= 4) {
+      nir_def *ld = nir_load_global(b, nw, 32, addr, .align_mul = 4);
+      for (unsigned i = 0; i < nw; i++)
+         w[i] = nir_channel(b, ld, i);
+      return;
+   }
+   nir_def *word = nir_iand_imm(b, addr, ~3), *sh = nir_ishl_imm(b, nir_iand_imm(b, addr, 3), 3);
+   /* Within one word: it is shifted down; across two, each word joins the next one's low bytes. */
+   if (bytes <= align) {
+      w[0] = nir_ushr(b, nir_load_global(b, 1, 32, word, .align_mul = 4), sh);
+      return;
+   }
+   nir_def *l[5];
+   for (unsigned i = 0; i <= nw; i++)
+      l[i] = nir_load_global(b, 1, 32, nir_iadd_imm(b, word, 4 * i), .align_mul = 4);
+   nir_def *up = nir_ixor(b, sh, nir_imm_int(b, 31));
+   for (unsigned i = 0; i < nw; i++)
+      w[i] = nir_ior(b, nir_ushr(b, l[i], sh), nir_ishl(b, nir_ishl_imm(b, l[i + 1], 1), up));
+}
+
+/* Vertex pulling: what a vertex shader's attribute loads read, built once at its top. */
+struct borg_pull_state {
+   const struct borg_vertex_pull *pull;
+   nir_def *vid, *iid;
+   nir_def *buf[16]; /* base address, size */
+};
+
+static nir_def *
+borg_draw_words(nir_builder *b, unsigned word, unsigned n)
+{
+   const nir_address_format f = borg_spirv_options.ssbo_addr_format;
+   nir_def *res = nir_vulkan_resource_index(b, nir_address_format_num_components(f),
+                                            nir_address_format_bit_size(f), nir_imm_int(b, 0),
+                                            .desc_set = 0, .binding = BORG_DRAW_SLOT,
+                                            .desc_type = nir_descriptor_type_storage_buffer);
+   nir_def *desc = nir_load_vulkan_descriptor(b, nir_address_format_num_components(f),
+                                              nir_address_format_bit_size(f), res,
+                                              .desc_type = nir_descriptor_type_storage_buffer);
+   return nir_load_ssbo(b, n, 32, nir_channel(b, desc, 0), nir_imm_int(b, 4 * word),
+                        .align_mul = 4, .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER);
+}
+
+/* An attribute; past its buffer it reads the buffer's last bytes (robustBufferAccess), whose
+ * size the driver makes at least 16. */
+static nir_def *
+borg_pull_attr(nir_builder *b, const struct borg_pull_state *s, const struct borg_vertex_attr *a,
+               nir_def *vid, unsigned n)
+{
+   const enum pipe_format f = util_format_linear(a->format); /* sRGB reads as UNORM */
+   const struct util_format_description *d = util_format_description(f);
+   const unsigned bytes = d->block.bits / 8;
+   nir_def *buf = s->buf[a->binding];
+   nir_def *off = nir_iadd_imm(b, nir_imul_imm(b, a->instance ? s->iid : vid, a->stride),
+                               a->offset);
+   off = nir_umin(b, off, nir_iadd_imm(b, nir_channel(b, buf, 1), -(int)bytes));
+   nir_def *w[4];
+   borg_load_words(b, nir_iadd(b, nir_channel(b, buf, 0), off), bytes, borg_attr_align(d), w);
+   return borg_unpack(b, w, f, n);
+}
+
+static bool
+borg_vertex_pull(nir_shader *nir, const struct borg_vertex_pull *pull)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   struct borg_pull_state s = { .pull = pull, .vid = nir_load_vertex_id(&b),
+                                .iid = nir_load_instance_id(&b) };
+   for (unsigned l = 0; l < 16; l++) {
+      const struct borg_vertex_attr *a = &pull->attr[l];
+      if (a->format && !s.buf[a->binding])
+         s.buf[a->binding] = borg_draw_words(&b, 2 * a->binding, 2);
+   }
+   bool progress = false;
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr_safe(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic != nir_intrinsic_load_input || !nir_src_is_const(intr->src[0]))
+            continue;
+         const int loc = (int)nir_intrinsic_io_semantics(intr).location - VERT_ATTRIB_GENERIC0 +
+                         (int)nir_src_as_uint(intr->src[0]);
+         if (loc < 0 || loc >= 16 || !pull->attr[loc].format)
+            continue;
+         b.cursor = nir_before_instr(instr);
+         nir_def *v = borg_pull_attr(&b, &s, &pull->attr[loc], s.vid, 4);
+         nir_def_replace(&intr->def, nir_channels(&b, v, BITFIELD_RANGE(
+            nir_intrinsic_component(intr), intr->def.num_components)));
+         progress = true;
+      }
+   }
+   return nir_progress(progress, impl, nir_metadata_control_flow);
 }
 
 static bool
@@ -2033,8 +2101,7 @@ borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend,
    if (opts->vertex_pull && nir->info.stage == MESA_SHADER_VERTEX) {
       /* A matrix column's offset into its location first. */
       NIR_PASS(_, nir, nir_opt_constant_folding);
-      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_vertex_pull, nir_metadata_control_flow,
-               (void *)opts->vertex_pull);
+      NIR_PASS(_, nir, borg_vertex_pull, opts->vertex_pull);
    }
    if (flat_slots)
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_flat_input, nir_metadata_control_flow,

@@ -44,8 +44,9 @@ bool borg_lower_sample_id(struct nir_shader *nir, int sample);
 /* Alpha to coverage at one sample: the sample is covered at alpha 0.5 and above. */
 bool borg_lower_a2c_discard(struct nir_shader *nir);
 /* Vertex pulling (docs/B13_device_memory.md, 1.7): each attribute with a format is loaded at
- * index * stride + offset from binding 128 + binding of the draw's binding table and converted
- * in the shader. NULL: inputs stay load_input. */
+ * index * stride + offset from its vertex buffer and converted in the shader. Vertex buffer b's
+ * address and size are words 2b and 2b + 1 of the draw's words, binding BORG_DRAW_SLOT of the
+ * binding table. NULL: inputs stay load_input. */
 struct borg_vertex_attr {
    uint32_t format; /* enum pipe_format, 0 for none */
    uint32_t offset, stride, binding;
@@ -54,7 +55,7 @@ struct borg_vertex_attr {
 struct borg_vertex_pull {
    struct borg_vertex_attr attr[16];
 };
-#define BORG_VB_SLOT0 128
+#define BORG_DRAW_SLOT 128
 
 /* What one compile asks of the lowering; all zero for none. */
 struct borg_lower_opts {

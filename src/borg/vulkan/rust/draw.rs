@@ -684,16 +684,13 @@ impl Ctx<'_> {
         }
     }
 
-    /// A pulling vertex shader's vertex buffers: in place, else the rows the draw reads copied.
+    /// A pulling vertex shader's draw words: each vertex buffer's address and size.
     fn pulled_buffers(&mut self) -> Result<(), Reject> {
         let pl = self.pl;
-        let mut done = 0u32;
+        // An attribute past the end reads the last 16 bytes (borgc: borg_pull_attr).
+        let mut words = [0u32, 16].repeat(VB);
         for at in &pl.attrs[..pl.attr_count as usize] {
             let b = at.binding as usize;
-            if done >> b & 1 != 0 {
-                continue;
-            }
-            done |= 1 << b;
             if self.c.vb[b].is_null() {
                 continue;
             }
@@ -701,8 +698,12 @@ impl Ctx<'_> {
             if gpu == 0 {
                 return Err(Reject::NoGpuAddress);
             }
-            self.vb_entries.push((BORG_VB_SLOT0 + b as u32, entry(gpu, avail)));
+            words[2 * b..][..2].copy_from_slice(&[gpu, avail.clamp(16, u32::MAX as u64) as u32]);
         }
+        let n = pl.attrs[..pl.attr_count as usize].iter().map(|a| 2 * a.binding as usize + 2)
+            .max().unwrap_or(0);
+        let off = upload(self.c.arena(), bytes_of(&words[..n]))?;
+        self.vb_entries.push((BORG_DRAW_SLOT, entry(off, 4 * n as u64)));
         Ok(())
     }
 

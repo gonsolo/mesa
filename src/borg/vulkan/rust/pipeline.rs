@@ -135,14 +135,13 @@ fn vertex_fetch(vi: Option<&VkPipelineVertexInputStateCreateInfo>,
     vfetch
 }
 
-/// A format the vertex shader converts itself: plain, at most four channels of 8 to 32 bits (16 or
-/// 32 for floats), none across a word.
-fn pullable(pf: pipe_format) -> bool {
+/// A format the vertex shader converts itself: plain, at most four channels of 1 to 32 bits (16
+/// or 32 for floats), none across a word; sRGB reads as UNORM.
+pub fn pullable(pf: pipe_format) -> bool {
     let Some(d) = crate::fmt::description(pf) else { return false };
     let n = d.nr_channels() as usize;
     d.layout == UTIL_FORMAT_LAYOUT_PLAIN && d.block.width == 1 && (1..=4).contains(&n)
         && d.block.bits <= 128
-        && d.colorspace != UTIL_FORMAT_COLORSPACE_SRGB
         && d.channel[..n].iter().all(|c| {
             let (sz, sh) = (c.size() as u32, c.shift() as u32);
             let float = c.type_() == UTIL_FORMAT_TYPE_FLOAT;
@@ -153,8 +152,7 @@ fn pullable(pf: pipe_format) -> bool {
         })
 }
 
-/// Vertex pulling: a triangle pipeline whose attributes all convert in the shader, at offsets and
-/// strides that are multiples of 4.
+/// Vertex pulling: a triangle pipeline whose attributes all convert in the shader.
 fn vertex_pull(vi: Option<&VkPipelineVertexInputStateCreateInfo>,
     triangles: bool) -> Option<borg_vertex_pull> {
     let vi = vi.filter(|vi| vi.vertexAttributeDescriptionCount > 0 && triangles)?;
@@ -162,8 +160,7 @@ fn vertex_pull(vi: Option<&VkPipelineVertexInputStateCreateInfo>,
     for va in vi.attributes() {
         let vb = vi.bindings().iter().find(|b| b.binding == va.binding)?;
         let pf = crate::fmt::pipe(va.format);
-        if va.location >= 16 || va.binding as usize >= VB || va.offset % 4 != 0
-            || vb.stride % 4 != 0 || !pullable(pf) {
+        if va.location >= 16 || va.binding as usize >= VB || !pullable(pf) {
             return None;
         }
         let instance = vb.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE;
