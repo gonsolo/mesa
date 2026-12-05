@@ -331,26 +331,9 @@ pub fn buffer_in_place(bv: &vk_buffer_view) -> Option<[u32; 16]> {
     Some(d)
 }
 
-/// A texel buffer as a linear 1D texture.
+/// A texel buffer as a linear 1D texture where it is; the texture unit reads every uniform texel
+/// buffer format (physical_device texel_buffer_features).
 pub fn send_buffer_texture(bv: &vk_buffer_view) -> Option<u32> {
-    if let Some(d) = buffer_in_place(bv) {
-        send_texture_desc(&d, &DEFAULT_SAMPLER);
-        return Some(0);
-    }
-    let (format, tc) = tex_format(bv.format, false)?;
-    let host = bv.buffer().and_then(|b| b.host())?;
-    let bs = fmt::blocksize(fmt::pipe(bv.format)) as u64;
-    let w = if bs == 0 { 0 } else { (bv.range / bs) as u32 };
-    if w == 0 || w > 65536 {
-        return None;
-    }
-    let mut out = vec![0u8; (w * tc.obpp).next_multiple_of(4) as usize];
-    host.with_bytes(bv.offset as usize, src_len(&tc, w as usize),
-        |src| tex_convert(&tc, &mut out, src, w as usize));
-    let one = tc.sch != 0 && !fmt::has_alpha(fmt::pipe(bv.format));
-    let swizzle = [0, 0, 0, if one { VK_COMPONENT_SWIZZLE_ONE } else { 0 }];
-    let desc = TexDesc { width: w, height: 1, ty: TexType::D1, linear: true,
-        depth_or_layers: 1, levels: 1, format, swizzle, pitch: w * tc.obpp };
-    send(&out, &desc, &DEFAULT_SAMPLER);
-    Some(out.len() as u32)
+    send_texture_desc(&buffer_in_place(bv)?, &DEFAULT_SAMPLER);
+    Some(0)
 }
