@@ -556,7 +556,7 @@ fn resolve_on_store(c: &mut CommandBuffer) -> u32 {
     let res: Vec<Option<u32>> = (0..4).map(|i| (i < n).then(|| store_resolve(c, i)).flatten())
         .collect();
     let mask = res.iter().enumerate().fold(0, |m, (i, r)| m | (r.is_some() as u32) << i);
-    if mask == 0 || c.skipping() {
+    if mask == 0 {
         return mask;
     }
     let only = (0..n).all(|i| res[i].is_none() || c.color_store >> i & 1 == 0);
@@ -567,6 +567,10 @@ fn resolve_on_store(c: &mut CommandBuffer) -> u32 {
     if in_last {
         let r = [0, 1, 2, 3].map(|i| res[i].unwrap_or(0));
         c.list.as_mut().unwrap().pending.push(Cmd::Resolve(r, only));
+        return mask;
+    }
+    // Replay: the store passes are the recorded pass's steps; a batch replaying live is open.
+    if c.skipping() {
         return mask;
     }
     crate::draw::flush_draws(c);
