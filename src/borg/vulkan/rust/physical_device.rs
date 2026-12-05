@@ -364,7 +364,7 @@ entrypoint! {
         props.queueFamilyProperties = VkQueueFamilyProperties {
             queueFlags: VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
             queueCount: 1,
-            timestampValidBits: 0,
+            timestampValidBits: 64,
             minImageTransferGranularity: VkExtent3D { width: 1, height: 1, depth: 1 },
         };
     }
@@ -449,6 +449,9 @@ fn properties() -> vk_properties {
 
     (p.maxMultiviewViewCount, p.maxMultiviewInstanceIndex, p.maxPerSetDescriptors) =
         (6, (1 << 27) - 1, 1024);
+    // The command processor's cycle counter.
+    (p.timestampComputeAndGraphics, p.timestampPeriod) =
+        (VK_TRUE, 1e9 / crate::cp::CLOCK_HZ as f32);
     p.maxMemoryAllocationSize = 1 << 30;
     p.framebufferIntegerColorSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     p.maxTimelineSemaphoreValueDifference = i64::MAX as u64;

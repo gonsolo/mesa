@@ -3,7 +3,7 @@
 
 //! VkQueryPool: occlusion queries count the samples of the draws between begin and end
 //! (OCC_COUNT, added per render into the query's word in device memory by the command
-//! processor); other types read as zero.
+//! processor), timestamps are its cycle counter; other types read as zero.
 
 use crate::cmd_buffer::CommandBuffer;
 use crate::device::Device;
@@ -252,5 +252,32 @@ entrypoint! {
             let skip = if value { 0 } else { sz };
             h.write(at + skip, &b[skip..n * sz]);
         }
+    }
+}
+
+/// The GPU's 64-bit cycle counter at the command's turn: every command runs alone, so any stage
+/// reads the same point.
+fn write_timestamp(pool: &QueryPool, q: u32) {
+    let (Some(at), Some(avail)) = (pool.result(q), pool.avail(q)) else { return };
+    let mut w = crate::cp::Words::default();
+    w.timestamp(at);
+    w.write(avail, 1);
+    pool.command(w, || {
+        let ns = unsafe { os_time_get_nano() } as u64;
+        pool.set(q, Some(ns / (1_000_000_000 / crate::cp::CLOCK_HZ as u64)), true);
+    });
+}
+
+entrypoint! {
+    fn borgvk_CmdWriteTimestamp(_c: VkCommandBuffer, _stage: VkPipelineStageFlagBits,
+        pool: &QueryPool, query: u32) {
+        write_timestamp(pool, query);
+    }
+}
+
+entrypoint! {
+    fn borgvk_CmdWriteTimestamp2(_c: VkCommandBuffer, _stage: VkPipelineStageFlags2,
+        pool: &QueryPool, query: u32) {
+        write_timestamp(pool, query);
     }
 }
