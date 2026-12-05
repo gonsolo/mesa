@@ -179,9 +179,102 @@ fn discard_cleared(image: &Image, view: &vk_image_view, aspect: VkImageAspectFla
     }
 }
 
+/// The texel a clear writes in `aspect`'s plane: colour in the view's format, depth and
+/// stencil as their planes hold them.
+fn clear_texel(view: &vk_image_view, image: &Image, aspect: VkImageAspectFlags,
+    value: &VkClearValue) -> ([u8; 16], u32) {
+    let mut px = [0u8; 16];
+    if aspect == VK_IMAGE_ASPECT_COLOR_BIT {
+        pack_clear_color(view.format, fmt::pipe(view.format), &mut px, value.color());
+        return (px, fmt::blocksize(fmt::pipe(view.format)));
+    }
+    let (pf, ds) = (fmt::pipe(image.vk.format), value.depth_stencil());
+    let mut v: Texel = [0; 32];
+    write_depth_stencil(pf, &mut v, aspect, ds.depth, ds.stencil as u8);
+    let (z, st) = crate::texels::depth_planes(pf, &v);
+    if aspect == VK_IMAGE_ASPECT_STENCIL_BIT {
+        px[0] = st;
+        return (px, 1);
+    }
+    px[..4].copy_from_slice(&z);
+    (px, if crate::format::depth_is_d32(image.vk.format) { 4 } else { 2 })
+}
+
+/// A colour rectangle per layer drawn on Borg into a raw attachment of the texel's size.
+fn draw_clear(view: &vk_image_view, image: &Image, px: &[u8; 16], bs: u32, rect: [u32; 4],
+    base_layer: u32, layers: u32) -> bool {
+    let raw = match bs {
+        1 => VK_FORMAT_R8_UINT,
+        2 => VK_FORMAT_R16_UINT,
+        4 => VK_FORMAT_R32_UINT,
+        8 => VK_FORMAT_R32G32_UINT,
+        _ => return false,
+    };
+    let targets: Option<Vec<Image>> = (0..layers).map(|l| crate::render::at_level(image,
+        view.base_mip_level, view.base_array_layer + base_layer + l, view.format)
+        .filter(|t| crate::sim::placement(Some(t), &[], None, None,
+            [t.vk.extent.width, t.vk.extent.height]).is_some())).collect();
+    let opt = crate::pipeline::frag_options(&[raw], false, 0);
+    let (Some(targets), Some(k)) = (targets, crate::meta::kernel(crate::meta::Kind::Fill, opt))
+        else { return false };
+    let w = |i: usize| u32::from_le_bytes(px[4 * i..4 * i + 4].try_into().unwrap());
+    let push = vec![w(0), w(1), w(2), w(3)];
+    let flush = crate::format::flush_format(raw);
+    targets.iter().all(|t| crate::meta::run(t, flush, &k, None, &[(rect, push.clone())]))
+}
+
+/// `rect` of every layer of the view's level in `aspect`'s plane as one fill on the copy engine.
+fn engine_clear(view: &vk_image_view, image: &Image, aspect: VkImageAspectFlags, px: &[u8; 16],
+    bs: u32, rect: [u32; 4], base_layer: u32, layers: u32) -> bool {
+    let b = aspect_blocks(image.vk.format, aspect);
+    if !bs.is_power_of_two() || bs > 16 || b.bw * b.bh != 1 {
+        return false;
+    }
+    let first = view.base_array_layer + base_layer;
+    let Some((side, pbs)) = engine::image_side(image, aspect, view.base_mip_level, first,
+        [rect[0], rect[1]]) else { return false };
+    if pbs != bs {
+        return false;
+    }
+    let fill =
+        std::array::from_fn(|i| u32::from_le_bytes(px[4 * i..4 * i + 4].try_into().unwrap()));
+    let c = Copy { lbs: bs.trailing_zeros(), src: Side::default(), dst: side,
+        extent: [rect[2] - rect[0], rect[3] - rect[1], layers], fill: Some(fill) };
+    engine::run(&[c], &[])
+}
+
+/// Clears `rect` of the attachment `view` in `aspect`, in layers from `base_layer` on: colour
+/// drawn on Borg, else every aspect as a fill on the copy engine, else by the host.
 pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
     crate::sim::cp_finish();
+    let Some(image) = view.image() else { return };
+    let r = [rect.offset.x.max(0) as u32, rect.offset.y.max(0) as u32,
+        (rect.offset.x.max(0) as u32).saturating_add(rect.extent.width),
+        (rect.offset.y.max(0) as u32).saturating_add(rect.extent.height)];
+    if r[0] >= r[2] || r[1] >= r[3] || layers == 0 {
+        return;
+    }
+    let one = |a: VkImageAspectFlags| {
+        let (px, bs) = clear_texel(view, image, a, value);
+        (a == VK_IMAGE_ASPECT_COLOR_BIT && draw_clear(view, image, &px, bs, r, base_layer, layers))
+            || engine_clear(view, image, a, &px, bs, r, base_layer, layers)
+    };
+    let aspects = [VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+        VK_IMAGE_ASPECT_STENCIL_BIT];
+    let mut rest = 0;
+    for a in aspects.into_iter().filter(|&a| aspect & a != 0) {
+        if !one(a) {
+            rest |= a;
+        }
+    }
+    if rest != 0 {
+        clear_rect_host(view, rest, value, rect, base_layer, layers);
+    }
+}
+
+fn clear_rect_host(view: &vk_image_view, aspect: VkImageAspectFlags,
+    value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
     let Some(image) = view.image() else { return };
     discard_cleared(image, view, aspect, rect, base_layer, layers);
     let Some((t, pf)) = mapped(image) else { return };
