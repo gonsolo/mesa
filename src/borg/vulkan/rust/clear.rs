@@ -4,10 +4,11 @@
 //! Clears of images and of attachments, written by the host into the image memory.
 
 use crate::cmd_buffer::{CommandBuffer, Step};
+use crate::engine::{self, Copy, Side};
 use crate::entrypoint::{entrypoint, pointee};
 use crate::ffi::*;
 use crate::fmt;
-use crate::image::{blocks, Image, ViewImage};
+use crate::image::{aspect_blocks, blocks, Image, ViewImage};
 use crate::texels::Texels;
 use crate::vk::{ClearColorValue, ClearValue};
 use crate::texel::{pack_clear_color, write_depth_stencil, Texel};
@@ -62,12 +63,42 @@ fn for_each_texel(image: &Image, ranges: &[VkImageSubresourceRange],
 
 pointee!(VkClearColorValue, VkClearDepthStencilValue);
 
+/// Fills of `aspect`'s plane in every level and layer (or 3D slice) of `r` with the bytes of
+/// `texel` on the copy engine; None where it does not take one.
+fn fills(image: &Image, aspect: VkImageAspectFlags, r: &VkImageSubresourceRange, texel: &[u8])
+    -> Option<Vec<Copy>> {
+    let is3d = image.vk.image_type == VK_IMAGE_TYPE_3D;
+    let b = aspect_blocks(image.vk.format, aspect);
+    (0..level_count(&image.vk, r)).map(|l| r.baseMipLevel + l).map(|level| {
+        let dim = |e: u32, block: u32| e.checked_shr(level).unwrap_or(0).max(1).div_ceil(block);
+        let e = image.vk.extent;
+        let (n, first) = if is3d { (dim(e.depth, 1), 0) }
+            else { (layer_count(&image.vk, r), r.baseArrayLayer) };
+        let (side, bs) = engine::image_side(image, aspect, level, first, [0, 0])?;
+        if !bs.is_power_of_two() || bs as usize > texel.len().min(16) {
+            return None;
+        }
+        let mut f = [0u8; 16];
+        f[..bs as usize].copy_from_slice(&texel[..bs as usize]);
+        let fill = std::array::from_fn(|i| {
+            u32::from_le_bytes([f[4 * i], f[4 * i + 1], f[4 * i + 2], f[4 * i + 3]])
+        });
+        Some(Copy { lbs: bs.trailing_zeros(), src: Side::default(), dst: side,
+            extent: [dim(e.width, b.bw), dim(e.height, b.bh), n], fill: Some(fill) })
+    }).collect::<Option<Vec<_>>>()
+}
+
 entrypoint! {
     fn borgvk_CmdClearColorImage(_cmd: VkCommandBuffer, image: &Image, _layout: VkImageLayout,
         color: &VkClearColorValue, _count: u32, ranges: &[VkImageSubresourceRange]) {
-        let Some((t, pf)) = mapped(image) else { return };
         let mut pixel = [0u8; 16];
-        pack_clear_color(image.vk.format, pf, &mut pixel, color);
+        pack_clear_color(image.vk.format, fmt::pipe(image.vk.format), &mut pixel, color);
+        let copies = ranges.iter().map(|r| fills(image, VK_IMAGE_ASPECT_COLOR_BIT, r, &pixel))
+            .collect::<Option<Vec<_>>>();
+        if copies.is_some_and(|c| engine::run(&c.concat(), &[])) {
+            return;
+        }
+        let Some((t, _)) = mapped(image) else { return };
         for_each_texel(image, ranges, |level, layer, xyz, s| {
             t.write(level, layer, xyz, s, &pixel);
         });
@@ -88,6 +119,18 @@ entrypoint! {
     fn borgvk_CmdClearDepthStencilImage(_cmd: VkCommandBuffer, image: &Image,
         _layout: VkImageLayout, ds: &VkClearDepthStencilValue, _count: u32,
         ranges: &[VkImageSubresourceRange]) {
+        let pf = fmt::pipe(image.vk.format);
+        let mut v: Texel = [0; 32];
+        write_depth_stencil(pf, &mut v, VK_IMAGE_ASPECT_DEPTH_BIT, ds.depth, 0);
+        let (z, s) = (crate::texels::depth_planes(pf, &v).0, [ds.stencil as u8]);
+        let copies = ranges.iter().flat_map(|r| [VK_IMAGE_ASPECT_DEPTH_BIT,
+            VK_IMAGE_ASPECT_STENCIL_BIT].map(|a| (r, a))).filter(|(r, a)| r.aspectMask & a != 0)
+            .map(|(r, a)| fills(image, a, r,
+                if a == VK_IMAGE_ASPECT_DEPTH_BIT { &z } else { &s }))
+            .collect::<Option<Vec<_>>>();
+        if copies.is_some_and(|c| engine::run(&c.concat(), &[])) {
+            return;
+        }
         let Some((t, pf)) = mapped(image) else { return };
         for r in ranges {
             for_each_texel(image, std::slice::from_ref(r),
