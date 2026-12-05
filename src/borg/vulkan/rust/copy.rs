@@ -20,11 +20,37 @@ use std::ffi::c_void;
 pointee!(VkCopyBufferInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2,
     VkCopyBufferToImageInfo2, VkBlitImageInfo2, VkResolveImageInfo2);
 
+/// `n` bytes from `src` to `dst` as rows of up to 16384 units of the largest of 4, 2 and 1 bytes
+/// that divides the addresses and the size; a fill writes the word `fill` in units of 4.
+fn linear_copies(src: u64, dst: u64, n: u64, fill: Option<u32>) -> Vec<Copy> {
+    const ROW: u64 = 16384;
+    let unit = [4u64, 2, 1].into_iter().find(|&k| (src | dst | n) % k == 0).unwrap();
+    let (lbs, units) = (unit.trailing_zeros(), n / unit);
+    let (rows, rest) = (units / ROW, units % ROW);
+    let side = |a: u64| Side::linear(a, ROW * unit, 0);
+    let fill = fill.map(|w| [w; 4]);
+    let mut v = Vec::new();
+    if rows > 0 {
+        v.push(Copy { lbs, src: side(src), dst: side(dst),
+            extent: [ROW as u32, rows.min(1 << 16) as u32, 1], fill });
+    }
+    if rest > 0 {
+        let off = rows * ROW * unit;
+        v.push(Copy { lbs, src: side(src + off), dst: side(dst + off),
+            extent: [rest as u32, 1, 1], fill });
+    }
+    v
+}
+
 entrypoint! {
     fn borgvk_CmdFillBuffer(_cmd: VkCommandBuffer, buffer: &Buffer,
         offset: VkDeviceSize, size: VkDeviceSize, data: u32) {
+        let size = if size == VK_WHOLE_SIZE as u64 { (buffer.vk.size - offset) & !3 } else { size };
+        if buffer_gpu(buffer).is_some_and(|g|
+            engine::run(&linear_copies(0, g + offset, size, Some(data)), &[])) {
+            return;
+        }
         let Some(h) = buffer.host() else { return };
-        let size = if size == VK_WHOLE_SIZE as u64 { buffer.vk.size - offset } else { size };
         h.fill(offset as usize, &data.to_ne_bytes(), (size / 4) as usize);
     }
 }
@@ -32,15 +58,28 @@ entrypoint! {
 entrypoint! {
     fn borgvk_CmdUpdateBuffer(_cmd: VkCommandBuffer, buffer: &Buffer,
         offset: VkDeviceSize, size: VkDeviceSize, data: *const c_void) {
-        let Some(h) = buffer.host() else { return };
-        if !data.is_null() {
-            h.write(offset as usize,
-                unsafe { std::slice::from_raw_parts(data.cast(), size as usize) });
+        if data.is_null() {
+            return;
         }
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast(), size as usize) };
+        if buffer_gpu(buffer).is_some_and(|g|
+            engine::run(&linear_copies(0, g + offset, size, None), bytes)) {
+            return;
+        }
+        let Some(h) = buffer.host() else { return };
+        h.write(offset as usize, bytes);
     }
 }
 
 fn copy_buffer(src: &Buffer, dst: &Buffer, regions: impl Iterator<Item = (u64, u64, u64)>) {
+    let regions: Vec<_> = regions.collect();
+    if let (Some(s), Some(d)) = (buffer_gpu(src), buffer_gpu(dst)) {
+        let copies: Vec<_> =
+            regions.iter().flat_map(|&(f, t, n)| linear_copies(s + f, d + t, n, None)).collect();
+        if engine::run(&copies, &[]) {
+            return;
+        }
+    }
     let (Some(s), Some(d)) = (src.host(), dst.host()) else { return };
     for (from, to, size) in regions {
         s.copy(from as usize, &d, to as usize, size as usize);
@@ -696,5 +735,22 @@ entrypoint! {
         for r in i.regions() {
             resolve_region(s, d, &r.into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_copies_split_rows_by_unit() {
+        let c = linear_copies(0x1000, 0x2000, 16384 * 4 * 2 + 12, None);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].lbs, c[0].extent, c[0].dst.pitch), (2, [16384, 2, 1], 65536));
+        assert_eq!((c[1].src.base, c[1].dst.base, c[1].extent), (0x1000 + 0x20000, 0x22000,
+            [3, 1, 1]));
+        assert_eq!(linear_copies(0x1002, 0x2000, 6, None)[0].lbs, 1);
+        assert_eq!(linear_copies(0x1001, 0x2000, 6, None)[0].extent, [6, 1, 1]);
+        assert_eq!(linear_copies(0, 0x2000, 8, Some(7))[0].fill, Some([7; 4]));
     }
 }
