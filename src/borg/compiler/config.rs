@@ -52,9 +52,7 @@ impl Flags {
     pub fn packed(self) -> bool { self.0 & BORGC_FS_PACKED != 0 }
     pub fn multi_target(self) -> bool { self.0 & BORGC_FS_MULTI_TARGET != 0 }
     pub fn target_count(self) -> usize { ((self.0 >> BORGC_FS_TARGETS_SHIFT) & 7) as usize + 1 }
-    pub fn target_class(self, k: usize) -> u32 {
-        (self.0 >> (BORGC_FS_TARGET_CLASS_SHIFT + 3 * k as u32)) & 7
-    }
+    pub fn target_unused(self) -> bool { self.0 & BORGC_FS_TARGET_UNUSED != 0 }
     pub fn half_channels(self) -> usize {
         if self.0 & BORGC_FS_HALF1 != 0 { 1 } else if self.0 & BORGC_FS_HALF3 != 0 { 3 }
             else if self.0 & BORGC_FS_HALF4 != 0 || self.dst_half() { 4 } else { 2 }
@@ -90,9 +88,9 @@ mod tests {
 
     #[test]
     fn targets() {
-        let f = Flags(0x100 | 2 << 9 | 1 << 12 | 3 << 15 | 2 << 18);
+        let f = Flags(0x100 | 2 << 9);
+        assert!(f.multi_target() && !f.dst_half());
         assert_eq!(f.target_count(), 3);
-        assert_eq!((f.target_class(0), f.target_class(1), f.target_class(2)), (1, 3, 2));
     }
 
     #[test]

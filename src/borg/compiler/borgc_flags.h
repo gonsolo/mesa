@@ -21,7 +21,8 @@
 #define BORGC_FS_DST_HALF4          0x8000u
 #define BORGC_FS_MULTI_TARGET       0x100u
 #define BORGC_FS_TARGETS_SHIFT      9
-#define BORGC_FS_TARGET_CLASS_SHIFT 12
+/* A target's word (several targets): the location has no attachment. */
+#define BORGC_FS_TARGET_UNUSED      0x1000u
 #define BORGC_FS_PACKED_KIND_SHIFT  16
 #define BORGC_FS_PACKED_SIZE_SHIFT  19
 #define BORGC_FS_PACKED_N_SHIFT     21

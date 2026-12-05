@@ -15,7 +15,7 @@ use crate::memory::Buffer;
 use crate::texel::Texel;
 use crate::image::Image;
 use crate::device::Device;
-use crate::pipeline::{Pipeline, Topology};
+use crate::pipeline::{target_format, Pipeline, Topology};
 use crate::query::OccRun;
 use crate::format::{depth_is_d32, flush_format, raw32, vertex_fetch, Fetch};
 use crate::hw::{enabled, serves_extent};
@@ -427,7 +427,11 @@ impl Ctx<'_> {
 
         let c = &mut *self.c;
         let r = c.rendering;
-        self.color = r.color[0];
+        // Several targets: the locations with an attachment, in order, are the pass's.
+        let used: Vec<*mut Image> = if pl.mrt { (0..pl.color_count as usize)
+            .filter(|&k| pl.used >> k & 1 != 0).map(|k| r.color[k]).collect() }
+            else { vec![r.color[0]] };
+        self.color = used[0];
         // Depth only: no colour attachment, the depth or stencil image gives the size.
         let ds = if r.depth.is_null() { r.stencil } else { r.depth };
         let size_img = if self.color.is_null() { ds } else { self.color };
@@ -443,12 +447,12 @@ impl Ctx<'_> {
         } else {
             [self.w, self.h] = r.extent;
         }
-        self.nextra = if pl.mrt { pl.color_count as usize - 1 } else { 0 };
-        if pl.color_count >= 2 && !pl.mrt {
+        self.nextra = used.len() - 1;
+        if pl.color_count >= 2 && !pl.mrt && pl.used != 0 {
             return Err(Reject::MrtFormats);
         }
         for k in 0..self.nextra {
-            let e = r.color[k + 1];
+            let e = used[k + 1];
             self.extra[k] = e;
             match unsafe { e.as_ref() } {
                 Some(e) if e.backed() && e.vk.extent.width >= self.w
@@ -460,7 +464,8 @@ impl Ctx<'_> {
         if self.color.is_null() && !self.served(true) {
             return Err(Reject::NoTargetMemory);
         }
-        if self.nextra != 0 && !self.served(has_ds) {
+        // Several targets render in place only.
+        if self.nextra != 0 && (!self.served(has_ds) || self.placement().is_none()) {
             return Err(Reject::MrtNotServed);
         }
         let c = &mut *self.c;
@@ -578,7 +583,9 @@ impl Ctx<'_> {
             let (has_z, has_s) = (!r.depth.is_null(), !r.stencil.is_null());
             self.load = 1 | (has_z as u32) << 1 | (has_s as u32) << 2 | 8;
             if first {
-                let fmt = if self.nextra != 0 { 5 }
+                let code = |i: *mut Image| unsafe { i.as_ref() }
+                    .and_then(|i| target_format(i.vk.format, self.nextra != 0)).map_or(0, |t| t.0);
+                let fmt = if self.nextra != 0 { code(self.color) }
                     else { color.map_or(0, |i| flush_format(i.vk.format)) };
                 let zf = has_z.then(|| unsafe { (*r.depth).vk.format });
                 let d32 = zf.is_some_and(depth_is_d32);
@@ -593,7 +600,7 @@ impl Ctx<'_> {
                 send_pass(fmt, has_z as u8 | (has_s as u8) << 1
                     | if color.is_none() { 8 } else { 0 } | if d32 { 4 } else { 0 }
                     | (ms as u8) << 4 | (d24 as u8) << 5);
-                send_att(self.nextra as u8 + 1, &[5, 5, 5]);
+                send_att(self.nextra as u8 + 1, &self.extra.map(code));
                 c.batch_in_place = place.is_some();
                 let (at, pitch) = place.unwrap_or(([0; 6], 0));
                 send_place(&at, pitch);
@@ -1066,17 +1073,7 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
     r.map(|_| ok)
 }
 
-/// A target's bytes, to restore between the passes of a draw.
-fn target_bytes(img: *mut Image) -> Option<(*mut Image, Vec<u8>)> {
-    let i = unsafe { img.as_ref() }?;
-    let mut b = vec![0u8; i.size as usize];
-    i.host()?.read(0, &mut b);
-    Some((img, b))
-}
-
-/// Wide colour targets are one pipeline each, drawn in turn. Each pass runs from the same depth
-/// and stencil, or a later one would fail the test; the last one's stand, and only it counts
-/// queries.
+/// A draw; a fragment shader reading gl_SampleID is one pipeline per sample, drawn in turn.
 fn generic_draw(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
     let first = c.gfx_pipeline;
     let (fp, c) = c.split_gfx_pipeline();
@@ -1093,69 +1090,7 @@ fn generic_draw(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
         c.gfx_pipeline = first;
         return ok;
     }
-    let Some(fp) = fp.filter(|f| f.emul_n != 0) else { return draw_one(device, c, p) };
-    // The snapshots below read the targets on the host: what the ring holds renders first.
-    crate::sim::cp_finish();
-    crate::render::load_clears(c);
-    let (depth, stencil) = (c.rendering.depth, c.rendering.stencil);
-    let has_ds = !depth.is_null() || !stencil.is_null();
-    if has_ds {
-        flush_draws(c);
-    }
-    let snaps: Vec<_> = [depth, if stencil == depth { null_mut() } else { stencil }]
-        .into_iter().filter_map(target_bytes).collect();
-    let (colors, n, occ) = (c.rendering.color, fp.emul_n as usize, c.occ_pool);
-    // Targets the draw also reads keep their old values until the last pass.
-    let (sets, c) = c.split_sets();
-    let read = sets.iter().flatten().any(|s| (0..BINDINGS).any(|b| s.sampled_mask >> b & 1 != 0
-        && colors[..n].contains(&s.images[b])));
-    if read && !has_ds {
-        flush_draws(c);
-    }
-    let mut old: Vec<_> = colors[..n].iter().filter(|_| read)
-        .filter_map(|&i| target_bytes(i)).collect();
-    let mut ok = true;
-    for k in 0..n {
-        if !ok {
-            break;
-        }
-        if k != 0 {
-            c.gfx_pipeline = fp.emul[k - 1].ptr();
-        }
-        c.rendering.color[0] = colors[k];
-        if has_ds && k + 1 != n {
-            c.occ_pool = null();
-        } else {
-            c.occ_pool = occ;
-        }
-        ok = draw_one(device, c, p);
-        if has_ds {
-            flush_draws(c);
-            if k + 1 != n {
-                for (img, b) in &snaps {
-                    if let Some(h) = unsafe { img.as_ref() }.and_then(|i| i.host()) {
-                        h.write(0, b);
-                    }
-                }
-            }
-        }
-        if read {
-            flush_draws(c);
-            if let Some((_, b)) = old.iter_mut().find(|(i, _)| *i == colors[k]) {
-                let h = unsafe { colors[k].as_ref() }.and_then(|i| i.host());
-                let mut new = vec![0; b.len()];
-                h.as_ref().map(|h| (h.read(0, &mut new), h.write(0, b)));
-                *b = new;
-            }
-        }
-    }
-    for (i, b) in &old {
-        unsafe { i.as_ref() }.and_then(|i| i.host()).map(|h| h.write(0, b));
-    }
-    c.occ_pool = occ;
-    c.rendering.color = colors;
-    c.gfx_pipeline = first;
-    ok
+    draw_one(device, c, p)
 }
 
 fn sim_draw(c: &mut CommandBuffer, mut p: Params) {

@@ -126,7 +126,7 @@ pub fn run(src: &Image, dst: &Image, regions: &[Region], nearest: bool) -> bool 
         else if fmt::is_pure_sint(fmt::pipe(df)) { nir_type_int32 } else { nir_type_float32 }
         as u32;
     let is3d = src.vk.image_type == VK_IMAGE_TYPE_3D;
-    let opt = crate::pipeline::frag_options(&[df], false, 0);
+    let opt = crate::pipeline::frag_options(&[df], false);
     let (lo, hi) = range(df);
     let Some(k) = meta::kernel(Kind::Blit { is3d, out, lo, hi }, opt) else { return false };
     let Some(jobs) = jobs(src, dst, regions) else { return false };

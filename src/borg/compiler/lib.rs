@@ -86,10 +86,17 @@ pub unsafe extern "C" fn borgc_compile_nir(
     buf_cap: u32,
     out_len: *mut u32,
     vfetch: u32,
-    out_select: i32,
+    targets: *const u32,
     info: *mut BorgcInfo,
 ) -> u32 {
-    borgc_capture(nir, 0, vfetch, out_select);
+    borgc_capture(nir, 0, vfetch, -1);
+    let flags = Flags(vfetch);
+    let targets: Vec<Flags> = if flags.multi_target() && !targets.is_null() {
+        std::slice::from_raw_parts(targets, flags.target_count()).iter().map(|&t| Flags(t))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let key = if !nir.is_null() && config::env().corpus_dir.is_some() {
         (*nir).to_string().ok().map(|s| corpus::key(&s, vfetch))
     } else {
@@ -98,7 +105,7 @@ pub unsafe extern "C" fn borgc_compile_nir(
     let mut inf = BorgcInfo { spill_slots: 0, push_window: 0, sample_mask: 0 };
     // A compiler bug refuses the shader instead of aborting the driver.
     let ret = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        compile_nir_inner(nir, out_buf, buf_cap, out_len, Flags(vfetch), out_select, &mut inf)
+        compile_nir_inner(nir, out_buf, buf_cap, out_len, flags, targets, &mut inf)
     }))
     .unwrap_or_else(|_| {
         if !out_len.is_null() {
@@ -127,7 +134,7 @@ unsafe fn compile_nir_inner(
     buf_cap: u32,
     out_len: *mut u32,
     flags: Flags,
-    out_select: i32,
+    targets: Vec<Flags>,
     info: &mut BorgcInfo,
 ) -> u32 {
     if !out_len.is_null() {
@@ -136,7 +143,7 @@ unsafe fn compile_nir_inner(
     if nir.is_null() {
         return 0;
     }
-    let (mut cx, sel, entry, total) = ShaderState::start(nir, flags, out_select);
+    let (mut cx, sel, entry, total) = ShaderState::start(nir, flags, targets);
     (info.push_window, info.spill_slots) = (cx.frag.push_window as u32, 0);
     let mut s = Selection { cx: &mut cx, sel };
     s.select_entry(entry);

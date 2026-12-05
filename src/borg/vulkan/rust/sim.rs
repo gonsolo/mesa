@@ -11,7 +11,7 @@ use crate::texel::Texel;
 use crate::texels::{Planes, Texels};
 use crate::fmt;
 use crate::image::Image;
-use crate::format::{depth_is_d32, flush_format};
+use crate::format::depth_is_d32;
 use crate::list::Prog;
 use crate::util::{ftruncate, log, mmap, MESA_LOG_INFO, MESA_LOG_WARN};
 use std::ffi::OsStr;
@@ -362,9 +362,14 @@ impl Layout {
     }
 }
 
+/// A colour attachment's flush code, as one target of several when `mrt`.
+fn att_format(img: &Image, mrt: bool) -> u8 {
+    crate::pipeline::target_format(img.vk.format, mrt).map_or(0, |t| t.0)
+}
+
 /// Bytes per pixel of a flush format in the GPU's tile.
 fn flush_bytes(fmt: u8) -> u32 {
-    match fmt {
+    match fmt & 7 {
         5 => 1,
         4 | 0 => 2,
         6 => 8,
@@ -390,7 +395,7 @@ pub fn placement_of(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image
         Some(i) => (i.vk.extent.width, i.vk.extent.height),
         None => return None,
     };
-    let fmt = if !extra.is_empty() { 5 } else { color.map_or(0, |c| flush_format(c.vk.format)) };
+    let fmt = color.map_or(0, |c| att_format(c, !extra.is_empty()));
     let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);
     let ms = if per_sample(samples, (w + 3) & !3, (h + 3) & !3, !extra.is_empty()) { 4 } else { 1 };
     let mut pitch = None;
@@ -407,11 +412,12 @@ pub fn placement_of(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image
     let mut at = [0u32; 6];
     if let Some(c) = color {
         let same = if fmt == 0 { c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16 }
-            else { (fmt != 7 || raw128) && blocksize(c.vk.format) == flush_bytes(fmt) };
+            else { blocksize(c.vk.format) == flush_bytes(fmt) };
         at[0] = base(c, 0).filter(|_| same)?;
     }
     for (k, e) in extra.iter().enumerate() {
-        at[3 + k] = base(e, 0).filter(|_| blocksize(e.vk.format) == 1)?;
+        let f = att_format(e, true);
+        at[3 + k] = base(e, 0).filter(|_| f != 0 && blocksize(e.vk.format) == flush_bytes(f))?;
     }
     if let Some(z) = zimg {
         at[1] = base(z, 0)?;
@@ -949,8 +955,7 @@ pub fn render(
     }
     let zimg = zimg.filter(|z| image_backed(z, w, h));
     let simg = simg.filter(|s| image_backed(s, w, h));
-    // Several colour attachments are all one byte per pixel (RAW8).
-    let fmt = if !extra.is_empty() { 5 } else { color.map_or(0, |c| flush_format(c.vk.format)) };
+    let fmt = color.map_or(0, |c| att_format(c, !extra.is_empty()));
     let cpx = flush_bytes(fmt);
     let d32 = zimg.is_some_and(|z| depth_is_d32(z.vk.format));
     let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);

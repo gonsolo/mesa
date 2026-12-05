@@ -225,7 +225,7 @@ fn draw_clear(view: &vk_image_view, image: &Image, px: &[u8; 16], bs: u32, rect:
         view.base_mip_level, view.base_array_layer + base_layer + l, view.format)
         .filter(|t| crate::sim::placement_of(Some(t), &[], None, None,
             [t.vk.extent.width, t.vk.extent.height], true).is_some())).collect();
-    let opt = crate::pipeline::frag_options(&[raw], false, 0);
+    let opt = crate::pipeline::frag_options(&[raw], false);
     let (Some(targets), Some(k)) = (targets, crate::meta::kernel(crate::meta::Kind::Fill, opt))
         else { return false };
     let w = |i: usize| u32::from_le_bytes(px[4 * i..4 * i + 4].try_into().unwrap());

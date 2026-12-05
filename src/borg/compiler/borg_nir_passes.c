@@ -1330,16 +1330,18 @@ borg_hoist_vertex_ids(nir_shader *nir)
    return nir_progress(progress, impl, nir_metadata_control_flow);
 }
 
-/* The blended colour is clamped to what the format holds (the pack block only rounds). */
+/* A blended colour is clamped to what its target's format holds (the pack block rounds). */
 static bool
 borg_clamp_color(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   const enum pipe_format *format = data;
+   const nir_lower_blend_options *opts = data;
    if (intr->intrinsic != nir_intrinsic_store_output)
       return false;
    const unsigned loc = nir_intrinsic_io_semantics(intr).location;
-   if (loc != FRAG_RESULT_DATA0 && loc != FRAG_RESULT_COLOR)
+   if (loc != FRAG_RESULT_COLOR && (loc < FRAG_RESULT_DATA0 || loc > FRAG_RESULT_DATA3))
       return false;
+   const enum pipe_format *format =
+      &opts->rt[loc == FRAG_RESULT_COLOR ? 0 : loc - FRAG_RESULT_DATA0].format;
    const bool unorm = util_format_is_unorm(*format) || util_format_is_srgb(*format);
    if (!unorm && !util_format_is_snorm(*format))
       return false;
@@ -1975,7 +1977,7 @@ borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend,
       NIR_PASS(_, nir, nir_shader_lower_instructions, borg_blend_const_filter,
                borg_blend_const_lower, (void *)blend->konst);
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_clamp_color, nir_metadata_control_flow,
-               (void *)&blend->opts.rt[0].format);
+               (void *)&blend->opts);
    }
 }
 

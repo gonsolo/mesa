@@ -12,7 +12,7 @@ use crate::meta::{self, Kind};
 pub fn decode(img: &Image, level: u32, first: u32, layers: u32, rect: [u32; 4]) -> bool {
     let Some(d) = decoded(img) else { return true };
     let (df, b) = (d.vk.format, blocks(img.vk.format));
-    let opt = crate::pipeline::frag_options(&[df], false, 0);
+    let opt = crate::pipeline::frag_options(&[df], false);
     let (Some(k), Some(gpu)) = (meta::kernel(Kind::Etc2(img.vk.format), opt),
         img.memory().map(|m| m.gpu as u64).filter(|&g| g != 0)) else { return false };
     let flush = crate::format::flush_format(df);

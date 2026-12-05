@@ -15,8 +15,8 @@ pub struct DrawOutputs {
     pub pos: [Option<Comp>; 4],
     /// gl_PointSize.
     pub psize: Option<Comp>,
-    /// Each colour target's output (FRAG_RESULT_DATA0 + k), by its first component.
-    pub mrt: [Option<Comp>; 4],
+    /// Each colour target's output (FRAG_RESULT_DATA0 + k).
+    pub mrt: [[Option<Comp>; 4]; 4],
     /// The colour output's four components.
     pub frag: [Option<Comp>; 4],
     /// gl_FragDepth.
@@ -128,10 +128,10 @@ pub struct Frag {
     pub coord_w: bool,
     /// Push constants live in the heap's push window, slot 33 of the buffer region.
     pub push_window: bool,
-    /// The one colour output kept for a target drawn on its own, -1 for all.
-    pub out_select: i32,
+    /// Each colour target's option word, with several targets.
+    pub targets: Vec<Flags>,
     /// The destination texel of a half-float target, read once: its channels and a zero.
-    pub dst_half: Option<([Option<u32>; 4], u32)>,
+    pub dst_half: [Option<([Option<u32>; 4], u32)>; 4],
     /// Input slots qualified `centroid`, and their barycentrics.
     pub centroid: u64,
     pub centroid_bary: [u32; 3],
@@ -194,8 +194,8 @@ impl ShaderState {
                 per_pixel_fixed: Default::default(),
                 coord_w: false,
                 push_window: false,
-                out_select: -1,
-                dst_half: None,
+                targets: Vec::new(),
+                dst_half: [None; 4],
                 centroid: 0,
                 centroid_bary: [0; 3],
                 noperspective: 0,

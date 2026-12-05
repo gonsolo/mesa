@@ -7,6 +7,7 @@ use crate::config::Flags;
 use crate::{BorgInstr, NO_DST};
 use borgc_flags::*;
 use crate::opcodes::Op;
+use crate::Mnem;
 use crate::opcodes::CSR_ATTACHMENT;
 use compiler::bindings::VARYING_SLOT_PNTC;
 
@@ -149,69 +150,80 @@ impl ShaderState {
             }
         }
     }
-    /// Multiple render targets: converts each target's value to its class (unorm8, snorm8 or
-    /// raw bits), then selects the one for the attachment being rendered (CSR attachment). A target
-    /// the shader does not write keeps its destination value (TLD).
+    /// Multiple render targets, rendered one tile pass each: every target's value packed as its
+    /// own format (its option word, as a single target), then the one for the attachment this
+    /// pass renders (CSR attachment; the locations with an attachment, in order) picked into the
+    /// outputs. A target the shader does not write keeps its destination value (TLD).
     pub unsafe fn epilogue_multi_target(&mut self) {
         let n = self.flags.target_count();
-        let flags = self.flags;
-        let class = |k: usize| flags.target_class(k);
-        let cff = self.konst(0xFF);
-        let idx = self.attachment();
-        let zero = self.prog.op0(Op::Sub, vec![idx, idx]);
-        let mut vals: Vec<u32> = Vec::new();
+        let (flags, alpha) = (self.flags, self.frag.alpha);
+        let mut res: Vec<[Option<Comp>; 4]> = Vec::new();
         for k in 0..n {
-            let w = match self.outs.mrt[k] {
-                None => self.prog.op0(Op::Tld, vec![]),
-                Some((x, xc)) => {
-                    let x = if xc != 0 {
-                        let o = self.prog.next_vreg; self.prog.next_vreg += 1;
-                        self.prog.instrs.push(BorgInstr { mnem: Op::Fmov.into(), dst: o,
-                            srcs: vec![x], swz: vec![xc], imm: 0 });
-                        o
-                    } else { x };
-                    match class(k) {
-                        1 => {
-                            let c255 = self.konst(255.0f32.to_bits());
-                            let c05 = self.konst(0.5f32.to_bits());
-                            let m = self.prog.op0(Op::FmulS, vec![x, c255]);
-                            let h = self.prog.op0(Op::FaddS, vec![m, c05]);
-                            let i = self.prog.op0(Op::FcvtWS, vec![h]);
-                            self.prog.op0(Op::And, vec![i, cff])
-                        }
-                        2 => {
-                            let c127 = self.konst(127.0f32.to_bits());
-                            let c05 = self.konst(0.5f32.to_bits());
-                            let t = self.prog.op0(Op::FmulS, vec![x, c127]);
-                            let s = self.fstep((t, 0));
-                            let nh = self.prog.op0(Op::Fneg, vec![c05]);
-                            let hh = self.prog.op0(Op::FaddS, vec![s, nh]);
-                            let u = self.prog.op0(Op::FaddS, vec![t, hh]);
-                            let i = self.prog.op0(Op::FcvtWS, vec![u]);
-                            self.prog.op0(Op::And, vec![i, cff])
-                        }
-                        _ => self.prog.op0(Op::And, vec![x, cff]),
-                    }
-                }
-            };
-            vals.push(w);
-        }
-        let mut acc = vals[0];
-        if n > 1 {
-            let one_u = self.konst(1);
-            let one = self.prog.op0(Op::Add, vec![one_u, zero]);
-            let mut kreg = one;
-            for k in 1..n {
-                if k == 2 { kreg = self.prog.op0(Op::Add, vec![one, one]); }
-                if k == 3 { kreg = self.prog.op0(Op::Add, vec![kreg, one]); }
-                let hit = self.iseq((idx, 0), (kreg, 0)).0;
-                let diff = self.prog.op0(Op::Sub, vec![vals[k], acc]);
-                let term = self.prog.op0(Op::Mul, vec![hit, diff]);
-                acc = self.prog.op0(Op::Add, vec![acc, term]);
+            let f = self.frag.targets.get(k).copied().unwrap_or(Flags(0));
+            if f.target_unused() {
+                continue;
             }
+            (self.flags, self.frag.alpha) = (f, f.alpha_output());
+            let keep = if f.alpha_output() || f.bytes_packed() { 4 } else { 3 };
+            let mut o = self.outs.mrt[k];
+            o[keep..].fill(None);
+            self.outs.frag = o;
+            if o.iter().all(Option::is_none) {
+                let w = [self.prog.op0(Op::Tld, vec![]), self.prog.op0(Mnem::Tld1, vec![])];
+                self.outs.frag = [Some((w[0], 0)), Some((w[1], 0)), None, None];
+            } else {
+                self.target_epilogue();
+            }
+            res.push(self.outs.frag);
         }
-        self.outs.frag = [Some((acc, 0)), None, None, None];
-        self.prog.out_roots.push(acc);
+        (self.flags, self.frag.alpha) = (flags, alpha);
+        let idx = self.attachment();
+        let three = self.konst(3);
+        let att = self.prog.op0(Op::And, vec![idx, three]);
+        let zero = self.prog.op0(Op::Sub, vec![idx, idx]);
+        let one = self.konst(1);
+        let mut out: [Option<Comp>; 4] = [None; 4];
+        for c in 0..4 {
+            if res.iter().all(|r| r[c].is_none()) {
+                continue;
+            }
+            // acc + (att == k) * (v - acc): integer arithmetic keeps any word's bits.
+            let mut acc = res[0][c].unwrap_or((zero, 0));
+            let mut kreg = zero;
+            for r in res.iter().skip(1) {
+                kreg = self.prog.op0(Op::Add, vec![kreg, one]);
+                let v = r[c].unwrap_or((zero, 0));
+                let hit = self.iseq((att, 0), (kreg, 0)).0;
+                let d = self.prog.op(Op::Sub, vec![v.0, acc.0], vec![v.1, acc.1]);
+                let t = self.prog.op0(Op::Mul, vec![hit, d]);
+                acc = (self.prog.op(Op::Add, vec![acc.0, t], vec![acc.1, 0]), 0);
+            }
+            self.prog.out_roots.push(acc.0);
+            out[c] = Some(acc);
+        }
+        // Alpha to coverage takes location 0's alpha, the register a fixed-path target's too.
+        if let (true, Some(a)) = (flags.alpha_output(), self.outs.mrt[0][3]) {
+            self.prog.out_roots.push(a.0);
+            out[3] = Some(a);
+        }
+        self.outs.frag = out;
+    }
+
+    /// The single-target epilogues the option word asks for, on `outs.frag`.
+    unsafe fn target_epilogue(&mut self) {
+        let f = self.flags;
+        if f.r8_unorm() && self.outs.frag[0].is_some() {
+            self.epilogue_r8_unorm();
+        }
+        if f.packed() && self.outs.frag[0].is_some() {
+            self.epilogue_packed();
+        }
+        if f.half() && self.outs.frag[0].is_some() {
+            self.epilogue_half();
+        }
+        if f.bytes_packed() && self.outs.frag[3].is_some() {
+            self.epilogue_bytes_packed();
+        }
     }
     /// R8_UNORM output (RAW8): the red value as round(r * 255) & 0xFF.
     pub unsafe fn epilogue_r8_unorm(&mut self) {
@@ -290,9 +302,8 @@ impl ShaderState {
             // RAW128: the slice this pass renders (attachment / 4) picks words 0-1 or 2-3.
             let idx = self.attachment();
             let zero = self.prog.op0(Op::Sub, vec![idx, idx]);
-            let four_w = self.konst(4);
-            let four = self.prog.op0(Op::Add, vec![four_w, zero]);
-            let hit = self.iseq((idx, 0), (four, 0)).0;
+            let two = self.konst(2);
+            let hit = self.prog.op0(Op::Srl, vec![idx, two]);
             for w in 0..2 {
                 let lo = words[w].unwrap_or(zero);
                 let hi = words[w + 2].unwrap_or(zero);

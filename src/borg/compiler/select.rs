@@ -870,8 +870,20 @@ impl Selection<'_> {
             swz: vec![c], imm: CSR_DISCARD });
     }
 
-    /// A blend's read of the destination: the colour attachment's current value at this pixel.
+    /// A blend's read of the destination: the colour attachment's current value at this pixel,
+    /// decoded as its target's format (each target's in turn with several).
     unsafe fn dst_read(&mut self, intr: &nir_intrinsic_instr) {
+        let k = (intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F).saturating_sub(4)
+            .min(3) as usize;
+        let flags = self.flags;
+        if let Some(&t) = self.frag.targets.get(k).filter(|_| flags.multi_target()) {
+            self.flags = t;
+        }
+        self.dst_decode(intr, k);
+        self.flags = flags;
+    }
+
+    unsafe fn dst_decode(&mut self, intr: &nir_intrinsic_instr, k: usize) {
         let desc = if self.flags.packed() && !self.flags.multi_target() {
             Some(packed_layout(self.flags))
         } else if self.flags.r8_unorm() {
@@ -927,7 +939,7 @@ impl Selection<'_> {
             }
             _ if self.flags.half() || self.flags.dst_half() => {
                 let nch = self.flags.half_channels();
-                let (rgba, zero) = if let Some(c) = self.frag.dst_half { c } else {
+                let (rgba, zero) = if let Some(c) = self.frag.dst_half[k] { c } else {
                     let w0 = self.prog.op0(Op::Tld, vec![]);
                     let w1 = if nch > 2 { self.prog.op0(Mnem::Tld1, vec![]) } else { w0 };
                     let zero = self.prog.op0(Op::Sub, vec![w0, w0]);
@@ -940,7 +952,7 @@ impl Selection<'_> {
                         }
                         rgba[k] = Some(self.prog.op0(Op::FcvtSH, vec![h]));
                     }
-                    self.frag.dst_half = Some((rgba, zero));
+                    self.frag.dst_half[k] = Some((rgba, zero));
                     (rgba, zero)
                 };
                 let one = self.konst(1.0f32.to_bits());
@@ -1336,22 +1348,12 @@ impl Selection<'_> {
     /// An output store: position, varyings, colour targets.
     unsafe fn store_output(&mut self, intr: &nir_intrinsic_instr) {
         let loc = intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F;
-        let skip = self.stage == Stage::Fragment && self.frag.out_select >= 0
-            && (4..12).contains(&loc) && loc != 4 + self.frag.out_select as u32;
         let src = intr.get_src(0).as_def().index;
         let ncomp = intr.get_src(0).num_components() as usize;
-        // Alpha to coverage takes location 0's alpha, also while drawing another target.
-        let a2c_alpha = skip && loc == 4 && self.frag.alpha && ncomp == 4;
-        if skip && !a2c_alpha {
-            return;
-        }
         self.output_consts(src, ncomp);
         let comps: Vec<Comp> =
             (0..ncomp).map(|c| resolve_vm(&self.sel.vec_map, src, c as u8)).collect();
-        if a2c_alpha {
-            self.outs.frag[3] = Some(comps[3]);
-            self.outs.roots.push(comps[3].0);
-        } else if self.stage == Stage::Vertex && loc == VARYING_SLOT_POS {
+        if self.stage == Stage::Vertex && loc == VARYING_SLOT_POS {
             self.store_position(&comps);
         } else if self.stage == Stage::Fragment && loc == FRAG_RESULT_DEPTH {
             let v = comps[0];
@@ -1365,7 +1367,10 @@ impl Selection<'_> {
             self.sel.skipped.push("stencil export");
         } else if self.stage == Stage::Fragment && self.flags.multi_target()
             && (4..8).contains(&loc) {
-            self.outs.mrt[(loc - 4) as usize] = Some(comps[0]);
+            let first = intr.get_const_index(NIR_INTRINSIC_COMPONENT) as usize;
+            for (c, &v) in comps.iter().enumerate().filter(|&(c, _)| first + c < 4) {
+                self.outs.mrt[(loc - 4) as usize][first + c] = Some(v);
+            }
         } else if self.stage == Stage::Fragment {
             self.store_colour(intr, &comps);
         } else if self.stage == Stage::Vertex && loc == 12 {

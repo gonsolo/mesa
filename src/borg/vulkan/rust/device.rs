@@ -53,7 +53,7 @@ pub struct Scratch {
     pub vert_tex_binding: i32,
     // the pipeline's descriptor indices: texture and sampler flat slots
     pub tex_pairs: Vec<[u8; 2]>,
-    pub frag_select: u32, // 1 + the colour output the fragment shader keeps; 0 keeps all
+    pub frag_targets: Option<[u32; 4]>, // several colour targets: each one's fragment options
     pub frag_sample: i32, // a per-sample pipeline's gl_SampleID; -1 otherwise
     pub frag_reads_sample_id: bool,
     pub frag_a2c_discard: bool, // alpha to coverage at one sample, in the shader
@@ -86,7 +86,7 @@ impl Default for Scratch {
             frag_tex_binding: 0,
             vert_tex_binding: -1,
             tex_pairs: Default::default(),
-            frag_select: 0,
+            frag_targets: None,
             frag_sample: -1,
             frag_reads_sample_id: false,
             frag_a2c_discard: false,

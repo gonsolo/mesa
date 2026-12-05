@@ -79,7 +79,8 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
             let o = borg_lower_opts { no_flatten, ..crate::device::NO_LOWER_OPTS };
             borg_lower_nir_for_borgc_hoist(nir, std::ptr::null(), std::ptr::null_mut(), &o);
             let cdata = (*nir).constant_data_size;
-            borgc_compile_nir(nir, out.as_mut_ptr(), MAX, &mut len, opt, -1, &mut info);
+            borgc_compile_nir(nir, out.as_mut_ptr(), MAX, &mut len, opt, std::ptr::null(),
+                &mut info);
             ralloc_free(nir.cast());
             if cdata != 0 {
                 return None;

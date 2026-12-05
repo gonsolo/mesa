@@ -124,8 +124,8 @@ void borg_lower_nir_for_borgc_hoist(struct nir_shader *nir, const struct borg_bl
  * into out_buf and sets *out_len to the true blob size, so *out_len > buf_cap
  * signals an undersized buffer; returns the instruction count. */
 /* vfetch: the vertex stage's BORGC_VS_* options (borgc_flags.h). */
-/* out_select: a fragment shader keeps only colour output k (-1: all), for a target drawn on its
- * own. info, if not NULL, gets what the driver stages beside the blob. */
+/* targets: with BORGC_FS_MULTI_TARGET, each colour target's fragment options (NULL: none).
+ * info, if not NULL, gets what the driver stages beside the blob. */
 struct borgc_info {
    uint32_t spill_slots;          /* scratch slots of the draw's buffer region */
    uint32_t push_window;          /* push constants read from the heap window */
@@ -133,7 +133,7 @@ struct borgc_info {
 };
 uint32_t borgc_compile_nir(struct nir_shader *nir, uint8_t *out_buf,
                            uint32_t buf_cap, uint32_t *out_len, uint32_t vfetch,
-                           int32_t out_select, struct borgc_info *info);
+                           const uint32_t *targets, struct borgc_info *info);
 uint32_t borgc_selftest(void);
 
 /* Compute: program words, (register, value) presets and LocalSize. 0 on success. */

@@ -49,7 +49,7 @@ impl Selection<'_> {
 }
 
 impl ShaderState {
-    pub unsafe fn start(nir: *mut nir_shader, flags: Flags, out_select: i32)
+    pub unsafe fn start(nir: *mut nir_shader, flags: Flags, targets: Vec<Flags>)
         -> (ShaderState, Selector, *mut nir_function_impl, u32) {
         let mesa_stage = (*nir).info.stage();
         let stage = Stage::of(mesa_stage);
@@ -79,7 +79,7 @@ impl ShaderState {
             st.spill.base = Some(st.prog.fresh());
         }
         st.frag.push_window = push_window && stage == Stage::Fragment;
-        st.frag.out_select = out_select;
+        st.frag.targets = targets;
         if stage == Stage::Vertex {
             for var in (*nir).iter_variables() {
                 let d = &var.data;

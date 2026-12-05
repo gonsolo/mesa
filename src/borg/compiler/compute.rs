@@ -818,7 +818,7 @@ pub(crate) unsafe fn compile_unified(nir: *mut nir_shader) -> Result<Out, String
 /// `pack` runs four 1x1x1 workgroups in one quad.
 unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool)
     -> Result<Out, String> {
-    let (mut cx, sel, entry, _) = ShaderState::start(nir, crate::config::Flags(0), -1);
+    let (mut cx, sel, entry, _) = ShaderState::start(nir, crate::config::Flags(0), Vec::new());
     let ws = (*nir).info.workgroup_size;
     cx.cs.ws = [ws[0] as u32, ws[1] as u32, ws[2] as u32];
     if pack && cx.cs.ws == [1, 1, 1] {

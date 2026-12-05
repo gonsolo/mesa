@@ -41,7 +41,8 @@ compile_graphics(struct blob *o, nir_shader *nir, uint32_t vfetch, int32_t out_s
    static uint8_t buf[BLOB_MAX];
    struct borgc_info info;
    uint32_t len = 0;
-   uint32_t ret = borgc_compile_nir(nir, buf, BLOB_MAX, &len, vfetch, out_select, &info);
+   (void)out_select;
+   uint32_t ret = borgc_compile_nir(nir, buf, BLOB_MAX, &len, vfetch, NULL, &info);
    put32(o, ret);
    put32(o, len);
    put(o, buf, len <= BLOB_MAX ? len : 0);

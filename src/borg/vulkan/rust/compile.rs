@@ -39,7 +39,8 @@ pub fn compile_empty_frag(sc: &mut Scratch, opt: u32) {
     let mut len = 0;
     unsafe {
         borg_lower_nir_for_borgc(nb.shader);
-        borgc_compile_nir(nb.shader, b.data.as_mut_ptr(), BLOB_MAX, &mut len, opt, -1, null_mut());
+        borgc_compile_nir(nb.shader, b.data.as_mut_ptr(), BLOB_MAX, &mut len, opt, null(),
+            null_mut());
     }
     b.len = if len <= BLOB_MAX { len } else { 0 };
     sc.frag_reads_pntc = false;
@@ -146,7 +147,7 @@ pub fn compile_stage(dev: &Device, sc: &mut Scratch, vfetch: u32,
         Some(slot) => compile_blob(sc, si, vfetch, slot, nir, retry, blend),
         None => unsafe {
             // diagnostics only
-            borgc_compile_nir(nir, null_mut(), 0, null_mut(), 0, -1, null_mut());
+            borgc_compile_nir(nir, null_mut(), 0, null_mut(), 0, null(), null_mut());
         },
     }
     unsafe {
@@ -178,10 +179,10 @@ fn compile_blob(
     blend: *const borg_blend,
 ) {
     let fs = slot == FRAG;
-    let out_select = if fs { sc.frag_select as i32 - 1 } else { -1 };
+    let targets = sc.frag_targets.as_ref().filter(|_| fs).map_or(null(), |t| t.as_ptr());
     let (mut len, mut info) = (0, empty_info());
     unsafe { borgc_compile_nir(nir, sc.shader_blob[slot].data.as_mut_ptr(),
-        BLOB_MAX, &mut len, vfetch, out_select, &mut info) };
+        BLOB_MAX, &mut len, vfetch, targets, &mut info) };
     let mut used = nir;
     if (len == 0 || len > BLOB_MAX) && !retry.is_null() {
         used = retry;
@@ -201,7 +202,7 @@ fn compile_blob(
             lower_tex_slots(sc, retry, &mut pairs);
             sc.tex_pairs = pairs;
             borgc_compile_nir(retry, sc.shader_blob[slot].data.as_mut_ptr(),
-                BLOB_MAX, &mut len, vfetch, out_select, &mut info);
+                BLOB_MAX, &mut len, vfetch, targets, &mut info);
         }
     }
     let b = &mut sc.shader_blob[slot];

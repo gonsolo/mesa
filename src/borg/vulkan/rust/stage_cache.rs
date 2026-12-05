@@ -62,7 +62,7 @@ pub fn key(sc: &Scratch, stages: &[VkPipelineShaderStageCreateInfo],
     }
     let mut k = Vec::new();
     put(&mut k, opts);
-    put(&mut k, &[sc.frag_select]);
+    put(&mut k, &sc.frag_targets.unwrap_or([!0; 4]));
     match unsafe { sc.blend_lower.as_ref() } {
         Some(b) => k.extend(format!("{b:?}").bytes()),
         None => k.push(0),
