@@ -5,6 +5,7 @@
 //! copies, blits and resolves.
 
 use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash};
+use crate::engine::{self, Copy, Side};
 use crate::entrypoint::{entrypoint, pointee, Handle};
 use crate::ffi::*;
 use crate::fmt;
@@ -311,23 +312,69 @@ fn buffer_image(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) 
     }
 }
 
+/// The engine's texel size for `bs`-byte blocks between two sides: a power of two up to 16, or
+/// for two linear sides the largest of 4, 2 and 1 that divides `bs`; and the width it multiplies.
+fn engine_texels(bs: u32, linear: bool) -> Option<(u32, u32)> {
+    match bs {
+        _ if bs.is_power_of_two() && bs <= 16 => Some((bs.trailing_zeros(), 1)),
+        _ if linear => {
+            let k = 1u32 << bs.trailing_zeros().min(2);
+            Some((k.trailing_zeros(), bs / k))
+        }
+        _ => None,
+    }
+}
+
+/// A buffer's address in device memory.
+fn buffer_gpu(b: &Buffer) -> Option<u64> {
+    b.memory().map(|m| m.gpu as u64).filter(|&g| g != 0).map(|g| g + b.offset)
+}
+
+/// One region between an image and a buffer as a copy on the engine, every layer or slice.
+fn region_copy(img: &Image, buf: &Buffer, reg: &BufferRegion, to_buffer: bool) -> Option<Copy> {
+    let sub = reg.sub;
+    let (_, b) = engine::plane(img, sub.aspect)?;
+    let is3d = img.vk.image_type == VK_IMAGE_TYPE_3D;
+    let [ox, oy, oz] = reg.offset.map(|o| o as u32);
+    let first = if is3d { oz } else { sub.layer };
+    let (image, bs) =
+        engine::image_side(img, sub.aspect, sub.level, first, [ox / b.bw, oy / b.bh])?;
+    let (w, h) = (reg.extent[0].div_ceil(b.bw), reg.extent[1].div_ceil(b.bh));
+    let row = if reg.row_length != 0 { reg.row_length.div_ceil(b.bw) } else { w } as u64
+        * bs as u64;
+    let rows = if reg.image_height != 0 { reg.image_height.div_ceil(b.bh) } else { h } as u64;
+    let buffer = Side::linear(buffer_gpu(buf)? + reg.buffer_offset, row, rows * row);
+    let (lbs, k) = engine_texels(bs, !image.tiled)?;
+    let n = if is3d { reg.extent[2].max(1) } else { layers(&img.vk, &sub) };
+    let (src, dst) = if to_buffer { (image, buffer) } else { (buffer, image) };
+    Some(Copy { lbs, src, dst, extent: [w * k, h, n], fill: None })
+}
+
 fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_buffer: bool) {
     if to_buffer && crate::scanout::presenting_in_place() {
         return;
     }
-    let (Some(_), Some(bh)) = (img.host(), buf.host()) else { return };
     if blocks(img.vk.format).bd > 1 {
         return;
     }
-    for r in regions {
-        buffer_image(img, buf, r, to_buffer);
+    let copies: Vec<_> = regions.iter().map(|r| region_copy(img, buf, r, to_buffer)).collect();
+    let on: Vec<Copy> = copies.iter().flatten().copied().collect();
+    let ran = !on.is_empty() && engine::run(&on, &[]);
+    let cpu: Vec<_> = regions.iter().zip(&copies).filter(|(_, c)| !ran || c.is_none())
+        .map(|(r, _)| r).collect();
+    if !cpu.is_empty() {
+        let (Some(_), Some(_)) = (img.host(), buf.host()) else { return };
+        for r in cpu {
+            buffer_image(img, buf, r, to_buffer);
+        }
     }
     if to_buffer && crate::hw::enabled() && regions.len() == 1 && regions[0].offset == [0; 3] {
         let r = &regions[0];
         crate::scanout::copied(img, r.row_length, r.extent,
-            |n| bh.with_bytes(r.buffer_offset as usize, n, |b| b.to_vec()));
+            |n| buf.host()?.with_bytes(r.buffer_offset as usize, n, |b| b.to_vec()));
     }
     if to_buffer && borgvk_corpus_on() {
+        let Some(bh) = buf.host() else { return };
         let key = hash(BORGVK_CORPUS_SEED, &img.vk.format.to_ne_bytes());
         let key = hash(key,
             unsafe { std::slice::from_raw_parts(regions.as_ptr().cast(), size_of_val(regions)) });

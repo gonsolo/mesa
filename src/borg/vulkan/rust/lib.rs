@@ -21,6 +21,7 @@ mod device;
 mod dispatch;
 mod draw;
 mod drm;
+mod engine;
 mod entrypoint;
 mod event;
 mod fmt;
