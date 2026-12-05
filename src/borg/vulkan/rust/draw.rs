@@ -1066,6 +1066,8 @@ fn generic_draw(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
         return ok;
     }
     let Some(fp) = fp.filter(|f| f.emul_n != 0) else { return draw_one(device, c, p) };
+    // The snapshots below read the targets on the host: what the ring holds renders first.
+    crate::sim::cp_finish();
     crate::render::load_clears(c);
     let (depth, stencil) = (c.rendering.depth, c.rendering.stencil);
     let has_ds = !depth.is_null() || !stencil.is_null();
