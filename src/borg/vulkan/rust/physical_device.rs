@@ -195,8 +195,8 @@ pub fn format_properties(f: VkFormat) -> VkFormatProperties {
         lin |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
             | opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     }
-    // The vertex shader converts plain formats; the special floats, which no mandatory format
-    // table (formats.adoc) requires for vertex buffers, are left out.
+    // The vertex shader converts plain formats and B10G11R11; E5B9G9R9, which no mandatory format
+    // table (formats.adoc) requires for vertex buffers, is left out.
     let pulled = !fmt::is_srgb(fmt::pipe(f)) && crate::pipeline::pullable(fmt::pipe(f));
     let vb = if pulled { VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT } else { 0 };
     let buf = if (opt != 0 || is_scaled(f)) && !ds
@@ -593,10 +593,10 @@ mod tests {
             VK_FORMAT_R32G32B32A32_SFLOAT];
         let vb = |f| format_properties(f).bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
         assert!(required.iter().all(|&f| vb(f) != 0));
-        for f in [VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
-            VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R64_SFLOAT] {
+        for f in [VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R64_SFLOAT] {
             assert_eq!(vb(f), 0);
         }
         assert_ne!(vb(VK_FORMAT_A2B10G10R10_USCALED_PACK32), 0);
+        assert_ne!(vb(VK_FORMAT_B10G11R11_UFLOAT_PACK32), 0);
     }
 }

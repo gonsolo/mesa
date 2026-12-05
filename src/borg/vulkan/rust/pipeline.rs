@@ -114,8 +114,11 @@ fn create(dev: &Device, alloc: *const VkAllocationCallbacks) ->
 }
 
 /// A format the vertex shader converts itself: plain, at most four channels of 1 to 32 bits (16
-/// or 32 for floats), none across a word; sRGB reads as UNORM.
+/// or 32 for floats), none across a word, or B10G11R11; sRGB reads as UNORM.
 pub fn pullable(pf: pipe_format) -> bool {
+    if pf == PIPE_FORMAT_R11G11B10_FLOAT {
+        return true;
+    }
     let Some(d) = crate::fmt::description(pf) else { return false };
     let n = d.nr_channels() as usize;
     d.layout == UTIL_FORMAT_LAYOUT_PLAIN && d.block.width == 1 && (1..=4).contains(&n)
