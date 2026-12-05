@@ -93,7 +93,7 @@ pub enum Cmd {
     /// The next render's tiles start from these clears instead of loading the aspects.
     Clear(TileClear),
     /// The batch's last render also stores colour attachment k resolved at ATT_RESOLVEk (bit 0:
-    /// sample 0, else averaged), and with the flag only that.
+    /// sample 0, bit 1: 10:10:10:2 fields, else bytes averaged), and with the flag only that.
     Resolve([u32; 4], bool),
     /// A render without draws: every tile loads these TILE_LOAD aspects and is stored again.
     LoadPass(u32),
@@ -1052,7 +1052,7 @@ impl Builder {
             }
             &Cmd::Clear(t) => self.tile_clear = Some(t),
             &Cmd::Resolve(r, only) => {
-                if r.iter().any(|&a| a & 0xE != 0) {
+                if r.iter().any(|&a| a & 0xC != 0) {
                     return false;
                 }
                 self.resolve = (r, only);

@@ -474,13 +474,17 @@ fn store_resolve(c: &CommandBuffer, i: usize) -> Option<u32> {
         .then_some(d[0] | resolve_mode(src.vk.format)?)
 }
 
-/// How the flusher resolves a format: 1 for sample 0 (integer formats), 0 for its bytes
-/// averaged as UNORM8; None for the others.
+/// How the flusher resolves a format: 1 for sample 0 (integer formats), 2 for its 10:10:10:2
+/// fields averaged, 0 for its bytes averaged as UNORM8; None for the others.
 fn resolve_mode(f: VkFormat) -> Option<u32> {
     let unorm8 = matches!(flush_format(f) & !FLUSH_SRGB, 1 | 2)
         || matches!(f, VK_FORMAT_R5G6B5_UNORM_PACK16 | VK_FORMAT_R8_UNORM | VK_FORMAT_R8G8_UNORM
             | VK_FORMAT_A8B8G8R8_UNORM_PACK32);
-    if fmt::vk_is_int(f) { Some(1) } else { unorm8.then_some(0) }
+    match f {
+        _ if fmt::vk_is_int(f) => Some(1),
+        VK_FORMAT_A2B10G10R10_UNORM_PACK32 | VK_FORMAT_A2R10G10B10_UNORM_PACK32 => Some(2),
+        _ => unorm8.then_some(0),
+    }
 }
 
 /// Resolves `extent` texels of the 4x single-level image `s` at `so` to `d` at `doff` on Borg: a
