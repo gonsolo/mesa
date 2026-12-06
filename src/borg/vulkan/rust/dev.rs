@@ -11,6 +11,7 @@ use crate::ffi::*;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::os::fd::IntoRawFd;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
@@ -110,7 +111,10 @@ pub fn with<R>(f: impl FnOnce(&mut Dev) -> R) -> Option<R> {
 
 fn open() -> Option<Dev> {
     let link = if let Some(raw) = std::env::var_os("BORG_HW_RAW") {
-        let mut c = Command::new(raw).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+        // In a group of its own: a Ctrl-C to the application leaves the link to its last
+        // answer, and the link ends when the application closes it.
+        let mut c = Command::new(raw).stdin(Stdio::piped()).stdout(Stdio::piped())
+            .process_group(0).spawn().ok()?;
         let (to, from) = (c.stdin.take()?, c.stdout.take()?);
         let mut d = Dev::new(Link::Pipe(Box::new(to), Box::new(from), c));
         d.dirty(); // what an earlier session left

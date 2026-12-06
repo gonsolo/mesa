@@ -13,6 +13,7 @@ use crate::list::Prog;
 use crate::util::{ftruncate, log, mmap, MESA_LOG_INFO, MESA_LOG_WARN};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
@@ -92,7 +93,9 @@ impl Server {
         if let Some(h) = crate::heap::get() {
             cmd.arg(h.fd().to_string());
         }
+        // As the device's link (dev.rs): a Ctrl-C to the application does not stop it.
         let child = cmd
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn();
