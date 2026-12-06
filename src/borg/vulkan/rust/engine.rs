@@ -174,13 +174,13 @@ impl List {
             };
             let mut e = self.entries.clone();
             e.iter_mut().zip(&self.reads).filter(|(_, &r)| r).for_each(|(e, _)| e[3] += data);
-            place(a, &e).is_some_and(|at| push(&[at]))
+            place(a, &e).is_some_and(|at| push(a, at))
         })
     }
 }
 
 /// Entries into device memory as a list, its end after them: the list's address.
-pub fn place(a: &mut Arena, entries: &[[u32; 16]]) -> Option<u32> {
+fn place(a: &mut Arena, entries: &[[u32; 16]]) -> Option<u32> {
     let at = a.alloc(64 * (entries.len() as u32 + 1), 64)?;
     let mut b: Vec<u8> = entries.iter().flatten().flat_map(|w| w.to_le_bytes()).collect();
     b.extend([0; 64]);
@@ -188,11 +188,17 @@ pub fn place(a: &mut Arena, entries: &[[u32; 16]]) -> Option<u32> {
     Some(at)
 }
 
-/// COPY_LIST of each list into the ring; whether they went in.
-pub fn push(lists: &[u32]) -> bool {
+/// COPY_LIST of the list at `list` into the ring, as a call of a stream of its own: the command
+/// processor sees itself idle a cycle after it starts the engine, and a ring fetch then took the
+/// engine's first burst on the board; in a stream that ends with it nothing is left to fetch.
+fn push(a: &mut Arena, list: u32) -> bool {
     let mut w = crate::cp::Words::default();
-    lists.iter().for_each(|&l| w.copy_list(l));
-    crate::sim::cp_on() && crate::sim::cp_push(&w.0)
+    w.copy_list(list);
+    let Some(at) = a.alloc(8, 4) else { return false };
+    a.write(at, &w.0.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+    let mut c = crate::cp::Words::default();
+    c.call(at, 2);
+    crate::sim::cp_on() && crate::sim::cp_push(&c.0)
 }
 
 /// Runs the copies on Borg; false (and nothing done) when the engine does not take them.
