@@ -1955,15 +1955,28 @@ borg_pack_r11g11b10(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    const uint8_t mask = *(const uint8_t *)data;
    if (intr->intrinsic != nir_intrinsic_store_output)
       return false;
-   const unsigned loc = nir_intrinsic_io_semantics(intr).location;
-   const unsigned k = loc == FRAG_RESULT_COLOR ? 0 : loc - FRAG_RESULT_DATA0;
-   if ((loc != FRAG_RESULT_COLOR && (loc < FRAG_RESULT_DATA0 || k > 3)) || !(mask >> k & 1) ||
-       nir_intrinsic_component(intr) != 0)
+   const nir_io_semantics io = nir_intrinsic_io_semantics(intr);
+   const unsigned loc = io.location;
+   if ((loc != FRAG_RESULT_COLOR && loc < FRAG_RESULT_DATA0) || nir_intrinsic_component(intr))
+      return false;
+   /* An element of an output array: the target at its offset, or every one it may reach. */
+   const nir_src *off = nir_get_io_offset_src(intr);
+   const unsigned base = loc == FRAG_RESULT_COLOR ? 0 : loc - FRAG_RESULT_DATA0;
+   const unsigned k = base + (nir_src_is_const(*off) ? nir_src_as_uint(*off) : 0);
+   const unsigned n = nir_src_is_const(*off) ? 1 : MAX2(io.num_slots, 1);
+   if (k + n > 4 || (mask >> k & BITFIELD_MASK(n)) != BITFIELD_MASK(n))
       return false;
    b->cursor = nir_before_instr(&intr->instr);
    nir_def *v = nir_pad_vector_imm_int(b, intr->src[0].ssa, 0, 4);
-   nir_def *w = nir_format_pack_11f11f10f(b, nir_trim_vector(b, v, 3));
+   /* nir_format_pack_11f11f10f with the vec2 half packing borgc selects. */
+   nir_def *c = nir_fmax(b, nir_trim_vector(b, v, 3), nir_imm_float(b, 0));
+   nir_def *p1 = nir_pack_half_2x16(b, nir_trim_vector(b, c, 2));
+   nir_def *p2 = nir_pack_half_2x16(b, nir_vec2(b, nir_channel(b, c, 2), nir_imm_float(b, 0)));
+   nir_def *w = nir_mask_shift_or(b, nir_imm_int(b, 0), p1, 0x00007ff0, -4);
+   w = nir_mask_shift_or(b, w, p1, 0x7ff00000, -9);
+   w = nir_mask_shift_or(b, w, p2, 0x00007fe0, 17);
    nir_src_rewrite(&intr->src[0], w);
+   intr->num_components = 1;
    nir_intrinsic_set_write_mask(intr, 1);
    nir_intrinsic_set_src_type(intr, nir_type_uint32);
    return true;
