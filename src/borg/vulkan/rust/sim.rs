@@ -723,6 +723,11 @@ pub fn recording() -> bool {
     REC.with(|r| r.borrow().is_some())
 }
 
+/// While recording, the command runs at submit instead: true.
+pub fn at_submit() -> bool {
+    !host_now()
+}
+
 /// The host may work on memory now: the ring's commands run first. False while recording: the
 /// command then runs at submit.
 pub fn host() -> bool {

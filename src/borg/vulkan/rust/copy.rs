@@ -522,13 +522,16 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
     for r in regions.iter().filter(|_| !to_buffer) {
         decode(img, &r.sub, r.offset, r.extent);
     }
-    if to_buffer && crate::hw::enabled() && regions.len() == 1 && regions[0].offset == [0; 3] {
-        if !crate::sim::host() {
+    if to_buffer && regions.len() == 1 && regions[0].offset == [0; 3]
+        && crate::scanout::wants(img, regions[0].extent) {
+        // Which frame a present shows is known at submit.
+        if crate::sim::at_submit() {
             return;
         }
         let r = &regions[0];
-        crate::scanout::copied(img, r.row_length, r.extent,
-            |n| buf.host()?.with_bytes(r.buffer_offset as usize, n, |b| b.to_vec()));
+        if let Some(g) = buffer_gpu(buf).and_then(|g| u32::try_from(g + r.buffer_offset).ok()) {
+            crate::scanout::copied(img, r.row_length, g);
+        }
     }
     if to_buffer && borgvk_corpus_on() {
         if !crate::sim::host() {
