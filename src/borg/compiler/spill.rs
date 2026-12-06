@@ -36,12 +36,7 @@ impl ShaderState {
             .filter(|r| !soft.contains(r)).collect();
         let free = (1..30u8).filter(|r| !hard.contains(r)).count().saturating_sub(margin);
         // Compute slots fill the rest of slot WINDOWS + 2 after the unused pool words.
-        let max = if self.stage == Stage::Compute {
-            (crate::compute::SLOT_WORDS - crate::compute::POOL_MAX as u32)
-                / self.invocations().max(1)
-        } else {
-            MAX_LATE_SLOTS
-        };
+        let max = if self.stage == Stage::Compute { self.compute_slots() } else { MAX_LATE_SLOTS };
         let mut freed = 0;
         loop {
             let ranges = crate::block::live_ranges(&self.prog.instrs);
@@ -109,8 +104,16 @@ impl ShaderState {
         }
     }
 
+    /// Compute's slots per invocation: they fill the rest of slot WINDOWS + 2 after the unused
+    /// pool words.
+    fn compute_slots(&self) -> u32 {
+        (crate::compute::SLOT_WORDS - crate::compute::POOL_MAX as u32) / self.invocations().max(1)
+    }
+
     /// The byte address of the lane's word of slot 0, in `spill`'s layout: compute's from
-    /// LocalInvocationIndex, a fragment's from its place in the quad, a vertex's from the lane key.
+    /// LocalInvocationIndex (each quad's slots together, a slot's four lanes in 16 bytes, so the
+    /// first 128 slots are in an immediate's reach), a fragment's from its place in the quad, a
+    /// vertex's from the lane key.
     fn late_base(&mut self, base: u32) -> Vec<BorgInstr> {
         let fixed = |cx: &mut Self, r: u8| {
             let f = cx.prog.fresh();
@@ -121,8 +124,12 @@ impl ShaderState {
             BorgInstr { mnem: m.into(), dst, swz: vec![0; srcs.len()], srcs, imm };
         let mut head = Vec::new();
         let (lane, bytes) = if self.stage == Stage::Compute {
-            let (r30, t) = (fixed(self, 30), self.prog.fresh());
-            head.push(i(Op::Slli, t, vec![r30], 2));
+            let r30 = fixed(self, 30);
+            let [q, lane, lb, qb, t] = [(); 5].map(|_| self.prog.fresh());
+            let k = self.materialize(&mut head, 16 * self.compute_slots());
+            head.extend([i(Op::Srli, q, vec![r30], 2), i(Op::Andi, lane, vec![r30], 3),
+                i(Op::Slli, lb, vec![lane], 2), i(Op::Mul, qb, vec![q, k], 0),
+                i(Op::Add, t, vec![qb, lb], 0)]);
             (t, 4 * crate::compute::SPILL_BASE_WORDS)
         } else if self.stage == Stage::Vertex {
             // vertex_lane_key in RISC-V forms.
@@ -252,8 +259,7 @@ impl ShaderState {
     /// `v` in a slot as `spill` lays it out, stored after each definition. From `from` on, a block
     /// that reads it loads it once; a definition there gets a register of its own.
     fn spill_late(&mut self, v: u32, from: usize) {
-        let slot = 4 * self.spill.slots * if self.stage == Stage::Compute { self.invocations() }
-            else { 4 };
+        let slot = 16 * self.spill.slots;
         let store = if self.stage == Stage::Compute { Op::Sw } else { Op::Sws };
         self.spill.slots += 1;
         let mut out = Vec::with_capacity(self.prog.instrs.len() + 8);
