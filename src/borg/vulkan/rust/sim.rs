@@ -304,7 +304,9 @@ pub fn staged(a: &mut crate::arena::Arena, color: Option<&Image>, extra: &[&Imag
     -> Option<([u32; 6], u32, Vec<Stage>)> {
     let p = planes(color, extra, zimg, simg, area)?;
     let (w, h) = extent(color, zimg, simg, area)?;
-    let (pitch, rows) = (w.div_ceil(4), h.div_ceil(4));
+    // The pass's pitch: the first tiled plane's, each plane of another one staged.
+    let pitch = p.iter().flatten().find(|q| q.linear.is_none()).map_or(w.div_ceil(4), |q| q.tiles);
+    let (cols, rows) = (w.div_ceil(4), h.div_ceil(4));
     let mut stages = Vec::new();
     let mut at = [0; 6];
     for (k, q) in p.iter().enumerate() {
@@ -323,7 +325,7 @@ pub fn staged(a: &mut crate::arena::Arena, color: Option<&Image>, extra: &[&Imag
                 extent: [w, h, 1], fill: None },
             None => Copy { lbs: 4, src: Side::linear(q.at as u64, (q.tiles * q.tile) as u64, 0),
                 dst: Side::linear(temp as u64, (pitch * q.tile) as u64, 0),
-                extent: [pitch * q.tile / 16, rows, 1], fill: None },
+                extent: [cols * q.tile / 16, rows, 1], fill: None },
         };
         stages.push(Stage(copy));
         at[k] = temp;
