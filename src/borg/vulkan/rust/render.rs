@@ -138,6 +138,7 @@ pub struct Att {
 
 /// The load op clears a pass's first render takes into its tiles; a pass without one runs them
 /// on their own (`load_clears`).
+#[derive(Clone)]
 pub struct LoadClear {
     pub tile: TileClear,
     atts: Vec<Att>,
@@ -242,19 +243,26 @@ fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
     let Some(([x0, x1], [y0, y1])) =
         tiles.filter(|_| single && c.layer_count == 1 && c.color_attachment_count <= 1)
         else { return atts };
-    let mut t = TileClear { tiles: [x0, y0, x1, y1], ..Default::default() };
-    let (mut taken, mut rest) = (Vec::new(), Vec::new());
+    // A clear of the whole render area replaces the pending one's values of its aspects.
+    let base = c.load_clear.take();
+    let mut t = base.as_ref().map_or(TileClear { tiles: [x0, y0, x1, y1], ..Default::default() },
+        |l| l.tile);
+    let (mut taken, mut rest) = (base.map_or(Vec::new(), |l| l.atts), Vec::new());
     for a in atts {
         let k = match a.aspect {
             VK_IMAGE_ASPECT_COLOR_BIT => 0,
             VK_IMAGE_ASPECT_DEPTH_BIT => 1,
             _ => 2,
         };
+        let mut n = t;
+        n.plane &= [!0xff00, !0, !0xff][k];
         let f = unsafe { images[k].as_ref() }.map(|i| i.vk.format);
-        let ok = f.is_some_and(|f| if k == 0 { color_clear(&mut t, f, &a.value) }
-            else { depth_stencil_clear(&mut t, f, a.aspect, &a.value) });
+        let ok = f.is_some_and(|f| if k == 0 { color_clear(&mut n, f, &a.value) }
+            else { depth_stencil_clear(&mut n, f, a.aspect, &a.value) });
         if ok {
-            t.aspects |= 1 << k;
+            n.aspects |= 1 << k;
+            t = n;
+            taken.retain(|b: &Att| b.aspect != a.aspect);
             taken.push(a);
         } else {
             rest.push(a);
@@ -269,6 +277,41 @@ fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
             alloc }));
     }
     rest
+}
+
+/// A vkCmdClearAttachments of the whole render area as a load clear in the tiles: the next
+/// render starts from it, else it runs as the pass's load clears do. False where they cannot.
+pub fn clear_as_load(c: &mut CommandBuffer, atts: &[VkClearAttachment], rects: &[VkClearRect])
+    -> bool {
+    let ra = c.render_area;
+    let whole = |r: &VkClearRect| r.baseArrayLayer == 0 && r.layerCount == 1
+        && (r.rect.offset.x, r.rect.offset.y) == (ra.offset.x, ra.offset.y)
+        && (r.rect.extent.width, r.rect.extent.height) == (ra.extent.width, ra.extent.height);
+    if rects.is_empty() || !rects.iter().all(whole) {
+        return false;
+    }
+    let mut clears = Vec::new();
+    for att in atts {
+        let mut add = |v: Option<&vk_image_view>, aspect| if att.aspectMask & aspect != 0 {
+            if let Some(view) = v {
+                clears.push(Att { view, aspect, value: att.clearValue });
+            }
+        };
+        if att.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT != 0 {
+            add((att.colorAttachment < c.color_attachment_count)
+                .then(|| c.color_view(att.colorAttachment as usize)).flatten(),
+                VK_IMAGE_ASPECT_COLOR_BIT);
+            continue;
+        }
+        add(c.depth_view(), VK_IMAGE_ASPECT_DEPTH_BIT);
+        add(c.stencil_view(), VK_IMAGE_ASPECT_STENCIL_BIT);
+    }
+    let prev = c.load_clear.clone();
+    if !tile_clears(c, clears).is_empty() {
+        c.load_clear = prev;
+        return false;
+    }
+    true
 }
 
 pointee!(VkRenderingInfo);

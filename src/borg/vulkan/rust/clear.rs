@@ -355,8 +355,16 @@ entrypoint! {
         if !c.in_rendering {
             return;
         }
-        crate::render::load_clears(c);
         let rec = c.recording();
+        if crate::render::clear_as_load(c, atts, rects) {
+            if rec {
+                let step = Step::Pending(c.load_clear.clone());
+                let r = c.rec();
+                r.steps.push(crate::cmd_buffer::Placed { at: r.cur, first: r.cur, step });
+            }
+            return;
+        }
+        crate::render::load_clears(c);
         let clear = |c: &mut CommandBuffer, view: &vk_image_view, aspect, value: &VkClearValue,
                      r: &VkClearRect| {
             if rec {

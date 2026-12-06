@@ -141,6 +141,7 @@ pub enum Step {
         value: VkClearValue, rect: VkRect2D, layer: u32, layers: u32 },
     Avail(*const QueryPool, u32), // a query that ended without a draw
     Load(Box<crate::render::LoadClear>),
+    Pending(Option<Box<crate::render::LoadClear>>), // the load clear from here on
 }
 
 impl Step {
@@ -152,6 +153,7 @@ impl Step {
             }
             Step::Load(l) => l.run(),
             Step::Avail(pool, q) => unsafe { &**pool }.make_available(*q),
+            Step::Pending(_) => {}
         }
     }
 }

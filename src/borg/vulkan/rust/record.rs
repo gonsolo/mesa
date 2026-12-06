@@ -220,14 +220,19 @@ pub fn steps_until(c: &mut CommandBuffer, s: u32) {
     crate::draw::flush_draws(c);
     let r = c.record.as_mut().unwrap();
     let p = &r.passes[r.skip.unwrap()];
-    let mut cleared = false;
+    let mut load = None;
     while let Some(st) = p.steps.get(r.cursor).filter(|st| st.at <= s) {
         st.step.run();
-        cleared |= st.step.clears();
+        if let Step::Pending(l) = &st.step {
+            load = Some(l.clone());
+        }
+        if st.step.clears() {
+            load = Some(None);
+        }
         r.cursor += 1;
     }
-    if cleared {
-        c.load_clear = None;
+    if let Some(l) = load {
+        c.load_clear = l;
     }
 }
 
