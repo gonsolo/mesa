@@ -38,6 +38,9 @@ impl ShaderState {
         // Compute slots fill the rest of slot WINDOWS + 2 after the unused pool words.
         let max = if self.stage == Stage::Compute { self.compute_slots() } else { MAX_LATE_SLOTS };
         let mut freed = 0;
+        if self.stage == Stage::Compute {
+            self.find_rooted();
+        }
         loop {
             let ranges = crate::block::live_ranges(&self.prog.instrs);
             let weight = |v: &u32| match forced.get(v) {
@@ -82,11 +85,14 @@ impl ShaderState {
                 // One read at `at` or right after it would be back in a register at once; past a
                 // barrier it has to go anyway.
                 .filter(|&(_, n)| n > 1 || bar)
-                .max_by_key(|&(v, n)| (self.spill.remat.contains_key(&v), n, std::cmp::Reverse(v)))
+                .max_by_key(|&(v, n)| (self.spill.remat.contains_key(&v)
+                    || self.spill.rooted.contains_key(&v), n, std::cmp::Reverse(v)))
                 .map(|(v, _)| v);
             match pick {
                 Some(v) if self.spill.remat.contains_key(&v)
                     => self.remat_later(v, nu.split(at, v)),
+                Some(v) if self.spill.rooted.contains_key(&v)
+                    => self.reroot_later(v, nu.split(at, v)),
                 _ if !bar && !self.spill.pinned.is_empty() => {
                     let (v, r, bits) = self.spill.pinned.pop().unwrap();
                     self.prog.loc.remove(&v);
@@ -222,6 +228,59 @@ impl ShaderState {
                     None => {
                         let r = self.materialize(&mut out, bits);
                         self.spill.remat.insert(r, bits);
+                        r
+                    }
+                };
+                built = Some(r);
+                i.srcs.iter_mut().filter(|s| **s == v).for_each(|s| *s = r);
+            }
+            let ends = crate::block::ends_block(i.mnem);
+            out.push(i);
+            if ends {
+                built = None;
+            }
+        }
+        self.prog.instrs = out;
+    }
+
+    /// The values defined once, by a load from the dispatch block at CSR root.
+    fn find_rooted(&mut self) {
+        let mut defs: HashMap<u32, usize> = HashMap::default();
+        for i in &self.prog.instrs {
+            *defs.entry(i.dst).or_default() += 1;
+        }
+        let roots: HashSet<u32> = self.prog.instrs.iter()
+            .filter(|i| i.mnem == Op::Csrrs && i.imm == crate::opcodes::CSR_ROOT)
+            .filter(|i| defs[&i.dst] == 1)
+            .map(|i| i.dst).collect();
+        for i in &self.prog.instrs {
+            if i.mnem == Op::Lw && roots.contains(&i.srcs[0]) && defs[&i.dst] == 1 && i.imm < 2048 {
+                self.spill.rooted.insert(i.dst, i.imm);
+            }
+        }
+    }
+
+    /// `v`, a word of the dispatch block, leaves its register from `from` on: a block that reads
+    /// it loads it again.
+    fn reroot_later(&mut self, v: u32, from: usize) {
+        let off = self.spill.rooted[&v];
+        let mut out = Vec::with_capacity(self.prog.instrs.len() + 8);
+        let mut built = None;
+        for (k, mut i) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
+            if crate::block::starts_block(i.mnem) {
+                built = None;
+            }
+            if k >= from && i.srcs.contains(&v) {
+                let r = match built {
+                    Some(r) => r,
+                    None => {
+                        let (t, r) = (self.prog.fresh(), self.prog.fresh());
+                        out.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![],
+                            swz: vec![], imm: crate::opcodes::CSR_ROOT });
+                        out.push(BorgInstr { mnem: Op::Lw.into(), dst: r, srcs: vec![t],
+                            swz: vec![0], imm: off });
+                        self.spill.exempt.insert(t);
+                        self.spill.rooted.insert(r, off);
                         r
                     }
                 };

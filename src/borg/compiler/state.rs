@@ -164,6 +164,8 @@ pub struct Spill {
     pub held: HashMap<u32, u32>,
     /// Constants built near their reads, by their bits: spilling one builds it again.
     pub remat: HashMap<u32, u32>,
+    /// Compute's words of the dispatch block, by their byte offset: spilling one loads it again.
+    pub rooted: HashMap<u32, u32>,
     /// Compute's preset constants, most read first: value, register, bits.
     pub pinned: Vec<(u32, u8, u32)>,
 }
