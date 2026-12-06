@@ -1212,8 +1212,9 @@ borg_sincos_lower(nir_builder *b, nir_instr *instr, void *data)
    return nir_fmul(b, r, p);
 }
 
-/* F2I truncates: trunc(x) = float(int(x)), floor(x) = trunc(x) - (x < trunc(x)), round_even from
- * trunc's fraction and parity; fmod(x, y) = x - y * floor(x / y). */
+/* F2I truncates: trunc(x) = float(int(x)), floor(x) = trunc(x) - (x < trunc(x)), round_even by
+ * the adder's own rounding, (|x| + 2^23) - 2^23 with x's sign; fmod(x, y) = x - y * floor(x / y).
+ */
 static bool
 borg_trunc_filter(const nir_instr *instr, const void *data)
 {
@@ -1247,6 +1248,14 @@ borg_trunc_lower(nir_builder *b, nir_instr *instr, void *data)
    const uint32_t fp = b->fp_math_ctrl;
    b->fp_math_ctrl = nir_fp_exact;   /* else nir_opt_algebraic turns i2f(f2i(x))
                                         back into ftrunc, forever */
+   if (alu->op == nir_op_fround_even) {
+      nir_def *k = nir_imm_float(b, 0x1p23f);
+      nir_def *r = nir_fsub(b, nir_fadd(b, nir_fabs(b, x), k), k);
+      b->fp_math_ctrl = fp;
+      r = nir_ior(b, r, nir_iand_imm(b, x, 0x80000000));
+      /* |x| >= 2^23, inf and NaN are already integral. */
+      return nir_bcsel(b, nir_flt(b, nir_fabs(b, x), k), r, x);
+   }
    nir_def *i = nir_f2i32(b, x);
    nir_def *t = nir_i2f32(b, i);
    b->fp_math_ctrl = fp;
@@ -1255,17 +1264,6 @@ borg_trunc_lower(nir_builder *b, nir_instr *instr, void *data)
    t = nir_bcsel(b, small, t, x);
    if (alu->op == nir_op_ftrunc)
       return t;
-   if (alu->op == nir_op_fround_even) {
-      nir_def *f = nir_fabs(b, nir_fsub(b, x, t));
-      nir_def *up = nir_ior(b, nir_flt(b, nir_imm_float(b, 0.5f), f),
-                            nir_iand(b, nir_feq(b, f, nir_imm_float(b, 0.5f)),
-                                     nir_ieq_imm(b, nir_iand_imm(b, i, 1), 1)));
-      nir_def *step = nir_bcsel(b, up, nir_bcsel(b, nir_flt(b, x, nir_imm_float(b, 0.0f)),
-                                                 nir_imm_float(b, -1.0f), nir_imm_float(b, 1.0f)),
-                                                 nir_imm_float(b, 0.0f));
-      nir_def *r = nir_ior(b, nir_fadd(b, t, step), nir_iand_imm(b, x, 0x80000000));
-      return nir_bcsel(b, small, r, x);
-   }
    return nir_fsub(b, t, nir_b2f32(b, nir_flt(b, x, t)));
 }
 
