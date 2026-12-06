@@ -478,7 +478,7 @@ fn store_resolve(c: &CommandBuffer, i: usize) -> Option<u32> {
 /// fields averaged, 0 for its bytes averaged as UNORM8; None for the others.
 fn resolve_mode(f: VkFormat) -> Option<u32> {
     let unorm8 = matches!(flush_format(f) & !FLUSH_SRGB, 1 | 2)
-        || matches!(f, VK_FORMAT_R5G6B5_UNORM_PACK16 | VK_FORMAT_R8_UNORM | VK_FORMAT_R8G8_UNORM
+        || matches!(f, VK_FORMAT_R8_UNORM | VK_FORMAT_R8G8_UNORM
             | VK_FORMAT_A8B8G8R8_UNORM_PACK32);
     match f {
         _ if fmt::vk_is_int(f) => Some(1),
