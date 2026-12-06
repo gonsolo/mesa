@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     /// Texture 0 at the scaled and offset position, written as `out` (a nir_alu_type); integers
-    /// clamped to [lo, hi] per channel.
-    Blit { is3d: bool, out: u32, lo: [i32; 4], hi: [i32; 4] },
+    /// clamped to [lo, hi] per channel; packed as B10G11R11 with `pack`.
+    Blit { is3d: bool, out: u32, lo: [i32; 4], hi: [i32; 4], pack: bool },
     /// The pushed words into a raw attachment.
     Fill,
     /// The texel of an ETC2 or EAC level (a VkFormat) at the fragment.
@@ -72,11 +72,12 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
     use borgc_rs::{borgc_compile_nir, BorgcInfo};
     const MAX: u32 = BORGVK_SHADER_BLOB_MAX;
     // Branches stay branches where flattening them would spill.
-    let compile = |nir: *mut nir_shader, opt: u32, no_flatten: bool| {
+    let compile = |nir: *mut nir_shader, opt: u32, no_flatten: bool, pack: bool| {
         let mut out = vec![0u8; MAX as usize];
         let (mut len, mut info) = (0, BorgcInfo { spill_slots: 0, push_window: 0, sample_mask: 0 });
         unsafe {
-            let o = borg_lower_opts { no_flatten, ..crate::device::NO_LOWER_OPTS };
+            let o = borg_lower_opts { no_flatten, pack_r11g11b10: pack as u8,
+                ..crate::device::NO_LOWER_OPTS };
             borg_lower_nir_for_borgc_hoist(nir, std::ptr::null(), std::ptr::null_mut(), &o);
             let cdata = (*nir).constant_data_size;
             borgc_compile_nir(nir, out.as_mut_ptr(), MAX, &mut len, opt, std::ptr::null(),
@@ -91,7 +92,7 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
     };
     let fs = unsafe {
         match kind {
-            Kind::Blit { is3d, out, lo, hi } =>
+            Kind::Blit { is3d, out, lo, hi, .. } =>
                 borgvk_meta_blit_fs(is3d, out, lo.as_ptr(), hi.as_ptr()),
             Kind::Fill => borgvk_meta_fill_fs(),
             Kind::Etc2(f) => borgvk_meta_etc2_fs(f),
@@ -101,8 +102,9 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
         }
     };
     let no_flatten = matches!(kind, Kind::Etc2(_));
-    let ((vs, _), (fs, spills)) =
-        (compile(unsafe { borgvk_meta_rect_vs() }, 0, false)?, compile(fs, opt, no_flatten)?);
+    let pack = matches!(kind, Kind::Blit { pack: true, .. });
+    let ((vs, _), (fs, spills)) = (compile(unsafe { borgvk_meta_rect_vs() }, 0, false, false)?,
+        compile(fs, opt, no_flatten, pack)?);
     let code = upload(&vs, &fs)?;
     Some(Kernel { spills, code })
 }
@@ -225,8 +227,12 @@ mod tests {
         for kind in [Kind::Fill, Kind::D24(true), Kind::D24(false),
             Kind::Etc2(VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK),
             Kind::Etc2(VK_FORMAT_EAC_R11G11_SNORM_BLOCK),
-            Kind::Blit { is3d: false, out: nir_type_float32 as u32, lo: [0; 4], hi: [0; 4] },
-            Kind::Blit { is3d: true, out: nir_type_uint32 as u32, lo: [0; 4], hi: [255; 4] },
+            Kind::Blit { is3d: false, out: nir_type_float32 as u32, lo: [0; 4], hi: [0; 4],
+                pack: false },
+            Kind::Blit { is3d: true, out: nir_type_uint32 as u32, lo: [0; 4], hi: [255; 4],
+                pack: false },
+            Kind::Blit { is3d: false, out: nir_type_float32 as u32, lo: [0; 4], hi: [0; 4],
+                pack: true },
             Kind::Indirect, Kind::Query] {
             let k = kernel(kind, 0).unwrap();
             assert!(k.code.iter().all(|c| c.n > 0));

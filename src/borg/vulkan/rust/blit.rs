@@ -128,7 +128,8 @@ pub fn run(src: &Image, dst: &Image, regions: &[Region], nearest: bool) -> bool 
     let is3d = src.vk.image_type == VK_IMAGE_TYPE_3D;
     let opt = crate::pipeline::frag_options(&[df], false);
     let (lo, hi) = range(df);
-    let Some(k) = meta::kernel(Kind::Blit { is3d, out, lo, hi }, opt) else { return false };
+    let pack = df == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    let Some(k) = meta::kernel(Kind::Blit { is3d, out, lo, hi, pack }, opt) else { return false };
     let Some(jobs) = jobs(src, dst, regions) else { return false };
     let samp = SamplerDesc { mag_linear: !nearest, min_linear: !nearest, mip_linear: false,
         address: [VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; 3], border: 0, compare: false,
