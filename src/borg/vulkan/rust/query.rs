@@ -93,7 +93,7 @@ impl QueryPool {
 
     /// Commands to the ring; the host does them now without a command processor.
     fn command(&self, w: crate::cp::Words, host: impl FnOnce()) {
-        if self.gpu == 0 || !crate::sim::cp_push(&w.0) {
+        if (self.gpu == 0 || !crate::sim::cp_push(&w.0)) && crate::sim::host() {
             host();
         }
     }
@@ -260,7 +260,9 @@ entrypoint! {
             copy_on_gpu(pool, r.clone(), d, stride, flags)) {
             return;
         }
-        crate::sim::cp_finish();
+        if !crate::sim::host() {
+            return;
+        }
         let Some(h) = buffer.host() else { return };
         for (i, q) in r.enumerate() {
             let mut b = [0u8; 16];

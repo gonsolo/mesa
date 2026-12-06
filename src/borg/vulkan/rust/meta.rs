@@ -155,6 +155,12 @@ fn render(mut b: Box<Batch>, size: (u32, u32), target: Option<&Image>, area: [u3
         let Some(cp) = prog.ok.then(|| crate::draw::stream(a, &prog, &[])).flatten() else {
             return false;
         };
+        if crate::sim::recording() {
+            // In place and without memory words the pass is only its stream.
+            let mut w = crate::cp::Words::default();
+            w.call(cp.0, cp.1);
+            return (!prog.write_mem(None) || crate::sim::host()) && crate::sim::cp_push(&w.0);
+        }
         crate::sim::render(&prog, Some(cp), target, &[], None, None, area, &[], true);
         !crate::sim::lost()
     })

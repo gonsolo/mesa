@@ -59,6 +59,7 @@ macro_rules! host_steps {
 
         /// The replay table's host steps.
         pub fn host_steps(t: &mut vk_device_entrypoint_table) {
+            crate::record::replay_ring(t);
             $(t.$name = Some($name);)*
         }
     };

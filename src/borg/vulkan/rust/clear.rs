@@ -303,7 +303,9 @@ pub fn clear_rect(view: &vk_image_view, aspect: VkImageAspectFlags,
 fn clear_rect_host(view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, rect: VkRect2D, base_layer: u32, layers: u32) {
     let Some(image) = view.image() else { return };
-    crate::sim::cp_finish();
+    if !crate::sim::host() {
+        return;
+    }
     discard_cleared(image, view, aspect, rect, base_layer, layers);
     let Some((t, pf)) = mapped(image) else { return };
     let mut pixel = [0u8; 16];

@@ -245,4 +245,128 @@ pub fn install(t: &mut vk_device_entrypoint_table) {
         CmdDrawIndirect, CmdDrawIndexedIndirect, CmdClearAttachments, CmdExecuteCommands,
         CmdBeginQuery, CmdEndQuery
     );
+    macro_rules! ring_set {
+        ($($n:ident($($a:ident: $t:ty),*);)*) => { $(t.$n = Some($n);)* };
+    }
+    ring_commands!(ring_set);
 }
+
+/// The commands outside passes whose ring words a primary builds while recording.
+macro_rules! ring_commands {
+    ($m:ident) => {
+        $m! {
+            CmdFillBuffer(b: VkBuffer, off: VkDeviceSize, size: VkDeviceSize, v: u32);
+            CmdUpdateBuffer(b: VkBuffer, off: VkDeviceSize, size: VkDeviceSize, p: *const c_void);
+            CmdCopyBuffer(s: VkBuffer, d: VkBuffer, n: u32, r: *const VkBufferCopy);
+            CmdCopyBuffer2(i: *const VkCopyBufferInfo2);
+            CmdCopyImage(s: VkImage, sl: VkImageLayout, d: VkImage, dl: VkImageLayout, n: u32,
+                r: *const VkImageCopy);
+            CmdCopyImage2(i: *const VkCopyImageInfo2);
+            CmdCopyBufferToImage(s: VkBuffer, d: VkImage, dl: VkImageLayout, n: u32,
+                r: *const VkBufferImageCopy);
+            CmdCopyBufferToImage2(i: *const VkCopyBufferToImageInfo2);
+            CmdCopyImageToBuffer(s: VkImage, sl: VkImageLayout, d: VkBuffer, n: u32,
+                r: *const VkBufferImageCopy);
+            CmdCopyImageToBuffer2(i: *const VkCopyImageToBufferInfo2);
+            CmdBlitImage(s: VkImage, sl: VkImageLayout, d: VkImage, dl: VkImageLayout, n: u32,
+                r: *const VkImageBlit, f: VkFilter);
+            CmdBlitImage2(i: *const VkBlitImageInfo2);
+            CmdClearColorImage(i: VkImage, l: VkImageLayout, v: *const VkClearColorValue, n: u32,
+                r: *const VkImageSubresourceRange);
+            CmdClearDepthStencilImage(i: VkImage, l: VkImageLayout,
+                v: *const VkClearDepthStencilValue, n: u32, r: *const VkImageSubresourceRange);
+            CmdSetEvent(e: VkEvent, s: VkPipelineStageFlags);
+            CmdResetEvent(e: VkEvent, s: VkPipelineStageFlags);
+            CmdSetEvent2(e: VkEvent, d: *const VkDependencyInfo);
+            CmdResetEvent2(e: VkEvent, s: VkPipelineStageFlags2);
+            CmdWaitEvents(n: u32, e: *const VkEvent, ss: VkPipelineStageFlags,
+                ds: VkPipelineStageFlags, nm: u32, m: *const VkMemoryBarrier, nb: u32,
+                b: *const VkBufferMemoryBarrier, ni: u32, i: *const VkImageMemoryBarrier);
+            CmdWaitEvents2(n: u32, e: *const VkEvent, d: *const VkDependencyInfo);
+            CmdResetQueryPool(p: VkQueryPool, first: u32, n: u32);
+            CmdWriteTimestamp(s: VkPipelineStageFlagBits, p: VkQueryPool, q: u32);
+            CmdWriteTimestamp2(s: VkPipelineStageFlags2, p: VkQueryPool, q: u32);
+            CmdCopyQueryPoolResults(p: VkQueryPool, first: u32, n: u32, b: VkBuffer,
+                off: VkDeviceSize, stride: VkDeviceSize, f: VkQueryResultFlags);
+            CmdDispatch(x: u32, y: u32, z: u32);
+            CmdDispatchIndirect(b: VkBuffer, off: VkDeviceSize);
+        }
+    };
+}
+pub(crate) use ring_commands;
+
+extern "C" {
+    static borgvk_device_entrypoints: vk_device_entrypoint_table;
+}
+
+/// Words into `a` as a stream to call; none for none.
+fn stream(a: &mut crate::arena::Arena, w: &[u32]) -> Option<(u32, u32)> {
+    if w.is_empty() {
+        return Some((0, 0));
+    }
+    let at = a.alloc(4 * w.len() as u32, 4)?;
+    a.write(at, unsafe { std::slice::from_raw_parts(w.as_ptr().cast(), 4 * w.len()) });
+    Some((at, w.len() as u32))
+}
+
+/// Records the command; on a primary outside a pass it runs now as well, its ring words kept in
+/// the command buffer's memory for the submit to call. One that needs the host runs at submit.
+macro_rules! record_ring {
+    ($($name:ident($($a:ident: $t:ty),*);)*) => {$(
+        unsafe extern "C" fn $name(cb: VkCommandBuffer, $($a: $t),*) {
+            unsafe { (vk_cmd_enqueue_device_entrypoints.$name.unwrap())(cb, $($a),*) };
+            let c = unsafe { cmd(cb.cast()) };
+            if !primary(c) {
+                return;
+            }
+            let s = if c.in_rendering || c.rec().active { None } else {
+                let arena: *mut crate::arena::Arena = c.arena();
+                let run = unsafe { borgvk_device_entrypoints.$name.unwrap() };
+                // The arena is the command buffer's; the command only appends to it.
+                crate::sim::record(unsafe { &mut *arena }, || unsafe { run(cb, $($a),*) })
+                    .and_then(|w| stream(unsafe { &mut *arena }, &w))
+            };
+            unsafe { cmd(cb.cast()) }.rec().cmds.push(s);
+        }
+    )*};
+}
+ring_commands!(record_ring);
+
+/// The stream a command built while recording, at submit; None to run it now.
+pub fn recorded(c: &mut CommandBuffer) -> Option<(u32, u32)> {
+    if c.recording() || c.vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY {
+        return None;
+    }
+    let r = c.record.as_mut()?;
+    if r.nested {
+        return None;
+    }
+    r.rcmd += 1;
+    r.cmds.get(r.rcmd - 1).copied().flatten()
+}
+
+/// Replay of a command built while recording: a call of its stream.
+macro_rules! replay_ring {
+    ($($name:ident($($a:ident: $t:ty),*);)*) => {
+        pub mod replay {
+            use super::*;
+            $(pub unsafe extern "C" fn $name(cb: VkCommandBuffer, $($a: $t),*) {
+                let c = unsafe { cmd(cb.cast()) };
+                if let Some((at, n)) = recorded(c) {
+                    let mut w = crate::cp::Words::default();
+                    w.call(at, n);
+                    if n == 0 || crate::sim::cp_push(&w.0) {
+                        return;
+                    }
+                }
+                unsafe { (borgvk_device_entrypoints.$name.unwrap())(cb, $($a),*) };
+            })*
+        }
+
+        /// The replay table's entries of commands built while recording.
+        pub fn replay_ring(t: &mut vk_device_entrypoint_table) {
+            $(t.$name = Some(replay::$name);)*
+        }
+    };
+}
+ring_commands!(replay_ring);

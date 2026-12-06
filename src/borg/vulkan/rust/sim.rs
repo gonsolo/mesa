@@ -698,8 +698,46 @@ fn finish(s: &mut Server) -> bool {
     ok
 }
 
+/// A command's ring words built while recording (record.rs), and the device memory they read.
+struct Rec {
+    words: Vec<u32>,
+    arena: *mut crate::arena::Arena,
+    failed: bool,
+}
+
+thread_local! {
+    static REC: std::cell::RefCell<Option<Rec>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `f` with what it puts into the ring collected instead, its memory from `arena`: the words,
+/// None when it needs the host at submit.
+pub fn record(arena: &mut crate::arena::Arena, f: impl FnOnce()) -> Option<Vec<u32>> {
+    let arena: *mut _ = arena;
+    REC.with(|r| *r.borrow_mut() = Some(Rec { words: Vec::new(), arena, failed: false }));
+    f();
+    let r = REC.with(|r| r.borrow_mut().take())?;
+    (!r.failed).then_some(r.words)
+}
+
+pub fn recording() -> bool {
+    REC.with(|r| r.borrow().is_some())
+}
+
+/// The host may work on memory now: the ring's commands run first. False while recording: the
+/// command then runs at submit.
+pub fn host() -> bool {
+    host_now() && {
+        cp_finish();
+        true
+    }
+}
+
 /// `f` with device memory for commands about to go into the ring, kept until it finishes.
 pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
+    if let Some(a) = REC.with(|r| r.borrow().as_ref().map(|r| r.arena)) {
+        // The command buffer's: it outlives the recording.
+        return f(unsafe { &mut *a });
+    }
     let mut a = SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem.take()
         .unwrap_or_else(|| crate::arena::Arena::new(-1));
     let r = f(&mut a);
@@ -710,6 +748,9 @@ pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
 /// The end of a submit, or a host step that reads or writes what the GPU may still be
 /// rendering: the commands the ring holds run first.
 pub fn cp_finish() {
+    if !host_now() {
+        return;
+    }
     let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     if !finish(&mut s) {
         lose("the command processor failed");
@@ -717,9 +758,22 @@ pub fn cp_finish() {
     }
 }
 
+/// While recording, marks the command for submit: false.
+fn host_now() -> bool {
+    !REC.with(|r| r.borrow_mut().as_mut().map(|r| r.failed = true).is_some())
+}
+
 /// Appends commands to the ring, to run in order with the passes; false without a command
-/// processor.
+/// processor. While recording they are collected.
 pub fn cp_push(w: &[u32]) -> bool {
+    if recording() {
+        let on = cp_on();
+        REC.with(|r| r.borrow_mut().as_mut().map(|r| match on {
+            true => r.words.extend_from_slice(w),
+            false => r.failed = true,
+        }));
+        return on;
+    }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
     let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     if !s.start(direct.as_deref()) || ring(&mut s).is_none() {

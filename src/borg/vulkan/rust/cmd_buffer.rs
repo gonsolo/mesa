@@ -117,6 +117,8 @@ pub struct Recorded {
     pub rseq: u32,           // replay: its next command
     pub cursor: usize,       // replay: its next step
     pub nested: bool,        // replay: a secondary's command, part of a live one
+    pub cmds: Vec<Option<(u32, u32)>>, // record.rs ring_commands: each one's stream, if built
+    pub rcmd: usize,                   // replay: the next of them
 }
 
 /// A step and the command it runs before; a batch's first command.
@@ -325,6 +327,9 @@ pub fn clear_state(c: &mut CommandBuffer) {
         m.run.reset();
     }
     (c.in_rendering, c.has_clear, c.dispatched) = (false, false, false);
+    if let Some(r) = c.record.as_mut() {
+        r.rcmd = 0;
+    }
     (c.load_clear, c.batch_clears) = (None, false);
     unsafe { (c.vb, c.vb_avail, c.vb_gpu, c.cs_sets, c.desc_sets) =
         (zeroed(), zeroed(), zeroed(), zeroed(), zeroed()) };

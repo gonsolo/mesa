@@ -43,7 +43,7 @@ impl Event {
     fn command(&self, set: bool) {
         let mut w = crate::cp::Words::default();
         w.write(self.gpu, set as u32);
-        if self.gpu == 0 || !crate::sim::cp_push(&w.0) {
+        if (self.gpu == 0 || !crate::sim::cp_push(&w.0)) && crate::sim::host() {
             self.store(set);
         }
     }

@@ -160,6 +160,8 @@ fn place(c: &mut CommandBuffer, mut g: Gathered) -> Option<u32> {
             let d = match t {
                 Tex::None => continue,
                 Tex::Desc(d) => *d,
+                // Converted by the host: at submit.
+                Tex::Texels(..) if crate::sim::recording() && !crate::sim::host() => return None,
                 Tex::Texels(d, data) => {
                     let ta = a.alloc(data.len() as u32, 256)?;
                     a.write(ta, data);
@@ -232,7 +234,9 @@ entrypoint! {
         if let Some(addr) = addr.filter(|_| crate::sim::cp_on()) {
             return run_on(c, [1; 3], Some(addr));
         }
-        crate::sim::cp_finish();
+        if !crate::sim::host() {
+            return;
+        }
         for d in crate::draw::indirect::<VkDispatchIndirectCommand>(buffer, offset, 1, 0) {
             dispatch(c, d.x, d.y, d.z);
         }
@@ -274,7 +278,9 @@ fn run_on(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
     let Some(gathered) = gather(c, pl) else { return };
     let bufs = gathered.bufs.clone();
     let Some(root) = place(c, gathered) else {
-        crate::sim::lose("compute: device memory is out");
+        if !crate::sim::recording() {
+            crate::sim::lose("compute: device memory is out");
+        }
         return;
     };
     let runs = runs(pl, g, root);
@@ -284,7 +290,7 @@ fn run_on(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
             crate::sim::cp_finish();
         }
         Some(true)
-    } else if indirect.is_some() {
+    } else if indirect.is_some() || !crate::sim::host() {
         None
     } else {
         crate::sim::on_gpu(|gpu| runs.iter().all(|r| run(gpu, r)))
