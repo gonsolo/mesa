@@ -124,7 +124,9 @@ fn logical_edges(prog: &[BorgInstr], spans: &[Range<usize>]) -> Vec<(usize, usiz
                 if let Some(l) = loops.last_mut().filter(|_| body) {
                     l.1 = i.srcs[0];
                 }
-                let any = prog.get(r.start + 1).is_some_and(|n| n.mnem == Op::Exany);
+                // A loop's EXANY, not a side's skip (EXANY then a uniform push).
+                let any = prog.get(r.start + 1).is_some_and(|n| n.mnem == Op::Exany)
+                    && prog.get(r.start + 2).is_none_or(|n| n.mnem != Op::Expush);
                 let repush = loops.last().is_some_and(|l| l.1 == i.srcs[0]);
                 ifs.push((!body && !any && !repush).then(|| (from.clone(), None)));
             }

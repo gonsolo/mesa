@@ -96,3 +96,99 @@ pub(crate) unsafe fn collect_cf_marks(
     }
     (jumps, repushed)
 }
+
+/// A divergent push (an `if`'s side, a loop's trip, the rest after a jump) issues its words even
+/// when no lane is on. Around a side of at least `min` words without a BARRIER: EXANY, then a
+/// uniform push of it, which branches over the side.
+pub(crate) fn skip_idle_sides(prog: &mut crate::ir::Program, min: usize) {
+    use crate::{BorgInstr, NO_DST};
+    // Per open push: where its side starts, whether it is divergent, its words, a BARRIER in it.
+    let mut open: Vec<(usize, bool, usize, bool)> = vec![];
+    let mut sides: Vec<(usize, usize)> = vec![];
+    for (k, i) in prog.instrs.iter().enumerate() {
+        match i.mnem {
+            Mnem::Op(Op::Expush) => {
+                open.push((k, i.imm == 0, 0, false));
+                continue;
+            }
+            Mnem::Op(Op::Exelse | Op::Expop) => {
+                let Some(top) = open.last_mut() else { continue };
+                if top.1 && top.2 >= min && !top.3 {
+                    sides.push((top.0, k));
+                }
+                if i.mnem == Op::Expop {
+                    open.pop();
+                } else {
+                    (top.0, top.2, top.3) = (k, 0, false);
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        let barrier = i.mnem == Op::Barrier;
+        for o in open.iter_mut() {
+            o.2 += crate::emit::emits(i.mnem) as usize;
+            o.3 |= barrier;
+        }
+    }
+    if sides.is_empty() {
+        return;
+    }
+    let mut after: crate::HashMap<usize, u32> = crate::HashMap::default();
+    for &(p, _) in &sides {
+        after.insert(p, prog.fresh());
+    }
+    let ends: std::collections::HashSet<usize> = sides.iter().map(|s| s.1).collect();
+    let mk = |mnem: Op, dst: u32, srcs: Vec<u32>, imm: u32| BorgInstr {
+        mnem: mnem.into(), dst, swz: vec![0; srcs.len()], srcs, imm };
+    let old = std::mem::take(&mut prog.instrs);
+    for (k, i) in old.into_iter().enumerate() {
+        if ends.contains(&k) {
+            prog.instrs.push(mk(Op::Expop, NO_DST, vec![], 0));
+        }
+        prog.instrs.push(i);
+        if let Some(&any) = after.get(&k) {
+            prog.instrs.push(mk(Op::Exany, any, vec![], 0));
+            prog.instrs.push(mk(Op::Expush, NO_DST, vec![any], 1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BorgInstr, NO_DST};
+
+    fn m(mnem: impl Into<Mnem>, dst: u32, srcs: &[u32], imm: u32) -> BorgInstr {
+        BorgInstr { mnem: mnem.into(), dst, srcs: srcs.to_vec(), swz: vec![0; srcs.len()], imm }
+    }
+
+    fn mnems(p: &crate::ir::Program) -> Vec<Mnem> {
+        p.instrs.iter().map(|i| i.mnem).collect()
+    }
+
+    #[test]
+    fn a_long_divergent_side_is_branched_over() {
+        let mut p = crate::ir::Program::new();
+        p.instrs = vec![m(Op::Expush, NO_DST, &[1], 0), m(Op::FaddS, 2, &[], 0),
+            m(Op::FaddS, 3, &[], 0), m(Op::Exelse, NO_DST, &[], 0), m(Op::FaddS, 4, &[], 0),
+            m(Op::Expop, NO_DST, &[], 0)];
+        skip_idle_sides(&mut p, 2);
+        assert_eq!(mnems(&p), [Op::Expush, Op::Exany, Op::Expush, Op::FaddS, Op::FaddS,
+            Op::Expop, Op::Exelse, Op::FaddS, Op::Expop].map(Mnem::from));
+        assert_eq!((p.instrs[2].imm, p.instrs[2].srcs[0]), (1, p.instrs[1].dst));
+    }
+
+    #[test]
+    fn short_uniform_and_barrier_sides_stay() {
+        let mut p = crate::ir::Program::new();
+        p.instrs = vec![m(Op::Expush, NO_DST, &[1], 0), m(Op::FaddS, 2, &[], 0),
+            m(Op::Expop, NO_DST, &[], 0), m(Op::Expush, NO_DST, &[1], 1),
+            m(Op::FaddS, 2, &[], 0), m(Op::FaddS, 2, &[], 0), m(Op::Expop, NO_DST, &[], 0),
+            m(Op::Expush, NO_DST, &[1], 0), m(Op::Barrier, NO_DST, &[], 0),
+            m(Op::FaddS, 2, &[], 0), m(Op::Expop, NO_DST, &[], 0)];
+        let before = mnems(&p);
+        skip_idle_sides(&mut p, 2);
+        assert_eq!(mnems(&p), before);
+    }
+}

@@ -1533,6 +1533,9 @@ impl Selection<'_> {
             // After the copies, so the block's last run stays as it was.
             self.prog.instrs.extend(jump);
         }
+        if self.stage == Stage::Compute {
+            crate::cf::skip_idle_sides(&mut self.prog, 16);
+        }
     }
 
     /// A phi web is a register per component: its phis read it, its other values are written
