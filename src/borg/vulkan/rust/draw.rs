@@ -220,11 +220,20 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
     Some(r)
 }
 
-/// The batch's program as a command processor stream in device memory, then the availability of
-/// the queries that end in it.
+/// The batch's program as a command processor stream in device memory, after the pass that
+/// fills its indirect draws' parameters, then the availability of the queries that end in it.
 pub(crate) fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun])
     -> Option<(u32, u32)> {
-    let mut w = crate::cp::Words(p.stream());
+    let mut w = crate::cp::Words(Vec::new());
+    if !p.prepare.is_empty() {
+        let pushes: Vec<Vec<u32>> = p.prepare.iter().map(|k| k.to_vec()).collect();
+        let Some(pre) = crate::meta::free_stream(a, crate::meta::Kind::Indirect, &pushes) else {
+            crate::sim::lose("the indirect draws' parameters cannot be filled");
+            return None;
+        };
+        w.0 = pre;
+    }
+    w.0.extend(p.stream());
     for o in occ.iter().filter(|o| o.end) {
         w.write(unsafe { &*o.pool }.avail(o.query)?, 1);
     }
@@ -311,6 +320,7 @@ struct Params {
     first_instance: u32,
     viewport: Option<[f32; 6]>, // dynamic state, if set
     scissor: Option<[u32; 4]>,  // x0, y0, x1, y1
+    indirect: Option<u32>,      // the command's address: the GPU reads the counts
 }
 
 fn fetch(f: VkFormat) -> Result<Fetch, Reject> {
@@ -342,6 +352,7 @@ struct Ctx<'a> {
     table: u32,
     /// The binding table's entries for the vertex buffers a pulling vertex shader reads.
     vb_entries: Vec<(u32, [u32; 2])>,
+    draw_words: u32, // a point's or line's BORG_DRAW_FIRST word
 }
 
 /// A binding's entry in the draw's binding table: base address and offset limit (borgc reads
@@ -395,7 +406,7 @@ impl Ctx<'_> {
 
     fn validate(&mut self) -> Result<(), Reject> {
         let pl = self.pl;
-        if self.p.count == 0 || self.p.instances == 0 {
+        if self.p.indirect.is_none() && (self.p.count == 0 || self.p.instances == 0) {
             return Err(Reject::Undrawable);
         }
         self.topo = match pl.topology {
@@ -409,7 +420,7 @@ impl Ctx<'_> {
         }
         self.points = pl.topology == Topology::Points;
         self.lines = matches!(pl.topology, Topology::Lines | Topology::LineStrip);
-        if self.lines && self.p.count < 2 {
+        if self.lines && self.p.count < 2 && self.p.indirect.is_none() {
             return Err(Reject::Undrawable);
         }
 
@@ -468,8 +479,8 @@ impl Ctx<'_> {
 
     fn index_range(&mut self) -> Result<(), Reject> {
         let p = self.p;
-        if p.indexed && (self.c.index_ptr.is_null()
-            || p.first.wrapping_add(p.count) as u64 * p.index_size as u64 > self.c.index_avail) {
+        if p.indexed && (self.c.index_ptr.is_null() || p.indirect.is_none()
+            && p.first.wrapping_add(p.count) as u64 * p.index_size as u64 > self.c.index_avail) {
             return Err(Reject::NoIndexBuffer);
         }
         if p.indexed && self.c.index_gpu == 0 {
@@ -635,6 +646,7 @@ impl Ctx<'_> {
                 restart as u32, (1.0 / w).to_bits(), (1.0 / h).to_bits(), w.to_bits(),
                 h.to_bits()]);
             self.c.arena().write(at, bytes_of(&words));
+            self.draw_words = at + 4 * BORG_DRAW_FIRST;
             self.vb_entries.push((BORG_DRAW_SLOT, entry(at, 4 * words.len() as u64)));
             return Ok(());
         }
@@ -867,21 +879,34 @@ impl Ctx<'_> {
     fn emit(&self) {
         let (p, pl) = (self.p, self.pl);
         let bits = self.load << 1 | (pl.push_stage as u32) << 5 | (self.points as u32) << 7;
-        let d = if self.points || self.lines {
+        // An indirect draw's counts: one vertex here, its kernel writes them before the pass.
+        let count = if p.indirect.is_some() { 1 } else { p.count };
+        let mut d = if self.points || self.lines {
             let n = match pl.topology {
+                _ if p.indirect.is_some() => 1,
                 Topology::Points => p.count * 3,
                 Topology::LineStrip => (p.count - 1) * 6,
                 _ => p.count / 2 * 6,
             };
             let words = [n, p.instances, 0, p.first_instance, 0, 0, self.ubo_base, self.table];
-            Draw { topology: 0, index_type: 0, restart: bits, words }
+            Draw { topology: 0, index_type: 0, restart: bits, words, ..Default::default() }
         } else {
             let first = if p.indexed { 0 } else { p.first };
-            let words = [p.count, p.instances,
+            let words = [count, p.instances,
                 first, p.first_instance, self.voff_out, self.idx_off, self.ubo_base, self.table];
             Draw { topology: self.topo, index_type: if p.indexed { self.index_code } else { 0 },
-                restart: pl.restart as u32 | bits, words }
+                restart: pl.restart as u32 | bits, words, ..Default::default() }
         };
+        if let Some(cmd) = p.indirect {
+            let kind = match pl.topology {
+                Topology::Points => 2,
+                Topology::Lines => 3,
+                Topology::LineStrip => 4,
+                _ => p.indexed as u32,
+            } | if (self.points || self.lines) && p.indexed { 16 } else { 0 };
+            let shift = if p.index_size == 2 { 1 } else { 2 };
+            d.indirect = Some([cmd, 0, kind, self.c.index_gpu, shift, self.draw_words, 0]);
+        }
         send_draw(&d);
     }
 
@@ -1023,6 +1048,7 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
         ubo_base: 0,
         table: 0,
         vb_entries: Vec::new(),
+        draw_words: 0,
     };
     g.validate().and_then(|_| g.index_range())?;
     g.reserve();
@@ -1182,10 +1208,29 @@ pub(crate) fn indirect<T: Copy + Default>(buffer: Option<&Buffer>,
         .collect()
 }
 
+/// The addresses of `count` commands in `buffer` when the GPU can read them: its kernel fills
+/// each draw's parameters from its command in the ring, before the pass.
+fn on_gpu(buffer: Option<&Buffer>, offset: VkDeviceSize, count: u32, stride: u32, size: usize)
+    -> Option<Vec<u32>> {
+    let b = buffer?;
+    let gpu = b.memory().map(|m| m.gpu).filter(|&g| g != 0)? as u64 + b.offset + offset;
+    let stride = if stride != 0 { stride as u64 } else { size as u64 };
+    (crate::sim::cp_on() && crate::meta::kernel(crate::meta::Kind::Indirect, 0).is_some())
+        .then(|| (0..count as u64).map(|i| u32::try_from(gpu + i * stride).ok()).collect())
+        .flatten()
+}
+
 entrypoint! {
     fn borgvk_CmdDrawIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
         offset: VkDeviceSize, count: u32, stride: u32) {
         if !crate::record::gate(c) {
+            return;
+        }
+        let size = size_of::<VkDrawIndirectCommand>();
+        if let Some(cmds) = on_gpu(buffer, offset, count, stride, size) {
+            for a in cmds {
+                sim_draw(c, Params { indirect: Some(a), ..Default::default() });
+            }
             return;
         }
         for d in indirect::<VkDrawIndirectCommand>(buffer, offset, count, stride) {
@@ -1200,6 +1245,13 @@ entrypoint! {
     fn borgvk_CmdDrawIndexedIndirect(c: &mut CommandBuffer, buffer: Option<&Buffer>,
         offset: VkDeviceSize, count: u32, stride: u32) {
         if !crate::record::gate(c) {
+            return;
+        }
+        let size = size_of::<VkDrawIndexedIndirectCommand>();
+        if let Some(cmds) = on_gpu(buffer, offset, count, stride, size) {
+            for a in cmds {
+                sim_draw(c, Params { indexed: true, indirect: Some(a), ..Default::default() });
+            }
             return;
         }
         for d in indirect::<VkDrawIndexedIndirectCommand>(buffer, offset, count, stride) {

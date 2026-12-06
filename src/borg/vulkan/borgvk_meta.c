@@ -162,3 +162,46 @@ borgvk_meta_etc2_fs(uint32_t format)
    nir_shader_alu_pass(b.shader, lower_bfe, nir_metadata_control_flow, NULL);
    return b.shader;
 }
+
+/* An indirect draw's counts from its command into the values of its parameter block (DRAW_*
+ * at bytes 8, 16, ... 48) and a point's or line's first and vertex offset draw words, at the
+ * fragment. Pushed: the command, the block, the kind (0 a draw, 1 indexed, 2 points, 3 lines,
+ * 4 a line strip; bit 4 indexed points or lines), the index buffer and its index size's shift,
+ * the draw words and the triangles the list has room for. */
+struct nir_shader *
+borgvk_meta_indirect_fs(void)
+{
+   nir_builder b = init(MESA_SHADER_FRAGMENT, "borgvk_meta_indirect");
+   nir_def *p = pushed(&b, 4, 0), *q = pushed(&b, 3, 16);
+   nir_def *blk = nir_channel(&b, p, 1), *kind = nir_channel(&b, p, 2);
+   nir_def *room = nir_channel(&b, q, 2), *zero = nir_imm_int(&b, 0);
+   nir_def *c[5];
+   for (unsigned i = 0; i < 5; i++)
+      c[i] = nir_load_global(&b, 1, 32, nir_iadd_imm(&b, nir_channel(&b, p, 0), 4 * i),
+                             .align_mul = 4);
+   nir_def *k = nir_iand_imm(&b, kind, 15);
+   nir_def *indexed =
+      nir_ior(&b, nir_ieq_imm(&b, k, 1), nir_ine_imm(&b, nir_iand_imm(&b, kind, 16), 0));
+   nir_def *last = nir_iadd_imm(&b, nir_umax(&b, c[0], nir_imm_int(&b, 1)), -1);
+   nir_def *pairs = nir_imul_imm(&b, nir_ushr_imm(&b, c[0], 1), 6);
+   nir_def *n = nir_bcsel(&b, nir_ieq_imm(&b, k, 2), nir_imul_imm(&b, c[0], 3),
+                nir_bcsel(&b, nir_ieq_imm(&b, k, 3), pairs,
+                nir_bcsel(&b, nir_ieq_imm(&b, k, 4), nir_imul_imm(&b, last, 6), c[0])));
+   n = nir_umin(&b, n, room);
+   nir_def *inst = nir_umin(&b, c[1], nir_udiv(&b, room, nir_umax(&b, n, nir_imm_int(&b, 1))));
+   nir_def *voff = nir_bcsel(&b, indexed, c[3], zero);
+   nir_def *ib = nir_iadd(&b, nir_channel(&b, p, 3), nir_ishl(&b, c[2], nir_channel(&b, q, 0)));
+   nir_def *v[6] = {
+      n, inst, nir_bcsel(&b, nir_ieq_imm(&b, k, 0), c[2], zero),
+      nir_bcsel(&b, indexed, c[4], c[3]), nir_bcsel(&b, nir_ieq_imm(&b, k, 1), voff, zero),
+      nir_bcsel(&b, nir_ieq_imm(&b, k, 1), ib, zero),
+   };
+   for (unsigned i = 0; i < 6; i++)
+      nir_store_global(&b, v[i], nir_iadd_imm(&b, blk, 8 + 8 * i), .align_mul = 4, .write_mask = 1);
+   nir_push_if(&b, nir_uge_imm(&b, k, 2));
+   nir_def *dw = nir_channel(&b, q, 1);
+   nir_store_global(&b, c[2], dw, .align_mul = 4, .write_mask = 1);
+   nir_store_global(&b, voff, nir_iadd_imm(&b, dw, 4), .align_mul = 4, .write_mask = 1);
+   nir_pop_if(&b, NULL);
+   return b.shader;
+}

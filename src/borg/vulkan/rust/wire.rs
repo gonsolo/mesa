@@ -104,13 +104,15 @@ pub fn send_vattr(slot: u32, fmt: u32, base: u32, count: u32, stride: u32, swz: 
     emit(Cmd::Vattr([slot, fmt, base, count, stride, swz]));
 }
 
-/// A draw: topology, index type, the restart, load, push-stage and point bits, and its words.
-#[derive(Clone, PartialEq, Debug)]
+/// A draw: topology, index type, the restart, load, push-stage and point bits, and its words;
+/// an indirect one's command address and the rest of its kernel's words (borgvk_meta_indirect_fs).
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Draw {
     pub topology: u32,
     pub index_type: u32,
     pub restart: u32,
     pub words: [u32; 8],
+    pub indirect: Option<[u32; 7]>,
 }
 
 pub fn send_draw(d: &Draw) {

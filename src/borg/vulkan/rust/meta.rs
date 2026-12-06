@@ -5,6 +5,7 @@
 //! (borgvk_meta.c), compiled by borgc once per variant and drawn as rectangles in a pass of
 //! their own on one level and layer of an image in device memory.
 
+use crate::arena::Arena;
 use crate::ffi::*;
 use crate::image::Image;
 use crate::list::{Batch, Cmd, Code};
@@ -23,6 +24,8 @@ pub enum Kind {
     Etc2(u32),
     /// A D24 texel between X8_D24 words and its depth plane's FP32, towards the plane if set.
     D24(bool),
+    /// An indirect draw's parameters from its command.
+    Indirect,
 }
 
 /// A kernel's vertex and fragment shader, compiled with the fragment options `opt`.
@@ -88,6 +91,7 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
             Kind::Fill => borgvk_meta_fill_fs(),
             Kind::Etc2(f) => borgvk_meta_etc2_fs(f),
             Kind::D24(to_plane) => borgvk_meta_d24_fs(to_plane),
+            Kind::Indirect => borgvk_meta_indirect_fs(),
         }
     };
     let no_flatten = matches!(kind, Kind::Etc2(_));
@@ -135,7 +139,7 @@ pub fn run(target: &Image, flush: u8, k: &Kernel, tex: Option<([u32; 16], [u32; 
         // Six vertices; the tiles keep what is outside the rectangle; pushed words at the
         // fragment stage's load base.
         b.pending.push(Cmd::Draw(Draw { topology: 0, index_type: 0, restart: 9 << 1 | 2 << 5,
-            words: [6, 1, 0, 0, 0, 0, k.spills as u32, 0] }));
+            words: [6, 1, 0, 0, 0, 0, k.spills as u32, 0], ..Default::default() }));
     }
     render(b, (wp, hp), Some(target), [w, h])
 }
@@ -153,13 +157,12 @@ fn render(mut b: Box<Batch>, size: (u32, u32), target: Option<&Image>, area: [u3
     })
 }
 
-/// Draws the rectangles with `k` in a `w` x `h` pass without attachments: its fragments load
-/// and store memory themselves. Whether it ran.
-pub fn run_free(k: &Kernel, [w, h]: [u32; 2], rects: &[Rect]) -> bool {
+/// The pass of the rectangles drawn with `k` in a `w` x `h` pass without attachments: its
+/// fragments load and store memory themselves.
+fn free_batch(k: &Kernel, [w, h]: [u32; 2], rects: &[Rect]) -> Option<Box<Batch>> {
     if !crate::hw::serves_extent(w, h, false) {
-        return false;
+        return None;
     }
-    let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
     let mut b = Batch::new();
     b.pending = vec![Cmd::Pass(0, 8), Cmd::State([0, 0, 0, 7, 0]), Cmd::Shader(0, k.code[0]),
         Cmd::Shader(1, k.code[1])];
@@ -172,9 +175,32 @@ pub fn run_free(k: &Kernel, [w, h]: [u32; 2], rects: &[Rect]) -> bool {
             (r[3] - y0) as f32, 0.0, 1.0], r));
         b.pending.push(Cmd::Push(0, push.clone()));
         b.pending.push(Cmd::Draw(Draw { topology: 0, index_type: 0, restart: 2 << 5,
-            words: [6, 1, 0, 0, 0, 0, k.spills as u32, 0] }));
+            words: [6, 1, 0, 0, 0, 0, k.spills as u32, 0], ..Default::default() }));
     }
-    render(b, (wp, hp), None, [w, h])
+    Some(b)
+}
+
+/// Draws the rectangles with `k` in a `w` x `h` pass without attachments. Whether it ran.
+pub fn run_free(k: &Kernel, [w, h]: [u32; 2], rects: &[Rect]) -> bool {
+    let size = ((w + 3) & !3, (h + 3) & !3);
+    free_batch(k, [w, h], rects).is_some_and(|b| render(b, size, None, [w, h]))
+}
+
+/// The command processor words of a pass of `kind`'s kernel without attachments, in `a`: a
+/// fragment each for `pushes`, its pushed words.
+pub fn free_stream(a: &mut Arena, kind: Kind, pushes: &[Vec<u32>]) -> Option<Vec<u32>> {
+    const ROW: u32 = 64;
+    let k = kernel(kind, 0)?;
+    let n = pushes.len() as u32;
+    let (w, h) = (n.min(ROW), n.div_ceil(ROW));
+    let rects: Vec<Rect> = pushes.iter().zip(0..).map(|(p, i)| {
+        let (x, y) = (i % ROW, i / ROW);
+        ([x, y, x + 1, y + 1], p.clone())
+    }).collect();
+    let mut b = free_batch(&k, [w, h], &rects)?;
+    b.build(Some(((w + 3) & !3, (h + 3) & !3)), std::ptr::null(), a);
+    let (Some(prog), _) = b.end(a) else { return None };
+    (prog.ok && !prog.write_mem(None)).then(|| prog.stream())
 }
 
 #[cfg(test)]
@@ -188,7 +214,8 @@ mod tests {
             Kind::Etc2(VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK),
             Kind::Etc2(VK_FORMAT_EAC_R11G11_SNORM_BLOCK),
             Kind::Blit { is3d: false, out: nir_type_float32 as u32, lo: [0; 4], hi: [0; 4] },
-            Kind::Blit { is3d: true, out: nir_type_uint32 as u32, lo: [0; 4], hi: [255; 4] }] {
+            Kind::Blit { is3d: true, out: nir_type_uint32 as u32, lo: [0; 4], hi: [255; 4] },
+            Kind::Indirect] {
             let k = kernel(kind, 0).unwrap();
             assert!(k.code.iter().all(|c| c.n > 0));
         }

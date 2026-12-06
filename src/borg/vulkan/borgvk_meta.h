@@ -21,6 +21,7 @@ struct nir_shader *borgvk_meta_blit_fs(bool is3d, uint32_t out_type, const int32
 struct nir_shader *borgvk_meta_fill_fs(void);
 struct nir_shader *borgvk_meta_etc2_fs(uint32_t format);
 struct nir_shader *borgvk_meta_d24_fs(bool to_plane);
+struct nir_shader *borgvk_meta_indirect_fs(void);
 
 #ifdef __cplusplus
 }

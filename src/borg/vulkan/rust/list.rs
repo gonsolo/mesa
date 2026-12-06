@@ -281,6 +281,8 @@ struct DrawParams {
     /// Points: the setup ROM's point path (DRAW_CFG bit 10).
     points: u32,
     vertex_offset: i32,
+    /// An indirect draw's kernel words: its parameters come from its command on the GPU.
+    indirect: Option<[u32; 7]>,
 }
 
 #[derive(Default)]
@@ -325,6 +327,8 @@ pub struct Builder {
     frag: Option<u32>,
     vertex_count: u32,
     dp: DrawParams,
+    /// The indirect draws' kernel words, for the pass that fills their parameters first.
+    prepare: Vec<[u32; 7]>,
     clear: [u16; 3],
     st: [u32; 6],
     raster_valid: bool,
@@ -373,6 +377,7 @@ impl Builder {
             frag: None,
             vertex_count: 0,
             dp: DrawParams { instance_count: 1, ..Default::default() },
+            prepare: Vec::new(),
             clear: [0; 3],
             st: [0; 6],
             raster_valid: false,
@@ -536,7 +541,7 @@ impl Builder {
         // A triangle list's indices split like its vertices: the triangle index is 16 bits.
         let isz = [0, 2, 4][dp.index_type.min(2) as usize];
         if dp.topology != 0 || isz != 0 && dp.restart != 0 || dp.instance_count > 1
-            || room == 0 || n <= room {
+            || room == 0 || n <= room || dp.indirect.is_some() {
             return self.draw_part(g);
         }
         for first in (0..n).step_by(room as usize) {
@@ -557,7 +562,9 @@ impl Builder {
             || self.frag.is_none() {
             return;
         }
-        let tris = self.vertex_count * self.dp.instance_count.max(1);
+        // An indirect draw may take the list's whole room: its kernel keeps it within.
+        let tris = if self.dp.indirect.is_some() { self.setup_room_tris(shift) }
+            else { self.vertex_count * self.dp.instance_count.max(1) };
         let l = &self.list;
         if l.n != 0 && (shift != l.shift || l.tris + tris > self.setup_room_tris(shift)
             || l.n >= BORG_LIST_ENTRY_BYTES / 8 - 1) {
@@ -694,6 +701,10 @@ impl Builder {
             [r!(root), root],
         ];
         let params = self.block(g, &pr);
+        if let Some(mut k) = self.dp.indirect {
+            (k[1], k[6]) = (params, self.setup_room_tris(shift));
+            self.prepare.push(k);
+        }
         self.list.block_of.push(self.list.state_addr - 1);
         self.list.params.push(params);
         self.list.n += 1;
@@ -946,6 +957,7 @@ impl Builder {
                     index_base: if d.index_type != 0 { w[5] } else { 0 },
                     ubo_base: w[6].saturating_sub(1),
                     table: w[7].saturating_sub(1),
+                    indirect: d.indirect,
                 };
                 self.vertex_count = w[0];
                 (self.tex_slot, self.samp_slot, self.tex_base) = (0, 0, 0);
@@ -1014,6 +1026,8 @@ pub struct Prog {
     at: u32,
     run: Vec<u32>,
     pub ok: bool,
+    /// The indirect draws' kernel words (borgvk_meta_indirect_fs).
+    pub prepare: Vec<[u32; 7]>,
 }
 
 // Shared only to be read, by the threads of the strips.
@@ -1255,7 +1269,8 @@ impl Batch {
         }
         if let (None, Some((w, h))) = (&self.lists, size) {
             let (mut b, mut g) = (Builder::new(),
-                Prog { buf: unsafe { VkBuf::new(alloc) }, at: 0, run: Vec::new(), ok: true });
+                Prog { buf: unsafe { VkBuf::new(alloc) }, at: 0, run: Vec::new(), ok: true,
+                    prepare: Vec::new() });
             b.init(&mut Out { prog: &mut g, arena: &mut *arena }, w, h);
             self.lists = Some((b, g));
         }
@@ -1276,6 +1291,7 @@ impl Batch {
             b.flush(g);
             b.clear_only(g);
             prog.end_mem();
+            prog.prepare = std::mem::take(&mut b.prepare);
             prog
         });
         (prog, self.key)
@@ -1333,7 +1349,7 @@ mod tests {
     #[test]
     fn a_program_as_command_processor_words() {
         let mut p = Prog { buf: unsafe { VkBuf::new(std::ptr::null()) }, at: 0, run: Vec::new(),
-            ok: true };
+            ok: true, prepare: Vec::new() };
         p.mem(0x100, 7);
         p.reg(r!(seq_fb_base), 5);
         p.reg(r!(render_list), 0x2000);
