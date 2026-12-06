@@ -14,7 +14,7 @@ use crate::pipeline::target_format;
 use crate::texel::{pack_clear_color, write_depth_stencil, Texel};
 use crate::texels::depth_planes;
 use crate::fmt;
-use crate::copy::{resolve_region, Region, Sub};
+use crate::copy::{Region, Sub};
 use crate::entrypoint::{entrypoint, pointee, Handle};
 use crate::ffi::*;
 use crate::vk::*;
@@ -639,7 +639,6 @@ entrypoint! {
         for i in (0..c.color_attachment_count as usize).filter(|i| stored >> i & 1 == 0) {
             let (Some(v), Some(r)) = (c.color_view(i), c.resolve_view(i)) else { continue };
             let (Some(src), Some(dst)) = (v.image(), r.image()) else { continue };
-            crate::sim::cp_finish();
             let region = Region {
                 src: layers(v, c.layer_count),
                 src_offset: at,
@@ -647,7 +646,7 @@ entrypoint! {
                 dst_offset: at,
                 extent: [ra.extent.width, ra.extent.height, 1],
             };
-            resolve_region(src, dst, &region);
+            crate::copy::resolve(src, dst, &region);
         }
         end_pass(c);
     }

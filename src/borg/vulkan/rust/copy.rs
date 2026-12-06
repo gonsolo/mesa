@@ -744,7 +744,7 @@ entrypoint! {
 }
 
 /// Averages the samples of one region into a single-sampled image.
-pub fn resolve_region(src: &Image, dst: &Image, reg: &Region) {
+fn resolve_region(src: &Image, dst: &Image, reg: &Region) {
     let (Some(st), Some(dt)) = (Texels::of(src), Texels::of(dst)) else { return };
     let (spf, dpf) = (fmt::pipe(src.vk.format), fmt::pipe(dst.vk.format));
     let samples = src.vk.samples.max(1);
@@ -791,7 +791,8 @@ fn resolve_on_gpu(src: &Image, dst: &Image, reg: &Region) -> bool {
     })
 }
 
-fn resolve(src: &Image, dst: &Image, reg: &Region) {
+/// On Borg, else on the host.
+pub fn resolve(src: &Image, dst: &Image, reg: &Region) {
     if !resolve_on_gpu(src, dst, reg) {
         resolve_region(src, dst, reg);
     }
