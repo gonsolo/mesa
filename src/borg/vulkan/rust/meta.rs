@@ -26,6 +26,8 @@ pub enum Kind {
     D24(bool),
     /// An indirect draw's parameters from its command.
     Indirect,
+    /// A query's result as vkCmdCopyQueryPoolResults writes it.
+    Query,
 }
 
 /// A kernel's vertex and fragment shader, compiled with the fragment options `opt`.
@@ -92,6 +94,7 @@ fn build(kind: Kind, opt: u32) -> Option<Kernel> {
             Kind::Etc2(f) => borgvk_meta_etc2_fs(f),
             Kind::D24(to_plane) => borgvk_meta_d24_fs(to_plane),
             Kind::Indirect => borgvk_meta_indirect_fs(),
+            Kind::Query => borgvk_meta_query_fs(),
         }
     };
     let no_flatten = matches!(kind, Kind::Etc2(_));
@@ -215,7 +218,7 @@ mod tests {
             Kind::Etc2(VK_FORMAT_EAC_R11G11_SNORM_BLOCK),
             Kind::Blit { is3d: false, out: nir_type_float32 as u32, lo: [0; 4], hi: [0; 4] },
             Kind::Blit { is3d: true, out: nir_type_uint32 as u32, lo: [0; 4], hi: [255; 4] },
-            Kind::Indirect] {
+            Kind::Indirect, Kind::Query] {
             let k = kernel(kind, 0).unwrap();
             assert!(k.code.iter().all(|c| c.n > 0));
         }

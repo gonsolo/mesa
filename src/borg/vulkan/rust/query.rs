@@ -234,43 +234,17 @@ entrypoint! {
     }
 }
 
-/// The results of `n` queries from `first` on as copy lists on the ring, each written where the
-/// host would: a value only when available or partial, then the availability.
-fn copy_on_gpu(pool: &QueryPool, first: u32, n: u32, dst: u64, stride: u64,
+/// The results of the queries `r` written at `dst`, `stride` apart, by a kernel in the ring;
+/// whether it went in.
+fn copy_on_gpu(pool: &QueryPool, r: std::ops::Range<u32>, dst: u64, stride: u64,
     flags: VkQueryResultFlags) -> bool {
-    use crate::engine::{Copy, Side};
-    let (Some(src), true) = (pool.word(first, 0), n != 0) else { return false };
-    let src = src as u64;
-    let sz = if flags & VK_QUERY_RESULT_64_BIT != 0 { 8 } else { 4 };
-    let copy = |s: u64, d: u64, h: u32| Copy { lbs: (sz as u32).trailing_zeros(),
-        src: Side::linear(s, 16, 0), dst: Side::linear(d, stride, 0), extent: [1, h, 1],
-        fill: None };
-    let avail = (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT != 0)
-        .then(|| copy(src + 8, dst + sz, n));
-    // Unless partial, each value entry takes its query's availability, 0 or 1, as its width.
-    let cond = flags & VK_QUERY_RESULT_PARTIAL_BIT == 0;
-    let values: Vec<Copy> = if cond {
-        (0..n as u64).map(|i| copy(src + 16 * i, dst + stride * i, 1)).collect()
-    } else {
-        vec![copy(src, dst, n)]
-    };
-    let entries = |c: &[Copy]| c.iter().map(Copy::entry).collect::<Option<Vec<_>>>();
-    let (Some(v), Some(a)) = (entries(&values), entries(&avail.into_iter().collect::<Vec<_>>()))
-        else { return false };
-    crate::sim::ring_arena(|arena| {
-        let Some(lv) = crate::engine::place(arena, &v) else { return false };
-        let mut pre = Vec::new();
-        if cond {
-            let patch = Copy { lbs: 1, src: Side::linear(src + 8, 16, 0),
-                dst: Side::linear(lv as u64 + 4, 64, 0), extent: [1, n, 1], fill: None };
-            let Some(p) = patch.entry() else { return false };
-            pre.push(p);
-        }
-        pre.extend(&a);
-        if pre.is_empty() {
-            return crate::engine::push(&[lv]);
-        }
-        crate::engine::place(arena, &pre).is_some_and(|la| crate::engine::push(&[la, lv]))
+    let pushes: Option<Vec<Vec<u32>>> = r.clone().zip(0..).map(|(q, i)| {
+        Some(vec![pool.word(q, 0)?, u32::try_from(dst + i * stride).ok()?, flags])
+    }).collect();
+    let Some(pushes) = pushes.filter(|p| !p.is_empty()) else { return false };
+    crate::sim::ring_arena(|a| {
+        crate::meta::free_stream(a, crate::meta::Kind::Query, &pushes)
+            .is_some_and(|w| crate::sim::cp_on() && crate::sim::cp_push(&w))
     })
 }
 
@@ -283,7 +257,7 @@ entrypoint! {
         let dst = buffer.memory().map(|m| m.gpu as u64).filter(|&g| g != 0)
             .map(|g| g + buffer.offset + offset);
         if crate::engine::enabled() && dst.is_some_and(|d|
-            copy_on_gpu(pool, r.start, r.end - r.start, d, stride, flags)) {
+            copy_on_gpu(pool, r.clone(), d, stride, flags)) {
             return;
         }
         crate::sim::cp_finish();

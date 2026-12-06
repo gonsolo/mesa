@@ -205,3 +205,39 @@ borgvk_meta_indirect_fs(void)
    nir_pop_if(&b, NULL);
    return b.shader;
 }
+
+/* A query's result as vkCmdCopyQueryPoolResults writes it, at the fragment. Pushed: the query's
+ * words (result low, high, availability), where it goes and the flags (VkQueryResultFlags): the
+ * value only when available or partial, 32 bits saturated, then the availability. */
+struct nir_shader *
+borgvk_meta_query_fs(void)
+{
+   nir_builder b = init(MESA_SHADER_FRAGMENT, "borgvk_meta_query");
+   nir_def *p = pushed(&b, 3, 0), *dst = nir_channel(&b, p, 1), *flags = nir_channel(&b, p, 2);
+   nir_def *w[3];
+   for (unsigned i = 0; i < 3; i++)
+      w[i] = nir_load_global(&b, 1, 32, nir_iadd_imm(&b, nir_channel(&b, p, 0), 4 * i),
+                             .align_mul = 4);
+   nir_def *wide = nir_ine_imm(&b, nir_iand_imm(&b, flags, VK_QUERY_RESULT_64_BIT), 0);
+   nir_def *avail = nir_ine_imm(&b, w[2], 0);
+   nir_def *value = nir_ior(&b, avail,
+      nir_ine_imm(&b, nir_iand_imm(&b, flags, VK_QUERY_RESULT_PARTIAL_BIT), 0));
+   nir_def *lo = nir_bcsel(&b, nir_ior(&b, wide, nir_ieq_imm(&b, w[1], 0)), w[0],
+                           nir_imm_int(&b, -1));
+   nir_push_if(&b, value);
+   nir_store_global(&b, lo, dst, .align_mul = 4, .write_mask = 1);
+   nir_push_if(&b, wide);
+   nir_store_global(&b, w[1], nir_iadd_imm(&b, dst, 4), .align_mul = 4, .write_mask = 1);
+   nir_pop_if(&b, NULL);
+   nir_pop_if(&b, NULL);
+   nir_push_if(&b, nir_ine_imm(&b, nir_iand_imm(&b, flags,
+                                                VK_QUERY_RESULT_WITH_AVAILABILITY_BIT), 0));
+   nir_def *at = nir_iadd(&b, dst, nir_bcsel(&b, wide, nir_imm_int(&b, 8), nir_imm_int(&b, 4)));
+   nir_store_global(&b, nir_b2i32(&b, avail), at, .align_mul = 4, .write_mask = 1);
+   nir_push_if(&b, wide);
+   nir_store_global(&b, nir_imm_int(&b, 0), nir_iadd_imm(&b, at, 4), .align_mul = 4,
+                    .write_mask = 1);
+   nir_pop_if(&b, NULL);
+   nir_pop_if(&b, NULL);
+   return b.shader;
+}
