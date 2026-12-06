@@ -177,16 +177,18 @@ impl ShaderState {
         self.prog.instrs = prog;
     }
 
-    /// A slot's address: the base and an immediate, or past the immediate's reach a register.
+    /// A slot's address: the base and an immediate, or past the immediate's reach the base plus
+    /// the upper bits (LUI) and the low 12 bits as the immediate.
     fn slot_addr(&mut self, out: &mut Vec<BorgInstr>, slot: u32) -> (u32, u32) {
         let base = self.spill.base.unwrap();
         if slot < 2048 {
             return (base, slot);
         }
-        let k = self.materialize(out, slot);
+        let hi = slot.wrapping_add(0x800) & !0xFFF;
+        let k = self.materialize(out, hi);
         let a = self.op(out, Op::Add, &[base, k]);
         self.spill.exempt.insert(k);
-        (a, 0)
+        (a, slot.wrapping_sub(hi) & 0xFFF)
     }
 
     fn reload(&mut self, out: &mut Vec<BorgInstr>, slot: u32) -> u32 {
