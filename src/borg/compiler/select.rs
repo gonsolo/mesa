@@ -873,8 +873,8 @@ impl Selection<'_> {
     /// A blend's read of the destination: the colour attachment's current value at this pixel,
     /// decoded as its target's format (each target's in turn with several).
     unsafe fn dst_read(&mut self, intr: &nir_intrinsic_instr) {
-        let k = (intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F).saturating_sub(4)
-            .min(3) as usize;
+        let k = ((intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F).saturating_sub(4)
+            + self.scalar_const(intr.get_src(0).as_def().index).unwrap_or(0)).min(3) as usize;
         let flags = self.flags;
         if let Some(&t) = self.frag.targets.get(k).filter(|_| flags.multi_target()) {
             self.flags = t;
@@ -964,7 +964,9 @@ impl Selection<'_> {
                 }).collect();
                 self.sel.vec_map.insert(intr.def.index, comps);
             }
-            _ => eprintln!("borgc: ERROR blending on this attachment format is not implemented"),
+            _ => eprintln!("borgc: ERROR blending on this attachment format is not implemented \
+                (flags {:#x}, target {k}, options {:#x})", self.flags.0,
+                self.frag.targets.iter().map(|t| t.0).fold(0, |a, t| a ^ t)),
         }
     }
 
@@ -1347,7 +1349,11 @@ impl Selection<'_> {
 
     /// An output store: position, varyings, colour targets.
     unsafe fn store_output(&mut self, intr: &nir_intrinsic_instr) {
-        let loc = intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F;
+        let mut loc = intr.get_const_index(NIR_INTRINSIC_IO_SEMANTICS) & 0x7F;
+        // An element of a colour output array: its own target.
+        if self.stage == Stage::Fragment && loc >= 4 {
+            loc += self.scalar_const(intr.get_src(1).as_def().index).unwrap_or(0);
+        }
         let src = intr.get_src(0).as_def().index;
         let ncomp = intr.get_src(0).num_components() as usize;
         self.output_consts(src, ncomp);
