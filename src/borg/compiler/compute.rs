@@ -290,10 +290,8 @@ impl Selection<'_> {
         let s = alu.srcs_as_slice();
         let a = resolve_vm(&self.sel.vec_map, s[0].src.as_def().index, s[0].swizzle[0]);
         let b = resolve_vm(&self.sel.vec_map, s[1].src.as_def().index, s[1].swizzle[0]);
-        let d = self.prog.fsub(b, a);
-        let lt = self.fstep((d, 0));
-        let v = if alu.op == nir_op_fmin { self.select((lt, 0), a, b) }
-            else { self.select((lt, 0), b, a) };
+        let op = if alu.op == nir_op_fmin { Op::FminS } else { Op::FmaxS };
+        let v = self.prog.opc(op, &[a, b]);
         self.sel.vec_map.insert(alu.def.index, vec![(v, 0)]);
     }
 
