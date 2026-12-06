@@ -217,7 +217,7 @@ impl LoadClear {
         let ms = color.or(z).or(s).is_some_and(|i| i.vk.samples == 4);
         let flags = z.is_some() as u8 | (s.is_some() as u8) << 1 | (d32 as u8) << 2
             | (color.is_none() as u8) << 3 | (ms as u8) << 4;
-        let code = |i: &Image| target_format(i.vk.format, n != 0).map_or(0, |t| t.0);
+        let code = |i: &Image| target_format(i.vk.format).map_or(0, |t| t.0);
         let f = color.map_or(0, code);
         let mut b = Batch::new();
         b.pending = vec![Cmd::Pass(f, flags), Cmd::Place(at, pitch)];
@@ -330,7 +330,7 @@ fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
             n.plane &= [!0xff00, !0, !0xff][k];
         }
         let f = unsafe { img.as_ref() }.map(|i| i.vk.format);
-        let code = |f| target_format(f, mrt).map_or(0, |t| t.0);
+        let code = |f| target_format(f).map_or(0, |t| t.0);
         let ok = f.is_some_and(|f| if k == 0 { a.index < 4 && !(mrt && gaps)
             && color_clear(&mut n, a.index, f, code(f), &a.value) }
             else { depth_stencil_clear(&mut n, f, a.aspect, &a.value) });
@@ -566,8 +566,9 @@ fn resolve_on_store(c: &mut CommandBuffer) -> u32 {
     let only = (0..n).all(|i| res[i].is_none() || c.color_store >> i & 1 == 0);
     let ra = c.render_area;
     let img = c.rendering.color[0];
-    let in_last = c.list.is_some() && c.batch_in_place && c.batch_img == img
-        && c.batch_nextra as usize + 1 == n.max(1);
+    // A batch with staged planes renders at another pitch than the resolve's.
+    let in_last = c.list.as_ref().is_some_and(|l| l.stages.is_empty()) && c.batch_in_place
+        && c.batch_img == img && c.batch_nextra as usize + 1 == n.max(1);
     if in_last {
         let r = [0, 1, 2, 3].map(|i| res[i].unwrap_or(0));
         c.list.as_mut().unwrap().pending.push(Cmd::Resolve(r, only));

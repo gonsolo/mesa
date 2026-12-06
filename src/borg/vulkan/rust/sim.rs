@@ -187,10 +187,9 @@ fn image_backed(img: &Image, w: u32, h: u32) -> bool {
     img.backed() && e.width >= w && e.height >= h
 }
 
-/// A colour attachment's flush code, as one target of several when `mrt`.
-fn att_format(img: &Image, mrt: bool) -> u8 {
-    let f = img.vk.format;
-    crate::pipeline::target_format(f, mrt).map_or(0, |t| t.0)
+/// A colour attachment's flush code.
+fn att_format(img: &Image) -> u8 {
+    crate::pipeline::target_format(img.vk.format).map_or(0, |t| t.0)
 }
 
 /// Bytes per pixel of a flush format in the GPU's tile.
@@ -228,7 +227,7 @@ struct Plane {
 fn planes(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
     simg: Option<&Image>, area: [u32; 2]) -> Option<[Option<Plane>; 6]> {
     let (w, h) = extent(color, zimg, simg, area)?;
-    let fmt = color.map_or(0, |c| att_format(c, !extra.is_empty()));
+    let fmt = color.map_or(0, |c| att_format(c));
     let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);
     let ms = if samples == 4 { 4 } else { 1 };
     let plane = |img: &Image, p: usize| -> Option<Plane> {
@@ -251,7 +250,7 @@ fn planes(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
         at[0] = Some(plane(c, 0).filter(|_| same)?);
     }
     for (k, e) in extra.iter().enumerate() {
-        let f = att_format(e, true);
+        let f = att_format(e);
         at[3 + k] = Some(plane(e, 0).filter(|_| f != 0
             && blocksize(e.vk.format) == flush_bytes(f))?);
     }

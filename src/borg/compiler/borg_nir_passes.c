@@ -1947,6 +1947,28 @@ borg_lower_memory(struct nir_shader *nir)
    }
 }
 
+/* A B10G11R11 target's colour as its packed word, a RAW32 attachment's (zero for missing
+ * components). */
+static bool
+borg_pack_r11g11b10(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const uint8_t mask = *(const uint8_t *)data;
+   if (intr->intrinsic != nir_intrinsic_store_output)
+      return false;
+   const unsigned loc = nir_intrinsic_io_semantics(intr).location;
+   const unsigned k = loc == FRAG_RESULT_COLOR ? 0 : loc - FRAG_RESULT_DATA0;
+   if ((loc != FRAG_RESULT_COLOR && (loc < FRAG_RESULT_DATA0 || k > 3)) || !(mask >> k & 1) ||
+       nir_intrinsic_component(intr) != 0)
+      return false;
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def *v = nir_pad_vector_imm_int(b, intr->src[0].ssa, 0, 4);
+   nir_def *w = nir_format_pack_11f11f10f(b, nir_trim_vector(b, v, 3));
+   nir_src_rewrite(&intr->src[0], w);
+   nir_intrinsic_set_write_mask(intr, 1);
+   nir_intrinsic_set_src_type(intr, nir_type_uint32);
+   return true;
+}
+
 /* Varyings by location, vertex pulling, flat inputs and blending. */
 static void
 borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend,
@@ -1972,6 +1994,9 @@ borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend,
    if (flat_slots)
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_flat_input, nir_metadata_control_flow,
                &flat_slots);
+   if (opts->pack_r11g11b10 && nir->info.stage == MESA_SHADER_FRAGMENT)
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_pack_r11g11b10,
+               nir_metadata_control_flow, (void *)&opts->pack_r11g11b10);
    if (blend && nir->info.stage == MESA_SHADER_FRAGMENT) {
       NIR_PASS(_, nir, nir_lower_blend, &blend->opts);
       NIR_PASS(_, nir, nir_shader_lower_instructions, borg_blend_const_filter,

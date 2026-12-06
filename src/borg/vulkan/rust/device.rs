@@ -34,7 +34,7 @@ pub struct Device {
 
 /// The lowering options of a compile with none set.
 pub const NO_LOWER_OPTS: borg_lower_opts = borg_lower_opts { vertex_pull: null(),
-    front_always: false, vertex_remat: false, no_flatten: false };
+    front_always: false, vertex_remat: false, no_flatten: false, pack_r11g11b10: 0 };
 
 /// What pipeline creation compiles into, and draws and submits upload from.
 pub struct Scratch {

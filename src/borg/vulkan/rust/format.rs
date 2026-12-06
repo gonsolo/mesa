@@ -199,6 +199,8 @@ pub fn flush_format(f: VkFormat) -> u8 {
     }
     match f {
         VK_FORMAT_R8_UNORM => 5,
+        // Packed by the fragment shader (borg_pack_r11g11b10).
+        VK_FORMAT_B10G11R11_UFLOAT_PACK32 => 3,
         VK_FORMAT_R8G8B8A8_UNORM => 1,
         VK_FORMAT_B8G8R8A8_UNORM => 2,
         _ if half1(f) => 4,

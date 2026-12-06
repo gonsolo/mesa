@@ -160,16 +160,11 @@ fn vertex_pull(vi: Option<&VkPipelineVertexInputStateCreateInfo>,
     Some(p)
 }
 
-/// A colour target, as its tile pass renders it: the flush code and fragment options. Among
-/// `several`, RGBA8 and BGRA8 UNORM render as RAW32 bytes blended by the shader, as the passes
-/// share one hardware blend state. None: a format with no flush code.
-pub fn target_format(f: VkFormat, several: bool) -> Option<(u8, u32)> {
-    let rgba8 = BORGC_FS_PACKED | 3 << BORGC_FS_PACKED_N_SHIFT | BORGC_FS_ALPHA_OUTPUT;
-    match f {
-        VK_FORMAT_R8G8B8A8_UNORM if several => Some((3, rgba8)),
-        VK_FORMAT_B8G8R8A8_UNORM if several => Some((3, rgba8 | 1 << BORGC_FS_PACKED_SWAP_SHIFT)),
-        _ => Some((crate::format::flush_format(f), frag_options(&[f], false))).filter(|t| t.0 != 0),
-    }
+/// A colour target, as its tile pass renders it: the flush code and fragment options; None for a
+/// format with no flush code. The passes share one hardware blend state, as the attachments do
+/// (no independentBlend).
+pub fn target_format(f: VkFormat) -> Option<(u8, u32)> {
+    Some((crate::format::flush_format(f), frag_options(&[f], false))).filter(|t| t.0 != 0)
 }
 
 /// Two to four colour locations drawn by one fragment shader, a tile pass for each that has an
@@ -178,11 +173,9 @@ fn targets(formats: &[VkFormat]) -> Option<[u32; 4]> {
     if !(2..=4).contains(&formats.len()) {
         return None;
     }
-    let several = formats.iter().filter(|&&f| f != VK_FORMAT_UNDEFINED).count() > 1;
     let mut t = [0; 4];
     for (k, &f) in formats.iter().enumerate() {
-        t[k] = if f == VK_FORMAT_UNDEFINED { BORGC_FS_TARGET_UNUSED }
-            else { target_format(f, several)?.1 };
+        t[k] = if f == VK_FORMAT_UNDEFINED { BORGC_FS_TARGET_UNUSED } else { target_format(f)?.1 };
     }
     formats.iter().any(|&f| f != VK_FORMAT_UNDEFINED).then_some(t)
 }
@@ -232,7 +225,6 @@ fn channel(func: pipe_blend_func, src_factor: pipe_blendfactor,
 fn shader_blend(cb: Option<&VkPipelineColorBlendStateCreateInfo>,
     formats: &[VkFormat]) -> Option<borg_blend> {
     let cb = cb?;
-    let several = formats.iter().filter(|&&f| f != VK_FORMAT_UNDEFINED).count() > 1;
     let pass = channel(PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_ZERO);
     let ch = |op, src, dst| unsafe { channel(vk_blend_op_to_pipe(op),
         vk_blend_factor_to_pipe(src), vk_blend_factor_to_pipe(dst)) };
@@ -240,7 +232,7 @@ fn shader_blend(cb: Option<&VkPipelineColorBlendStateCreateInfo>,
     b.opts.rt = [blend_rt(PIPE_FORMAT_NONE, 0xF, pass, pass); 8];
     let mut any = false;
     for (k, (&f, a)) in formats.iter().zip(cb.attachments()).enumerate() {
-        let hw = !several && (f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM);
+        let hw = f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM;
         let enable = a.blendEnable != 0 && !fmt::vk_is_int(f);
         if f == VK_FORMAT_UNDEFINED || hw || !enable && a.colorWriteMask & 0xF == 0xF {
             continue;
@@ -331,8 +323,11 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
     sc.blend_lower = blend.as_ref().map_or(null(), |b| b);
     sc.frag_targets = targets;
     let stages = unsafe { slice(ci.pStages, ci.stageCount) };
+    sc.lower_opts.pack_r11g11b10 = formats.iter().take(4).enumerate()
+        .fold(0, |m, (k, &f)| m | ((f == VK_FORMAT_B10G11R11_UFLOAT_PACK32) as u8) << k);
     let key = crate::stage_cache::key(sc, stages, &[vfetch, frag_opt, points as u32,
-        lines as u32, sc.frag_sample as u32, sc.frag_a2c_discard as u32], pull.as_ref());
+        lines as u32, sc.frag_sample as u32, sc.frag_a2c_discard as u32,
+        sc.lower_opts.pack_r11g11b10 as u32], pull.as_ref());
     crate::stage_cache::compiled(sc, key,
         |sc| compile_stages(dev, sc, stages, vfetch, frag_opt, points));
     sc.blend_lower = null();
@@ -390,7 +385,7 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
         (c.pViewportState, c.pMultisampleState, c.pDepthStencilState, c.pColorBlendState) =
             (null(), null(), null(), null());
     }
-    // The hardware blends the one target there is (several blend in the shader).
+    // The hardware blends RGBA8 and BGRA8 targets with the first one's state, as they all are.
     let mut cb = unsafe { c.pColorBlendState.as_ref() }.copied();
     let first = formats.iter().position(|&f| f != VK_FORMAT_UNDEFINED).unwrap_or(0) as u32;
     if let Some(cb) = cb.as_mut().filter(|cb| mrt && cb.attachmentCount > first) {
@@ -398,9 +393,6 @@ fn build_graphics(dev: &Device, sc: &mut Scratch, alloc: *const VkAllocationCall
             (unsafe { cb.pAttachments.add(first as usize) }, cb.attachmentCount - first);
     }
     (sc.blend_cfg, sc.blend_const) = blend_pack(cb.as_ref());
-    if pl.used.count_ones() > 1 {
-        sc.blend_cfg = 0xF << 27;
-    }
     sc.state_reg = state_pack(&c);
     // Only polygons are culled; lines and points are drawn as triangles.
     if points || lines {
@@ -613,9 +605,8 @@ mod tests {
     fn targets_draw_together() {
         let t = targets(&[VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8_UNORM]).unwrap();
         assert_eq!(t[1], BORGC_FS_R8_UNORM);
-        assert_eq!(target_format(VK_FORMAT_R16G16B16A16_SFLOAT, true).unwrap().0, 6);
-        assert_eq!(target_format(VK_FORMAT_B8G8R8A8_UNORM, true).unwrap().0, 3);
-        assert_eq!(target_format(VK_FORMAT_B8G8R8A8_UNORM, false).unwrap().0, 2);
+        assert_eq!(target_format(VK_FORMAT_R16G16B16A16_SFLOAT).unwrap().0, 6);
+        assert_eq!(target_format(VK_FORMAT_B8G8R8A8_UNORM).unwrap().0, 2);
         assert!(targets(&[VK_FORMAT_R8_UNORM]).is_none());
         assert_eq!(frag_options(&[VK_FORMAT_R8_UNORM; 3], true),
             BORGC_FS_MULTI_TARGET | 2 << BORGC_FS_TARGETS_SHIFT);

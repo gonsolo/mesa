@@ -602,7 +602,7 @@ impl Ctx<'_> {
             self.load = 1 | (has_z as u32) << 1 | (has_s as u32) << 2 | 8;
             if first {
                 let code = |i: *mut Image| unsafe { i.as_ref() }
-                    .and_then(|i| target_format(i.vk.format, self.nextra != 0)).map_or(0, |t| t.0);
+                    .and_then(|i| target_format(i.vk.format)).map_or(0, |t| t.0);
                 let fmt = if self.nextra != 0 { code(self.color) }
                     else { color.map_or(0, |i| flush_format(i.vk.format)) };
                 let zf = has_z.then(|| unsafe { (*r.depth).vk.format });

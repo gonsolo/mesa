@@ -94,6 +94,8 @@ struct borg_lower_opts {
    bool vertex_remat;
    /* Fragment shaders: keep every `if` as control flow (a retry for a shader that does not fit). */
    bool no_flatten;
+   /* Fragment shaders: the colour targets (bits) of B10G11R11, written as their packed word. */
+   uint8_t pack_r11g11b10;
 };
 /* A storage image or texel buffer of this format is read and written where it is, through
  * descriptor words the binding table points at: base, row pitch, slice or layer stride, width,
