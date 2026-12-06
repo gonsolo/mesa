@@ -275,6 +275,9 @@ macro_rules! ring_commands {
             CmdBlitImage(s: VkImage, sl: VkImageLayout, d: VkImage, dl: VkImageLayout, n: u32,
                 r: *const VkImageBlit, f: VkFilter);
             CmdBlitImage2(i: *const VkBlitImageInfo2);
+            CmdResolveImage(s: VkImage, sl: VkImageLayout, d: VkImage, dl: VkImageLayout, n: u32,
+                r: *const VkImageResolve);
+            CmdResolveImage2(i: *const VkResolveImageInfo2);
             CmdClearColorImage(i: VkImage, l: VkImageLayout, v: *const VkClearColorValue, n: u32,
                 r: *const VkImageSubresourceRange);
             CmdClearDepthStencilImage(i: VkImage, l: VkImageLayout,

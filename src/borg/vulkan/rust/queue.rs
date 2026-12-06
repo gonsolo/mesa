@@ -43,30 +43,3 @@ pub unsafe extern "C" fn borgvk_queue_submit(q: *mut vk_queue,
     }
     result
 }
-
-extern "C" {
-    static borgvk_device_entrypoints: vk_device_entrypoint_table;
-}
-
-/// Replay entries that read or write memory on the host: the work the ring holds runs first.
-macro_rules! host_steps {
-    ($($name:ident($($a:ident: $t:ty),*);)*) => {
-        $(#[allow(non_snake_case)]
-        unsafe extern "C" fn $name(cb: VkCommandBuffer, $($a: $t),*) {
-            crate::sim::cp_finish();
-            unsafe { (borgvk_device_entrypoints.$name.unwrap())(cb, $($a),*) };
-        })*
-
-        /// The replay table's host steps.
-        pub fn host_steps(t: &mut vk_device_entrypoint_table) {
-            crate::record::replay_ring(t);
-            $(t.$name = Some($name);)*
-        }
-    };
-}
-
-host_steps! {
-    CmdResolveImage(s: VkImage, sl: VkImageLayout, d: VkImage, dl: VkImageLayout, n: u32,
-        r: *const VkImageResolve);
-    CmdResolveImage2(i: *const VkResolveImageInfo2);
-}

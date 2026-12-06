@@ -308,7 +308,7 @@ entrypoint! {
 
         // Replay of a recorded queue: borgvk's own entry points, no-ops for the rest.
         let mut replay = borgvk_device_entrypoints;
-        crate::queue::host_steps(&mut replay);
+        crate::record::replay_ring(&mut replay);
         vk_device_dispatch_table_from_entrypoints(&mut d.cmd_dispatch, &replay, true);
         let cd = &mut d.cmd_dispatch;
         cd.CmdExecuteCommands = Some(crate::record::replay_execute_commands);
