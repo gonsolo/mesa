@@ -859,6 +859,8 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
         return Err(format!("{n} instructions exceed the {MAX_WORDS}-word program limit"));
     }
     cx.spill_to_fit(&forced, &mut reserved, &[], 0)?;
+    // A constant built again near its uses (remat_later) leaves its first build unread.
+    crate::opt::dce(&mut cx.prog.instrs, &cx.prog.out_roots);
     if cx.spill.slots > 0 {
         debug!("borgc[compute]: spilled {} value(s)", cx.spill.slots);
     }
