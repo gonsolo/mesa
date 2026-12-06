@@ -5,7 +5,7 @@
 use crate::Comp;
 use crate::{BorgInstr, NO_DST};
 use crate::isel::resolve_vm;
-use crate::state::{Selection, ShaderState, Stage};
+use crate::state::{Selection, ShaderState};
 use crate::Loc;
 use compiler::bindings::*;
 use compiler::nir::AsDef;
@@ -308,15 +308,6 @@ impl Selection<'_> {
         self.sel.vec_map.insert(alu.def.index, comps);
     }
 
-    fn int_eq(&mut self, a: Val, b: Val) -> Val {
-        if let (Val::K(x), Val::K(y)) = (a, b) {
-            return Val::K((x == y) as u32);
-        }
-        let (a, b) = (self.vreg(a), self.vreg(b));
-        let r = self.iseq(a, b);
-        Val::R(r.0, r.1)
-    }
-
     fn int(&mut self, mnem: Op, a: Val, b: Val) -> Val {
         match (mnem, a, b) {
             (_, Val::K(x), Val::K(y)) => Val::K(match mnem {
@@ -333,89 +324,32 @@ impl Selection<'_> {
         }
     }
 
-    /// An integer that orders like the float, with -0 equal to +0, whether it is NaN, and
-    /// whether a NaN key can lie below or above every number's key.
-    unsafe fn float_key(&mut self, s: &nir_alu_src) -> (Val, Val, bool, bool) {
-        let d = s.src.as_def();
-        if let Some(&b) = self.sel.nir.consts.get(&d.index).filter(|_| d.num_components == 1) {
-            let m = b & 0x7fff_ffff;
-            let nan = m > 0x7f80_0000;
-            return (Val::K(if b >> 31 != 0 { m.wrapping_neg() } else { m }), Val::K(nan as u32),
-                nan, nan);
-        }
-        let x = resolve_vm(&self.sel.vec_map, d.index, s.swizzle[0]);
-        let (x, inf) = (Val::R(x.0, x.1), Val::K(0x7f80_0000));
-        // Vulkan lets a vertex or fragment shader assume no NaN; compute keeps them exact.
-        let nan = |s: &mut Self, m: Val| if s.stage == Stage::Compute { s.int(Op::Slt, inf, m) }
-            else { Val::K(0) };
-        let nan_free = self.stage != Stage::Compute;
-        if d.parent_instr().as_alu().is_some_and(|p| p.op == nir_op_fabs) {
-            return (x, nan(self, x), false, !nan_free);
-        }
-        let m = self.bin(Op::And, x, Val::K(0x7fff_ffff));
-        let sign = self.bin(Op::Sra, x, Val::K(31));
-        let f = self.bin(Op::Xor, m, sign);
-        (self.bin(Op::Sub, f, sign), nan(self, m), !nan_free, !nan_free)
-    }
-
-    fn positive_const(&self, s: &nir_alu_src) -> Option<u32> {
-        let d = s.src.as_def();
-        self.sel.nir.consts.get(&d.index).filter(|_| d.num_components == 1).copied()
-            .filter(|&b| b > 0 && b < 0x7f80_0000)
-    }
-
-    /// A float's raw bits as its key, for a compare against a positive constant.
-    fn raw_key(&mut self, s: &nir_alu_src) -> (Val, Val, bool, bool) {
-        let k = match self.positive_const(s) {
-            Some(b) => Val::K(b),
-            None => {
-                let x = resolve_vm(&self.sel.vec_map, s.src.as_def().index, s.swizzle[0]);
-                Val::R(x.0, x.1)
-            }
-        };
-        (k, Val::K(0), false, false)
-    }
-
-    /// Float compares on the bits: the FSTEP of a difference is wrong for NaN, equal infinities
-    /// and differences that flush to zero.
+    /// Float compares by FLT.S, FLE.S and FEQ.S: exact for NaN (unordered: false), -0 and +0.
     pub(crate) unsafe fn exact_compare(&mut self, alu: &nir_alu_instr) {
         let s = alu.srcs_as_slice();
-        let same = s[0].src.as_def().index == s[1].src.as_def().index
-            && s[0].swizzle[0] == s[1].swizzle[0];
-        // Without NaN, a float orders against a positive constant as its raw bits do as a signed
-        // word: a negative float, -0 among them, has the sign bit set.
-        let raw = self.stage != Stage::Compute && !same
-            && self.positive_const(&s[0]).is_some() != self.positive_const(&s[1]).is_some();
-        let (ka, na, alo, ahi) = if raw { self.raw_key(&s[0]) } else { self.float_key(&s[0]) };
-        let (kb, nb, blo, bhi) = if same { (ka, na, alo, ahi) } else if raw { self.raw_key(&s[1]) }
-            else { self.float_key(&s[1]) };
-        let unord = self.int(Op::Or, na, nb);
-        let ord = self.int(Op::Xor, unord, Val::K(1));
-        // NaN keys lie outside the numbers' keys: a NaN where it already makes the compare false
-        // needs no mask.
-        let eq_ord = if !(alo || ahi) || !(blo || bhi) { Val::K(1) } else { ord };
-        let lt_ord = if !alo && !bhi { Val::K(1) } else { ord };
-        let ge_ord = if !ahi && !blo { Val::K(1) } else { ord };
-        let r = match alu.op {
-            nir_op_flt | nir_op_slt => {
-                let lt = self.int(Op::Slt, ka, kb);
-                self.int(Op::And, lt, lt_ord)
-            }
-            nir_op_fge | nir_op_sge => {
-                let lt = self.int(Op::Slt, ka, kb);
-                let ge = self.int(Op::Xor, lt, Val::K(1));
-                self.int(Op::And, ge, ge_ord)
-            }
-            nir_op_feq | nir_op_seq => {
-                let eq = if same { Val::K(1) } else { self.int_eq(ka, kb) };
-                self.int(Op::And, eq, eq_ord)
-            }
-            _ => {
-                let eq = if same { Val::K(1) } else { self.int_eq(ka, kb) };
-                let eq = self.int(Op::And, eq, eq_ord);
-                self.int(Op::Xor, eq, Val::K(1))
+        let val = |cx: &mut Self, s: &nir_alu_src| {
+            let d = s.src.as_def();
+            match cx.sel.nir.consts.get(&d.index).filter(|_| d.num_components == 1) {
+                Some(&b) => cx.vreg(Val::K(b)),
+                None => resolve_vm(&cx.sel.vec_map, d.index, s.swizzle[0]),
             }
         };
+        let (a, b) = (val(self, &s[0]), val(self, &s[1]));
+        let r = match alu.op {
+            nir_op_flt | nir_op_slt => self.prog.opc(Op::FltS, &[a, b]),
+            nir_op_fge | nir_op_sge => self.prog.opc(Op::FleS, &[b, a]),
+            nir_op_feq | nir_op_seq => self.prog.opc(Op::FeqS, &[a, b]),
+            _ => {
+                let eq = self.prog.opc(Op::FeqS, &[a, b]);
+                let ne = self.int(Op::Xor, Val::R(eq, 0), Val::K(1));
+                return self.compare_result(alu, ne);
+            }
+        };
+        self.compare_result(alu, Val::R(r, 0));
+    }
+
+    /// A compare's 0 or 1 as the float NIR expects, its integer kept for selects and branches.
+    unsafe fn compare_result(&mut self, alu: &nir_alu_instr, r: Val) {
         match r {
             Val::K(b) => self.set(alu.def.index,
                 &[Val::K(if b != 0 { 1.0f32.to_bits() } else { 0 })]),
