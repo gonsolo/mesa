@@ -252,9 +252,72 @@ impl Ring {
             return None;
         }
         crate::sim::lose(&format!("the command processor stopped: {st:#x}"));
+        self.abandon(g);
+        Some(false)
+    }
+
+    /// Drops the kicked commands: the CP restarts on an empty ring.
+    pub fn abandon(&mut self, g: &mut dyn Gpu) {
         g.reg(r!(cp_base), self.gpu);
         self.tail = 0;
-        Some(false)
+    }
+
+    /// For a stall's log: the CP's and the units' registers and counters, the ring around
+    /// CP_HEAD and the stream its command calls, as the board holds them, and their words the
+    /// board holds differently from the host.
+    pub fn snapshot(&self, d: &mut crate::dev::Dev) -> String {
+        let names = ["status", "irq_status", "cp_head", "cp_tail", "cp_base", "cp_end",
+            "cp_fence_addr", "seq_trigger", "compute_ctrl", "copy_list", "render_list",
+            "fb_origin", "seq_tiles_per_row", "seq_tile_rows", "occ_ctrl", "perf_total",
+            "perf_frag", "perf_flush", "perf_stall", "perf_dma", "timestamp_lo", "frag_pc"];
+        let offs = [r!(status), r!(irq_status), r!(cp_head), r!(cp_tail), r!(cp_base),
+            r!(cp_end), r!(cp_fence_addr), r!(seq_trigger), r!(compute_ctrl), r!(copy_list),
+            r!(render_list), r!(fb_origin), r!(seq_tiles_per_row), r!(seq_tile_rows),
+            r!(occ_ctrl), r!(perf_total), r!(perf_frag), r!(perf_flush), r!(perf_stall),
+            r!(perf_dma), r!(timestamp_lo), r!(frag_pc)];
+        let v = d.reads(&offs.map(|o| (None, o)));
+        let mut s = format!("seq {} pending {} tail {:#x};", self.seq, self.pending,
+            self.gpu + 4 * self.tail);
+        names.iter().zip(&v).for_each(|(n, v)| s += &format!(" {n} {v:#x}"));
+        let issue: Vec<_> = (0..25).map(|i| (Some([r!(perf_issue), i]), r!(perf_issue))).collect();
+        s += &format!("; perf_issue {:x?}", d.reads(&issue));
+        let mut fence = [0u8; 4];
+        d.mem_read(self.fence(), &mut fence);
+        s += &format!("; fence word {}", u32::from_le_bytes(fence));
+        // The ring from 16 words before CP_HEAD to 16 after it.
+        let head = (v[2].wrapping_sub(self.gpu) / 4).min(RING_WORDS - 1);
+        let ring: Vec<u32> = (0..32).map(|i| (head + RING_WORDS - 16 + i) % RING_WORDS).collect();
+        let mut board = vec![[0u8; 4]; 32];
+        let mut reads: Vec<_> =
+            ring.iter().zip(board.iter_mut()).map(|(&k, b)| (self.gpu + 4 * k, &mut b[..]))
+                .collect();
+        d.mem_reads(&mut reads);
+        let board: Vec<u32> = board.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        let host: Vec<u32> = ring.iter().map(|&k| unsafe { *self.map.add(k as usize) }).collect();
+        s += &format!("; ring at head-16 {board:x?}");
+        let diff: Vec<_> = (0..32).filter(|&i| board[i] != host[i]).map(|i| (i, host[i])).collect();
+        s += &format!("; host differs {diff:x?}");
+        // A CALL at CP_HEAD: its stream's commands, and its words the board holds otherwise.
+        let (h, a, n) = (board[16], board[17], board[18].min(1 << 14));
+        let host = crate::heap::get().and_then(|hp| hp.host(a)).filter(|_| h & 0xFF == CALL);
+        if let Some(p) = host {
+            let mut b = vec![0u8; 4 * n as usize];
+            d.mem_read(a, &mut b);
+            let w: Vec<u32> = b.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            let mut cmds = Vec::new();
+            let mut i = 0;
+            while i < w.len() && cmds.len() < 96 {
+                cmds.push((i, w[i] & 0xFF, w[i] >> 16));
+                i += 1 + (w[i] >> 16) as usize;
+            }
+            let bad: Vec<_> = (0..w.len())
+                .filter(|&i| unsafe { p.cast::<u32>().add(i).read_unaligned() } != w[i])
+                .take(16).collect();
+            s += &format!("; stream {a:#x} {n} words: (at, op, len) {cmds:?}; host differs at \
+                {bad:?}");
+        }
+        s
     }
 
     /// Kicks the pending commands and waits for them: false when the CP stopped on an error.

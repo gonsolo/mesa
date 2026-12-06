@@ -441,15 +441,8 @@ fn finish(s: &mut Server) -> bool {
             r.kick(d);
         });
         drop(sp);
-        // The device is free between polls: a host event the ring waits for gets through.
         let sp = Span::new(Kind::Run);
-        let ok = loop {
-            match crate::dev::with(|d| r.poll(d).or(Some(false).filter(|_| !d.ok))) {
-                Some(None) => continue,
-                Some(Some(ok)) => break ok,
-                None => break false,
-            }
-        };
+        let ok = hw_wait(&mut r);
         drop(sp);
         let _s = Span::new(Kind::Fetch);
         crate::dev::with(|d| {
@@ -467,6 +460,48 @@ fn finish(s: &mut Server) -> bool {
         a.reset();
     }
     ok
+}
+
+/// Waits for the kicked ring on the device: false when the GPU failed. The device is free
+/// between polls, so a host event the ring waits for gets through. A wait of 2^28 GPU cycles
+/// logs what the GPU does; at 2^32 (two minutes on the board) it logs it again and the device
+/// is lost.
+fn hw_wait(r: &mut crate::cp::Ring) -> bool {
+    use std::time::{Duration, Instant};
+    let (mut t0, mut checked, mut next) = (None, Instant::now(), 1u64 << 28);
+    loop {
+        match crate::dev::with(|d| r.poll(d).or(Some(false).filter(|_| !d.ok))) {
+            Some(None) => {}
+            Some(Some(ok)) => return ok,
+            None => return false,
+        }
+        if checked.elapsed() < Duration::from_secs(2) {
+            continue;
+        }
+        checked = Instant::now();
+        let Some(now) = crate::dev::with(|d| {
+            let lo = std::mem::offset_of!(borg_gpu_t, timestamp_lo) as u32;
+            let t = crate::list::Gpu::reads(d, &[(None, lo), (None, lo + 4)]);
+            (t[1] as u64) << 32 | t[0] as u64
+        }) else { continue };
+        let c = now - *t0.get_or_insert(now);
+        if c < next {
+            continue;
+        }
+        next = 1 << 32;
+        let stuck = c >= next;
+        crate::dev::with(|d| {
+            log(MESA_LOG_WARN, format!("borgvk: the ring waits for {}M cycles: {}", c >> 20,
+                r.snapshot(d)));
+            if stuck {
+                r.abandon(d);
+            }
+        });
+        if stuck {
+            lose("the command processor stalled");
+            return false;
+        }
+    }
 }
 
 /// A command's ring words built while recording (record.rs), and the device memory they read.
@@ -646,17 +681,20 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
         crate::dev::with(|d| {
             let heap = crate::heap::get();
             crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let sp = Span::new(Kind::Up);
+            let _s = Span::new(Kind::Up);
             heap.inspect(|h| h.to_board(d));
             prog.write_mem(Some(d));
-            drop(sp);
+            r.kick(d)
+        }).is_some_and(|k| {
             let sp = Span::new(Kind::Run);
-            let ok = r.finish(d);
+            let ok = !k || hw_wait(&mut r);
             drop(sp);
             let _s = Span::new(Kind::Fetch);
-            heap.inspect(|h| h.from_board(d));
-            ok && d.ok
-        }).unwrap_or(false)
+            crate::dev::with(|d| {
+                crate::heap::get().inspect(|h| h.from_board(d));
+                ok && d.ok
+            }).unwrap_or(false)
+        })
     } else {
         let mut g = Raw { s: &mut *s, regs: Vec::new(), n: 0, ok: true };
         prog.write_mem(Some(&mut g));
