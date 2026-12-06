@@ -405,7 +405,11 @@ fn walk_linear(img: &Image, mut f: impl FnMut(&Texels, (u32, u32, [u32; 3], u32)
 pub fn storage_layout(img: &Image, lvl: u32, l0: u32) -> Option<[u64; 5]> {
     let mip = |e: u32| (e >> lvl).max(1) as u64;
     let solid = img.vk.image_type == VK_IMAGE_TYPE_3D;
-    match Texels::of(img)?.kind {
+    // Only the layout: nothing is read, so the ring need not finish.
+    if !img.backed() {
+        return None;
+    }
+    match kind(img) {
         Kind::Linear(sh, b) => {
             let (off, stride) = sh.level_offset(lvl, l0, b);
             let row = stride as u64 * b.bs as u64;
