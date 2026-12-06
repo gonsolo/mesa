@@ -182,10 +182,11 @@ pub fn flush_draws(c: &mut CommandBuffer) {
         (rec.live, rec.first) = (false, rec.cur);
     } else {
         run(&r);
-        // What a batch built at submit wrote is read only while it runs.
-        crate::sim::cp_finish();
-        if let Some(m) = c.mem.as_mut() {
-            m.run.reset();
+        // What a batch built at submit wrote is read only while it runs: kept to the next
+        // replay unless it grows large.
+        if c.mem.as_ref().is_some_and(|m| m.run.large()) {
+            crate::sim::cp_finish();
+            c.mem.as_mut().unwrap().run.reset();
         }
     }
 }

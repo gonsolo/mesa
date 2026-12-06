@@ -83,6 +83,11 @@ impl Arena {
         self.cur > 0 || self.top > 0
     }
 
+    /// Past its first four blocks (480 KiB).
+    pub fn large(&self) -> bool {
+        self.cur >= 4
+    }
+
     /// `bytes` at an `align`ed GPU address; None when device memory is out.
     pub fn alloc(&mut self, bytes: u32, align: u32) -> Option<u32> {
         while let Some(b) = self.blocks.get(self.cur) {

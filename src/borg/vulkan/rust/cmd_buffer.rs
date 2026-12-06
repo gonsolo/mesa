@@ -144,13 +144,13 @@ pub enum Step {
 }
 
 impl Step {
-    pub fn run(&self, arena: &mut Arena) {
+    pub fn run(&self) {
         match self {
             Step::Run(r) => crate::draw::run(r),
             Step::Clear { view, aspect, value, rect, layer, layers } => {
                 crate::clear::clear_rect(unsafe { &**view }, *aspect, value, *rect, *layer, *layers)
             }
-            Step::Load(l) => l.run(arena),
+            Step::Load(l) => l.run(),
             Step::Avail(pool, q) => unsafe { &**pool }.make_available(*q),
         }
     }

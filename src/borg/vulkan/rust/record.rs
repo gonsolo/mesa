@@ -218,12 +218,11 @@ pub fn steps_until(c: &mut CommandBuffer, s: u32) {
         return;
     }
     crate::draw::flush_draws(c);
-    c.arena();
-    let (r, arena) = (c.record.as_mut().unwrap(), &mut c.mem.as_mut().unwrap().run);
+    let r = c.record.as_mut().unwrap();
     let p = &r.passes[r.skip.unwrap()];
     let mut cleared = false;
     while let Some(st) = p.steps.get(r.cursor).filter(|st| st.at <= s) {
-        st.step.run(arena);
+        st.step.run();
         cleared |= st.step.clears();
         r.cursor += 1;
     }

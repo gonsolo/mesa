@@ -8,9 +8,8 @@ use crate::clear::{clear_rect, quantize16};
 use crate::cmd_buffer::{CommandBuffer, Placed, Rendering, Step};
 use crate::format::{depth_is_d32, flush_format, FLUSH_SRGB};
 use crate::hw::serves_extent;
-use crate::arena::Arena;
 use crate::list::{fp16_of_byte, fp16_of_srgb, Batch, Cmd, TileClear};
-use crate::sim::{extent, placement, run_pass};
+use crate::sim::{extent, placement};
 use crate::texel::{pack_clear_color, write_depth_stencil, Texel};
 use crate::texels::depth_planes;
 use crate::fmt;
@@ -108,12 +107,25 @@ pub fn at_level(img: &Image, level: u32, layer: u32, format: VkFormat) -> Option
 /// A load op's clear: on Borg where that pays, else on the CPU.
 fn load_clear(c: &mut CommandBuffer, view: &vk_image_view, aspect: VkImageAspectFlags,
     value: &VkClearValue, layers: u32) {
-    crate::sim::cp_finish();
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
     let area = c.render_area;
-    if !crate::clear::on_gpu(view, aspect, value, area, 0, layers, alloc, c.arena()) {
+    if !crate::clear::on_gpu(view, aspect, value, area, 0, layers, alloc) {
         clear_rect(view, aspect, value, c.render_area, 0, layers);
     }
+}
+
+/// The batch as a pass in the ring after the commands it holds; nothing waits for it.
+pub fn ring_pass(mut b: Box<Batch>, alloc: *const VkAllocationCallbacks, color: Option<&Image>,
+    z: Option<&Image>, s: Option<&Image>, [w, h]: [u32; 2]) -> bool {
+    crate::sim::ring_arena(|a| {
+        b.build(Some(((w + 3) & !3, (h + 3) & !3)), alloc, a);
+        let (Some(prog), _) = b.end(a) else { return false };
+        let Some(cp) = prog.ok.then(|| crate::draw::stream(a, &prog, &[])).flatten() else {
+            return false;
+        };
+        crate::sim::render(&prog, Some(cp), color, &[], z, s, [w, h], &[], true);
+        !crate::sim::lost()
+    })
 }
 
 /// A load op clear: the attachment's view, the aspect and the value.
@@ -136,16 +148,15 @@ pub struct LoadClear {
 
 impl LoadClear {
     /// On Borg when the cleared attachments are in device memory, else on the CPU.
-    pub fn run(&self, arena: &mut Arena) {
-        crate::sim::cp_finish();
-        if !self.on_gpu(arena) {
+    pub fn run(&self) {
+        if !self.on_gpu() {
             for a in &self.atts {
                 clear_rect(unsafe { &*a.view }, a.aspect, &a.value, self.rect, 0, 1);
             }
         }
     }
 
-    fn on_gpu(&self, arena: &mut Arena) -> bool {
+    fn on_gpu(&self) -> bool {
         let img = |k: usize| unsafe { self.images[k].as_ref() }
             .filter(|_| self.tile.aspects >> k & 1 != 0);
         let (color, z, s) = (img(0), img(1), img(2));
@@ -158,12 +169,7 @@ impl LoadClear {
         let f = color.map_or(0, |i| flush_format(i.vk.format));
         let mut b = Batch::new();
         b.pending = vec![Cmd::Pass(f, flags), Cmd::Place(at, pitch), Cmd::Clear(self.tile)];
-        b.build(Some(((w + 3) & !3, (h + 3) & !3)), self.alloc, arena);
-        let (Some(prog), _) = b.end(arena) else { return false };
-        if prog.ok {
-            run_pass(&prog, color, &[], z, s, [w, h], &[], true);
-        }
-        prog.ok
+        ring_pass(b, self.alloc, color, z, s, [w, h])
     }
 }
 
@@ -171,7 +177,7 @@ impl LoadClear {
 pub fn load_clears(c: &mut CommandBuffer) {
     let Some(lc) = c.load_clear.take() else { return };
     if !c.recording() {
-        return lc.run(c.arena());
+        return lc.run();
     }
     let r = c.rec();
     if r.active {

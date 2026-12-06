@@ -926,12 +926,6 @@ pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run_pass(prog: &Prog, color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
-    simg: Option<&Image>, area: [u32; 2], occ: &[u32], placed: bool) {
-    render(prog, None, color, extra, zimg, simg, area, occ, placed);
-}
-
 /// Renders a pass: on the command processor its stream (`cp`) or its program's words, else by
 /// replaying the program. The occlusion counts, unless the command processor added them.
 #[allow(clippy::too_many_arguments)]
