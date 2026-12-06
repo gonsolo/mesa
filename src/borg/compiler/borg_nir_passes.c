@@ -1911,7 +1911,13 @@ borg_lower_memory(struct nir_shader *nir)
             NULL);
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo,
             borg_spirv_options.ubo_addr_format);
-   /* Storage buffers (compute): load/store/atomic_ssbo intrinsics. */
+   /* Storage buffers (compute): load/store/atomic_ssbo intrinsics. A buffer the shader never
+    * writes may be read anywhere (CAN_REORDER), so a load sinks into the branch that uses it.
+    */
+   if (nir->info.stage == MESA_SHADER_COMPUTE) {
+      const nir_opt_access_options access = { .is_vulkan = true };
+      NIR_PASS(_, nir, nir_opt_access, &access);
+   }
    NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo,
             borg_spirv_options.ssbo_addr_format);
    NIR_PASS(_, nir, nir_shader_lower_instructions, borg_image_filter, borg_image_lower, NULL);
@@ -2129,8 +2135,8 @@ borg_schedule(struct nir_shader *nir, bool wide)
    NIR_PASS(_, nir, nir_shader_alu_pass, borg_u2f_small, nir_metadata_control_flow, range);
    _mesa_hash_table_destroy(range, NULL);
    NIR_PASS(_, nir, nir_opt_gcm, false);
-   NIR_PASS(_, nir, nir_opt_sink, nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
-            nir_move_comparisons | nir_move_copies | nir_move_alu);
+   NIR_PASS(_, nir, nir_opt_sink, nir_move_const_undef | nir_move_load_ubo | nir_move_load_ssbo |
+            nir_move_load_input | nir_move_comparisons | nir_move_copies | nir_move_alu);
 
    nir_foreach_function_impl(impl, nir)
       nir_index_instrs(impl);
