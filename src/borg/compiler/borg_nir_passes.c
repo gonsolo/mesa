@@ -2014,7 +2014,8 @@ borg_lower_varyings(struct nir_shader *nir, const struct borg_blend *blend,
    if (opts->pack_r11g11b10 && nir->info.stage == MESA_SHADER_FRAGMENT)
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, borg_pack_r11g11b10,
                nir_metadata_control_flow, (void *)&opts->pack_r11g11b10);
-   if (blend && nir->info.stage == MESA_SHADER_FRAGMENT) {
+   /* BORGC_NO_BLEND: the source colour unblended, the bound of a fixed blender (wrong pixels). */
+   if (blend && nir->info.stage == MESA_SHADER_FRAGMENT && !getenv("BORGC_NO_BLEND")) {
       NIR_PASS(_, nir, nir_lower_blend, &blend->opts);
       NIR_PASS(_, nir, nir_shader_lower_instructions, borg_blend_const_filter,
                borg_blend_const_lower, (void *)blend->konst);
