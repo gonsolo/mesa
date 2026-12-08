@@ -892,11 +892,17 @@ impl Selection<'_> {
             None
         };
         match desc {
-            Some((kind, layout)) if layout.iter().all(|&(_, sh, b)| sh + b <= 32) => {
-                let w = self.prog.op0(Op::Tld, vec![]);
-                let zero = self.prog.op0(Op::Sub, vec![w, w]);
+            Some((kind, layout)) if layout.iter().all(|&(_, sh, b)| sh % 32 + b <= 32) => {
+                let w0 = self.prog.op0(Op::Tld, vec![]);
+                let w1 = if layout.iter().any(|&(_, sh, _)| sh >= 32) {
+                    self.prog.op0(Mnem::Tld1, vec![])
+                } else { w0 };
+                let zero = self.prog.op0(Op::Sub, vec![w0, w0]);
                 let mut rgba: [Option<u32>; 4] = [None; 4];
                 for &(comp, sh, bits) in layout.iter() {
+                    // A RAW128 slice holds words 0-1 or 2-3: the other slice's are not resident.
+                    let w = if sh / 32 % 2 == 1 { w1 } else { w0 };
+                    let sh = sh % 32;
                     let mut f = w;
                     if sh != 0 {
                         let s = self.konst(sh);
