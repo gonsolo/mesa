@@ -142,10 +142,10 @@ fn stencil_face_pack(f: &VkStencilOpState) -> u32 {
 }
 
 /// STENCIL_CFG, STENCIL_FRONT, STENCIL_BACK, DEPTH_CFG and CULL_CFG of a pipeline. Without
-/// state: no stencil, depth LESS with writes, back faces culled. Without a depth (stencil)
-/// attachment its test is off, as Vulkan has it.
+/// state: no stencil, no depth test, back faces culled. Without a depth (stencil) attachment
+/// its test is off, as Vulkan has it.
 pub fn state_pack(ci: &VkGraphicsPipelineCreateInfo) -> [u32; 5] {
-    let mut reg = [0, 0, 0, 1 | 1 << 3, 2];
+    let mut reg = [0, 0, 0, 7, 2];
     let rs = unsafe { ci.pRasterizationState.as_ref() };
     let ri = unsafe { vk_get_pipeline_rendering_create_info(ci).as_ref() };
     let (has_z, has_s) = ri.map_or((true, true),
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn state_pack_defaults_depth_stencil_and_msaa() {
-        assert_eq!(state_pack(&Default::default()), [0, 0, 0, 1 | 1 << 3, 2]);
+        assert_eq!(state_pack(&Default::default()), [0, 0, 0, 7, 2]);
         let face = VkStencilOpState { compareOp: 7, failOp: 1, passOp: 2,
             depthFailOp: 3, compareMask: 0x1FF, writeMask: 0xAB, reference: 0xCD };
         let ds = VkPipelineDepthStencilStateCreateInfo {
