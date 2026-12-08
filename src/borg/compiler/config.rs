@@ -51,6 +51,11 @@ impl Flags {
     pub fn dst_half(self) -> bool { !self.multi_target() && self.0 & BORGC_FS_DST_HALF4 != 0 }
     pub fn packed(self) -> bool { self.0 & BORGC_FS_PACKED != 0 }
     pub fn multi_target(self) -> bool { self.0 & BORGC_FS_MULTI_TARGET != 0 }
+    /// No packing epilogue: the target's word is stored as written (R32 formats).
+    pub fn raw_word(self) -> bool {
+        self.0 & (BORGC_FS_BYTES_PACKED | BORGC_FS_R8_UNORM | BORGC_FS_ALPHA_OUTPUT | BORGC_FS_HALF
+            | BORGC_FS_PACKED | BORGC_FS_DST_HALF4 | BORGC_FS_MULTI_TARGET) == 0
+    }
     pub fn target_count(self) -> usize { ((self.0 >> BORGC_FS_TARGETS_SHIFT) & 7) as usize + 1 }
     pub fn target_unused(self) -> bool { self.0 & BORGC_FS_TARGET_UNUSED != 0 }
     pub fn half_channels(self) -> usize {
@@ -78,6 +83,8 @@ mod tests {
         assert!(Flags(1).bytes_packed() && Flags(2).r8_unorm() && Flags(4).alpha_output());
         assert!(Flags(8).half() && Flags(0x10).packed() && Flags(0x100).multi_target());
         assert!(!Flags(0).half() && !Flags(0).multi_target());
+        assert!(Flags(0).raw_word() && Flags(7 << 24).raw_word());
+        assert!(![1, 2, 4, 8, 0x10, 0x100, 0x8000].iter().any(|&w| Flags(w).raw_word()));
     }
 
     #[test]

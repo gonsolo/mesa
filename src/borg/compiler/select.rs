@@ -888,6 +888,8 @@ impl Selection<'_> {
             Some(packed_layout(self.flags))
         } else if self.flags.r8_unorm() {
             Some((0, vec![(0usize, 0u32, 8u32)]))
+        } else if self.flags.raw_word() {
+            Some((3, vec![(0usize, 0u32, 32u32)]))
         } else {
             None
         };
