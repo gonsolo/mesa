@@ -13,7 +13,7 @@ use crate::fmt;
 use crate::list::Gpu;
 use crate::memory::Buffer;
 use crate::pipeline::Pipeline;
-use crate::descriptor_set::{find_flat, DescriptorSet, NO_SET};
+use crate::descriptor_set::{find_flat, DescriptorSet, MAX_SETS, NO_SET};
 use crate::state_upload::DEFAULT_SAMPLER;
 use crate::texture_upload::{buffer_in_place, generic_texture, in_place};
 
@@ -53,7 +53,7 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Gathered> {
     let push = &mut block[PUSH_OFF / 4..][..32];
     push.copy_from_slice(&c.pc);
     let (mut descs, mut bufs) = (Vec::new(), Vec::new());
-    for si in 0..4 {
+    for si in 0..MAX_SETS {
         let Some(set) = c.cs_set(si).filter(|_| pl.set_base[si] != NO_SET) else { continue };
         let dyn_off = &c.cs_dyn_offs[si];
         let base = pl.set_base[si] as u32;
@@ -107,7 +107,7 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Gathered> {
 
 /// Each texture pair's texture and sampler.
 fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<(Tex, [u32; 4])> {
-    let sets: [Option<&DescriptorSet>; 4] = std::array::from_fn(|i| c.cs_set(i));
+    let sets: [Option<&DescriptorSet>; MAX_SETS] = std::array::from_fn(|i| c.cs_set(i));
     pl.tex_pairs[..pl.tex_npairs as usize].iter().map(|&[ft, fs]| {
         let sampler = *find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER,
             |(s, b)| s.sampler(b));

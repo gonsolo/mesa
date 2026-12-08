@@ -8,7 +8,7 @@ use crate::arena::Arena;
 use crate::cmd_buffer::CommandBuffer;
 use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash_image};
 use crate::entrypoint::{entrypoint, Handle};
-use crate::descriptor_set::{find_flat, in_layout, DescriptorSet};
+use crate::descriptor_set::{find_flat, in_layout, DescriptorSet, MAX_SETS};
 use crate::ffi::*;
 use crate::fmt;
 use crate::memory::Buffer;
@@ -67,7 +67,7 @@ entrypoint! {
         for (i, &h) in sets.iter().enumerate() {
             let si = first_set as usize + i;
             let Some(set) = (unsafe { h.get_ref() }) else { continue };
-            if si > 3 {
+            if si >= MAX_SETS {
                 continue;
             }
             let dyn_off = if cs {
@@ -522,7 +522,7 @@ impl Ctx<'_> {
         let r = self.c.rendering;
         let target = |i: *mut Image| !i.is_null()
             && (r.color.contains(&i) || i == r.depth || i == r.stencil);
-        let reads = (0..4).filter_map(|k| self.c.gfx_set(k))
+        let reads = (0..MAX_SETS).filter_map(|k| self.c.gfx_set(k))
             .any(|s| s.images.iter().any(|&i| target(i)));
         if reads && self.c.batch_draws != 0 {
             flush_draws(self.c);
@@ -856,7 +856,7 @@ impl Ctx<'_> {
     /// Descriptor k from the pipeline's pair k of flat slots, its texels after the previous one's.
     fn texture_slots(&self) {
         let pl = self.pl;
-        let sets: [Option<&DescriptorSet>; 4] = std::array::from_fn(|i| self.c.gfx_set(i));
+        let sets: [Option<&DescriptorSet>; MAX_SETS] = std::array::from_fn(|i| self.c.gfx_set(i));
         let at = |flat| find_flat(&sets, &pl.set_base, flat);
         let mut base = 0u32;
         for (k, &[ft, fs]) in pl.tex_pairs[..pl.tex_npairs as usize].iter().enumerate() {

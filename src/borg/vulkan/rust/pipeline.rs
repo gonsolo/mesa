@@ -10,6 +10,7 @@ use crate::entrypoint::{entrypoint, handle, slice, vk_error, Handle, VkError};
 use crate::ffi::*;
 use crate::vk::*;
 use crate::fmt;
+use crate::descriptor_set::MAX_SETS;
 use crate::device::{Device, Scratch};
 use crate::object::{allocate, Owned, Zeroed};
 use crate::format::{bytes_packed, half1, half2, packed_info, srgb8888};
@@ -65,7 +66,7 @@ pub struct Pipeline {
     pub push_window: bool,   // a stage reads push constants from the heap window
     pub spills: bool,        // a stage spills to the region's scratch slot
     pub push_stage: u8,      // bit per stage: loads push constants at the load base
-    pub set_base: [u8; 4],
+    pub set_base: [u8; MAX_SETS],
     // binding of the texture the draw samples (fragment, else vertex shader)
     pub tex_binding: i32,
     pub tex_pairs: [[u8; 2]; BORGVK_TEX_PAIRS], // texture and sampler slots of both stages

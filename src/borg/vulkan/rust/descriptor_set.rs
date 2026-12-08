@@ -122,17 +122,19 @@ pub fn layout_map(bindings: &[VkDescriptorSetLayoutBinding]) -> (DescMap, u64) {
 }
 
 pub const NO_SET: u8 = u8::MAX;
+/// The descriptor sets a pipeline binds (maxBoundDescriptorSets).
+pub const MAX_SETS: usize = 8;
 
 /// The bound sets the pipeline's layout has; one left bound from another layout is not.
-pub fn in_layout<'a>(sets: [Option<&'a DescriptorSet>; 4],
-    base: &[u8; 4]) -> [Option<&'a DescriptorSet>; 4] {
+pub fn in_layout<'a>(sets: [Option<&'a DescriptorSet>; MAX_SETS],
+    base: &[u8; MAX_SETS]) -> [Option<&'a DescriptorSet>; MAX_SETS] {
     std::array::from_fn(|i| sets[i].filter(|_| base[i] != NO_SET))
 }
 
 /// The bound set holding flat slot `flat` and the slot within it.
-pub fn find_flat<'a>(sets: &[Option<&'a DescriptorSet>; 4],
-    base: &[u8; 4], flat: u8) -> Option<(&'a DescriptorSet, usize)> {
-    (0..4).rev().find_map(|si| {
+pub fn find_flat<'a>(sets: &[Option<&'a DescriptorSet>; MAX_SETS],
+    base: &[u8; MAX_SETS], flat: u8) -> Option<(&'a DescriptorSet, usize)> {
+    (0..MAX_SETS).rev().find_map(|si| {
         let s = sets[si].filter(|_| base[si] != NO_SET)?;
         let b = (flat as usize).checked_sub(base[si] as usize)?;
         (b < BINDINGS && (s.map.n == 0 || b < s.map.total as usize)).then_some((s, b))
@@ -449,5 +451,21 @@ mod tests {
         let (m, _) = layout_map(&[binding(0, 70, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
             binding(1, 1, VK_DESCRIPTOR_TYPE_SAMPLER)]);
         assert_eq!((m.n, m.count[0], m.total), (1, 64, 64));
+    }
+
+    #[test]
+    fn a_fifth_set_has_slots() {
+        // vkQuake's world vertex shader reads its instances from set 4.
+        let (m, _) = layout_map(&[binding(0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)]);
+        let s: Vec<DescriptorSet> = (0..5).map(|_| {
+            let mut s: DescriptorSet = unsafe { std::mem::zeroed() };
+            s.map = m;
+            s
+        }).collect();
+        let sets: [Option<&DescriptorSet>; MAX_SETS] = std::array::from_fn(|i| s.get(i));
+        let mut base = [NO_SET; MAX_SETS];
+        (0..5).for_each(|i| base[i] = i as u8);
+        let (set, slot) = find_flat(&in_layout(sets, &base), &base, 4).unwrap();
+        assert_eq!((std::ptr::eq(set, &s[4]), slot), (true, 0));
     }
 }

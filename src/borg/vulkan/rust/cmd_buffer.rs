@@ -6,7 +6,7 @@
 
 use crate::arena::Arena;
 use crate::entrypoint::{entrypoint, handle, pointee};
-use crate::descriptor_set::DescriptorSet;
+use crate::descriptor_set::{DescriptorSet, MAX_SETS};
 use crate::draw::Run;
 use crate::ffi::*;
 use crate::image::Image;
@@ -89,10 +89,10 @@ pub struct CommandBuffer {
     pub push_hi: u32,
     pub record: Option<Box<Recorded>>, // passes built while recording
     pub dyn_off: [VkDeviceSize; BORGVK_MAX_BINDINGS as usize], // dynamic offsets of desc_set
-    pub cs_sets: [*mut DescriptorSet; 4], // the compute bind point's own sets
-    pub cs_dyn_offs: [[VkDeviceSize; BORGVK_MAX_BINDINGS as usize]; 4],
-    pub desc_sets: [*mut DescriptorSet; 4], // [0] is desc_set; dyn_offs[0] is unused (dyn_off)
-    pub dyn_offs: [[VkDeviceSize; BORGVK_MAX_BINDINGS as usize]; 4],
+    pub cs_sets: [*mut DescriptorSet; MAX_SETS], // the compute bind point's own sets
+    pub cs_dyn_offs: [[VkDeviceSize; BORGVK_MAX_BINDINGS as usize]; MAX_SETS],
+    pub desc_sets: [*mut DescriptorSet; MAX_SETS], // [0] is desc_set; dyn_offs[0] unused (dyn_off)
+    pub dyn_offs: [[VkDeviceSize; BORGVK_MAX_BINDINGS as usize]; MAX_SETS],
 }
 
 /// Device memory for lists and their data: built while recording, kept until a reset; built at
@@ -247,9 +247,10 @@ impl CommandBuffer {
     }
 
     /// The graphics sets next to the command buffer, for as long as it is borrowed.
-    pub fn split_sets(&mut self) -> ([Option<&DescriptorSet>; 4], &mut Self) {
-        let sets = [self.desc_set, self.desc_sets[1], self.desc_sets[2], self.desc_sets[3]];
-        (sets.map(|s| unsafe { s.as_ref() }), self)
+    pub fn split_sets(&mut self) -> ([Option<&DescriptorSet>; MAX_SETS], &mut Self) {
+        let sets: [_; MAX_SETS] = std::array::from_fn(|i| unsafe {
+            if i == 0 { self.desc_set } else { self.desc_sets[i] }.as_ref() });
+        (sets, self)
     }
 
     // The open pass's attachments; a view of a target lives as long as the command buffer.

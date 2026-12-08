@@ -4,6 +4,7 @@
 //! NIR passes the driver runs before borgc.
 
 use crate::compiler::{compile_layout, set_base, set_map};
+use crate::descriptor_set::MAX_SETS;
 use crate::device::Scratch;
 use crate::ffi::vk_pipeline_layout;
 use crate::types::BORGVK_TEX_PAIRS;
@@ -59,9 +60,9 @@ pub fn compact_windows(nir: &nir_shader) -> Option<Vec<u8>> {
     Some(used)
 }
 
-fn flat_slot(pl: &vk_pipeline_layout, base: &[u8; 4], set: u32,
+fn flat_slot(pl: &vk_pipeline_layout, base: &[u8; MAX_SETS], set: u32,
     binding: u32, elem: u32) -> Option<u32> {
-    if set >= pl.set_count || set >= 4 {
+    if set >= pl.set_count || set as usize >= MAX_SETS {
         return None;
     }
     let m = set_map(pl, set as usize)?;
@@ -73,7 +74,7 @@ fn flat_slot(pl: &vk_pipeline_layout, base: &[u8; 4], set: u32,
 
 /// The flat slot of a texture or sampler deref, the run-time element of an array and the slots it
 /// may reach.
-fn deref_slot(pl: &vk_pipeline_layout, base: &[u8; 4],
+fn deref_slot(pl: &vk_pipeline_layout, base: &[u8; MAX_SETS],
     src: nir_src) -> Option<(u32, Option<*mut nir_def>, u32)> {
     let d = unsafe { &*nir_src_as_deref(src) };
     let (elem, dynamic) = if d.deref_type == nir_deref_type_var {

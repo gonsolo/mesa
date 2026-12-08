@@ -4,7 +4,7 @@
 //! Shaders for pipelines: from the shader cache, or through NIR and borgc.
 
 #[cfg(borgc)]
-use crate::descriptor_set::{DescriptorSetLayout, NO_SET};
+use crate::descriptor_set::{DescriptorSetLayout, MAX_SETS, NO_SET};
 use crate::ffi::*;
 #[cfg(not(borgc))]
 use crate::device::Device;
@@ -37,14 +37,14 @@ pub fn set_map(pl: &vk_pipeline_layout, s: usize) -> Option<&DescMap> {
     Some(unsafe { &(*l.cast::<DescriptorSetLayout>()).map })
 }
 
-/// The first flat descriptor slot of each of the first four sets; NO_SET for a set the layout
+/// The first flat descriptor slot of each set; NO_SET for a set the layout
 /// lacks.
 #[cfg(borgc)]
-pub fn set_base(sc: &Scratch) -> [u8; 4] {
+pub fn set_base(sc: &Scratch) -> [u8; MAX_SETS] {
     let Some(pl) = compile_layout(sc) else {
-        return [0; 4];
+        return [0; MAX_SETS];
     };
-    let mut base = [NO_SET; 4];
+    let mut base = [NO_SET; MAX_SETS];
     let mut at = 0u32;
     for (s, b) in base.iter_mut().enumerate().take(pl.set_count as usize) {
         if let Some(m) = set_map(pl, s) {
@@ -57,8 +57,8 @@ pub fn set_base(sc: &Scratch) -> [u8; 4] {
 
 /// Without the compiler the shaders come from the cache, which numbers slots per set.
 #[cfg(not(borgc))]
-pub fn set_base(_sc: &Scratch) -> [u8; 4] {
-    [0; 4]
+pub fn set_base(_sc: &Scratch) -> [u8; MAX_SETS] {
+    [0; MAX_SETS]
 }
 
 #[cfg(not(borgc))]

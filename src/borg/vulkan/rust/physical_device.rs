@@ -413,7 +413,8 @@ fn properties() -> vk_properties {
         p.maxStorageBufferRange) = (256, 65536, 65536, u32::MAX);
     (p.maxPushConstantsSize, p.maxMemoryAllocationCount, p.maxSamplerAllocationCount) =
         (128, 4096, 4000);
-    (p.bufferImageGranularity, p.maxBoundDescriptorSets, p.maxPerStageResources) = (1, 4, 128);
+    (p.bufferImageGranularity, p.maxBoundDescriptorSets, p.maxPerStageResources) =
+        (1, crate::descriptor_set::MAX_SETS as u32, 128);
     (p.maxVertexInputAttributes, p.maxVertexInputBindings, p.maxVertexInputAttributeOffset,
         p.maxVertexInputBindingStride) = (16, 16, 2047, 2048);
     (p.maxVertexOutputComponents, p.maxFragmentInputComponents) = (64, 64);
