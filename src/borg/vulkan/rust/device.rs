@@ -343,6 +343,7 @@ entrypoint! {
         if r != VK_SUCCESS {
             return vk_error!(pdev, r).0;
         }
+        crate::sim::read_bin_tiles();
         d.drm_fd = pdev.drm_fd; // owned by the physical device
         d.queue.driver_submit = Some(borgvk_queue_submit);
         *out = VkDevice::from_object(d.keep());

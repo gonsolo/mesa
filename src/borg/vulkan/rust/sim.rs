@@ -616,6 +616,14 @@ pub fn cp_push(w: &[u32]) -> bool {
     s.ring.as_mut().is_some_and(|r| r.push(w))
 }
 
+/// Asks the device for its bin table's size.
+pub fn read_bin_tiles() {
+    let off = std::mem::offset_of!(borg_gpu_t, bin_tiles) as u32;
+    if let Some(n) = on_gpu(|g| g.read(off)).filter(|&n| n != 0) {
+        crate::list::BIN_TILES.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Whether the simulator or the device has a command processor.
 pub fn cp_on() -> bool {
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");

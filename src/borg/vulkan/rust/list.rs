@@ -7,6 +7,7 @@
 //! keeps, and a `Prog` of the renders' registers and tile windows, which a device replays at
 //! submit.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use crate::arena::{Arena, Pool};
 use crate::ffi::*;
 use crate::types::BORGVK_CDATA_SLOT;
@@ -451,11 +452,12 @@ impl Builder {
         self.setup_base = self.bin_base + tw * th * TBR_BIN_ROW_BYTES + 4 * LIST_MAX_TRIS;
     }
 
-    /// The render window in tiles: the target's width up to WINDOW_TILES, then as many rows as
-    /// the bin table holds, at most 128 (the 9-bit window coordinates).
+    /// The render window in tiles: the target's width up to the bin table's square side, then
+    /// as many rows as the table holds, at most 128 (the 9-bit window coordinates).
     fn window(&self) -> (u32, u32) {
-        let tw = (self.fb_w >> 2).min(WINDOW_TILES).max(1);
-        let th = (self.fb_h >> 2).min(WINDOW_TILES * WINDOW_TILES / tw).min(128).max(1);
+        let bins = BIN_TILES.load(Ordering::Relaxed);
+        let tw = (self.fb_w >> 2).min(bins.isqrt()).max(1);
+        let th = (self.fb_h >> 2).min(bins / tw).min(128).max(1);
         (tw, th)
     }
 
@@ -1073,7 +1075,8 @@ impl Builder {
 const MEM: u32 = 0;
 const REG: u32 = 1;
 const TILES: u32 = 2;
-const WINDOW_TILES: u32 = 64;
+/// The device's bin table, in tiles; hardware without the register has 4096.
+pub static BIN_TILES: AtomicU32 = AtomicU32::new(4096);
 /// The most triangles a list holds.
 const LIST_MAX_TRIS: u32 = 60000;
 const OCC_BEGIN: u32 = 3;
