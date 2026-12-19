@@ -61,8 +61,8 @@ pub struct Arena {
     blocks: Vec<Block>,
     cur: usize,
     top: u32,
-    /// The last data `remember`ed and its address.
-    last: Option<(Vec<u8>, u32)>,
+    /// The last two remembered pieces of data with their addresses, newest at the end.
+    last: Vec<(Vec<u8>, u32)>,
 }
 
 // The blocks belong to the arena; it is used by one thread at a time.
@@ -71,11 +71,12 @@ unsafe impl Send for Arena {}
 impl Arena {
     /// `fd`: the DRM device to allocate from without the device heap, or -1.
     pub fn new(fd: i32) -> Self {
-        Arena { fd, blocks: Vec::new(), cur: 0, top: 0, last: None }
+        Arena { fd, blocks: Vec::new(), cur: 0, top: 0, last: Vec::new() }
     }
 
     pub fn reset(&mut self) {
-        (self.cur, self.top, self.last) = (0, 0, None);
+        (self.cur, self.top) = (0, 0);
+        self.last.clear()
     }
 
     /// Whether anything was handed out since the last reset.
@@ -111,13 +112,14 @@ impl Arena {
         cur.or_else(|| self.blocks.iter().find_map(|b| b.host(gpu)))
     }
 
-    /// The address of `data` when it is what was last remembered.
+    /// The address when `data` equals one of the two last entries.
     pub fn same(&self, data: &[u8]) -> Option<u32> {
-        self.last.as_ref().filter(|(d, _)| d[..] == *data).map(|&(_, at)| at)
+        self.last.iter().rev().find(|(d, _)| d[..] == *data).map(|&(_, at)| at)
     }
 
     pub fn remember(&mut self, data: &[u8], at: u32) {
-        self.last = Some((data.to_vec(), at));
+        if self.last.len() == 2 { self.last.remove(0); }
+        self.last.push((data.to_vec(), at))
     }
 
     /// `data` at `gpu`, which the arena holds.

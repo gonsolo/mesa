@@ -679,7 +679,16 @@ impl Ctx<'_> {
         if n == 0 {
             return Ok(());
         }
-        let off = upload(self.c.arena(), bytes_of(&words[..n]))?;
+        // Draws of the same vertex buffers share their words, and so their binding table.
+        let a = self.c.arena();
+        let off = match a.same(bytes_of(&words[..n])) {
+            Some(at) => at,
+            None => {
+                let at = upload(a, bytes_of(&words[..n]))?;
+                a.remember(bytes_of(&words[..n]), at);
+                at
+            }
+        };
         self.vb_entries.push((BORG_DRAW_SLOT, entry(off, 4 * n as u64)));
         Ok(())
     }
