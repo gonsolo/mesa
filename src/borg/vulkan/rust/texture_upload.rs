@@ -222,6 +222,21 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
             f if fmt::is_srgb(fmt::pipe(f)) => VK_FORMAT_R8G8B8A8_SRGB,
             _ => d.vk.format,
         };
+        // RGB ETC2 has no alpha; its decoded copy's alpha reads one, border texels too.
+        if matches!(view.format, VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK
+            | VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK) {
+            let one = |c: &mut VkComponentSwizzle, i: u32| {
+                let r = if *c == VK_COMPONENT_SWIZZLE_IDENTITY { VK_COMPONENT_SWIZZLE_R + i }
+                    else { *c };
+                if r == VK_COMPONENT_SWIZZLE_A {
+                    *c = VK_COMPONENT_SWIZZLE_ONE;
+                }
+            };
+            one(&mut v.swizzle.r, 0);
+            one(&mut v.swizzle.g, 1);
+            one(&mut v.swizzle.b, 2);
+            one(&mut v.swizzle.a, 3);
+        }
         return in_place(&v, &d);
     }
     let gpu = img.memory()?.gpu;
