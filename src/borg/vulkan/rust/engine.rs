@@ -28,6 +28,7 @@ impl Side {
     }
 
     /// Byte `b` of texel `x, y` of slice `z`, as the engine computes it.
+    #[cfg(test)]
     pub fn at(&self, lbs: u32, [x, y, z]: [u32; 3], b: u32) -> u64 {
         let bs = 1u64 << lbs;
         let s = self.base + z as u64 * self.slice;
