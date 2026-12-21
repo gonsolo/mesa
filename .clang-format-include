@@ -9,6 +9,7 @@ src/gallium/targets/teflon/**/*
 src/gallium/frontends/teflon/**/*
 src/amd/vulkan/**/*
 src/amd/compiler/**/*
+src/borg/vulkan/**/*
 src/egl/**/*
 src/etnaviv/isa/**/*
 src/etnaviv/layout/**/*
