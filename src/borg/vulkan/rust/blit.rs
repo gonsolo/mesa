@@ -29,6 +29,11 @@ fn axis(s0: i32, s1: i32, d0: i32, d1: i32, size: u32) -> (f32, f32) {
 /// A format's range per channel, as the host's pack clamps to: integers, and normalized ones as
 /// float bits (none for other floats).
 fn range(f: VkFormat) -> ([i32; 4], [i32; 4]) {
+    if f == VK_FORMAT_R4G4_UNORM_PACK8 {
+        let (lo, hi) = (0.0f32.to_bits() as i32, 1.0f32.to_bits() as i32);
+        let (min_bits, max_bits) = (f32::MIN.to_bits() as i32, f32::MAX.to_bits() as i32);
+        return ([lo, lo, min_bits, min_bits], [hi, hi, max_bits, max_bits]);
+    }
     let pf = fmt::pipe(f);
     let Some(d) = fmt::description(pf) else { return ([0; 4], [0; 4]) };
     let ch = |c: usize| match d.swizzle[c] as usize {
