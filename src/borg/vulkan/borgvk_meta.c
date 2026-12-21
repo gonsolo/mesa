@@ -114,9 +114,18 @@ borgvk_meta_d24_fs(bool to_plane)
    nir_def *fc = nir_load_frag_coord(&b);
    nir_def *x = nir_f2u32(&b, nir_channel(&b, fc, 0)), *y = nir_f2u32(&b, nir_channel(&b, fc, 1));
    nir_def *v = nir_load_global(&b, 1, 32, side_address(&b, 0, x, y), .align_mul = 4);
-   nir_def *w = to_plane
-      ? nir_fmul_imm(&b, nir_u2f32(&b, nir_iand_imm(&b, v, 0xffffff)), 1.0 / 16777215.0)
-      : nir_iand_imm(&b, nir_f2u32(&b, nir_fmul_imm(&b, nir_fsat(&b, v), 16777215.0)), 0xffffff);
+   /* d/(2^24-1) as two exact products, back as z * 2^24 - z */
+   b.fp_math_ctrl = nir_fp_exact;
+   nir_def *w;
+   if (to_plane) {
+      nir_def *d = nir_u2f32(&b, nir_iand_imm(&b, v, 0xffffff));
+      w = nir_fadd(&b, nir_fmul_imm(&b, d, 0x1p-24), nir_fmul_imm(&b, d,
+                  0x1p-48));
+   } else {
+      nir_def* z = nir_fsat(&b, v);
+      w = nir_f2u32(&b, nir_fround_even(&b, nir_fsub(&b, nir_fmul_imm(&b, z,
+                     0x1p24), z)));
+   }
    nir_store_global(&b, w, side_address(&b, 20, x, y), .align_mul = 4, .write_mask = 1);
    return b.shader;
 }
