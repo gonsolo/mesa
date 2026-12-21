@@ -467,11 +467,11 @@ fn finish(s: &mut Server) -> bool {
 
 /// Waits for the kicked ring on the device: false when the GPU failed. The device is free
 /// between polls, so a host event the ring waits for gets through. A wait of 2^28 GPU cycles
-/// logs what the GPU does; at 2^32 (two minutes on the board) it logs it again and the device
-/// is lost.
+/// logs what the GPU does; every 2^32 it logs it again and the device is lost when cp_head,
+/// perf_total and perf_frag equal the previous sample.
 fn hw_wait(r: &mut crate::cp::Ring) -> bool {
     use std::time::{Duration, Instant};
-    let (mut t0, mut checked, mut next) = (None, Instant::now(), 1u64 << 28);
+    let (mut t0, mut checked, mut next, mut last) = (None, Instant::now(), 1u64 << 28, None);
     loop {
         match crate::dev::with(|d| r.poll(d).or(Some(false).filter(|_| !d.ok))) {
             Some(None) => {}
@@ -491,8 +491,15 @@ fn hw_wait(r: &mut crate::cp::Ring) -> bool {
         if c < next {
             continue;
         }
-        next = 1 << 32;
-        let stuck = c >= next;
+        let Some(progress) = crate::dev::with(|d| {
+            let head = std::mem::offset_of!(borg_gpu_t, cp_head) as u32;
+            let total = std::mem::offset_of!(borg_gpu_t, perf_total) as u32;
+            let frag = std::mem::offset_of!(borg_gpu_t, perf_frag) as u32;
+            crate::list::Gpu::reads(d, &[(None, head), (None, total), (None, frag)])
+        }) else { continue };
+        let stuck = last.as_ref() == Some(&progress);
+        last = Some(progress);
+        next = c + (1 << 32);
         crate::dev::with(|d| {
             log(MESA_LOG_WARN, format!("borgvk: the ring waits for {}M cycles: {}", c >> 20,
                 r.snapshot(d)));
