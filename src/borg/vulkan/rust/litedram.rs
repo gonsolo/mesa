@@ -126,11 +126,15 @@ fn errors(d: &mut Dev, module: u32, seed: u32) -> u32 {
     command(d, RDPHASE, 0, 0, CMD_CAS | CMD_CS | CMD_RDDATA);
     command(d, 0, 0, 0, CMD_RAS | CMD_WE | CMD_CS);
     let mask = 0xff << (8 * module) | 0xff << (16 + 8 * module);
-    (0..PHASES).map(|p| ((d.read(pi_rddata(p)) ^ pattern[p as usize]) & mask).count_ones()).sum()
+    (0..PHASES)
+        .map(|p| ((d.read(pi_rddata(p)) ^ pattern[p as usize]) & mask).count_ones())
+        .sum()
 }
 
 fn works(d: &mut Dev, module: u32) -> bool {
-    [0x2a2a_2a2a, 0x5470_c0de].iter().all(|&s| errors(d, module, s) == 0)
+    [0x2a2a_2a2a, 0x5470_c0de]
+        .iter()
+        .all(|&s| errors(d, module, s) == 0)
 }
 
 /// The longest run of working delays at the current bitslip: (start, length).
@@ -161,7 +165,7 @@ fn level(d: &mut Dev, module: u32) -> Option<(u32, u32)> {
     action(d, module, BITSLIP_RST);
     for bitslip in 0..BITSLIPS {
         let w = window(d, module);
-        if w.1 > best.1 .1 {
+        if w.1 > best.1.1 {
             best = (bitslip, w);
         }
         action(d, module, BITSLIP_INC);
@@ -226,11 +230,16 @@ fn memtest(d: &mut Dev) -> bool {
         d.mem_write(base, &bytes);
         let mut back = vec![0u8; bytes.len()];
         d.mem_read(base, &mut back);
-        let bad = back.chunks(4).zip(&words)
-            .filter(|(b, w)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != **w).count();
+        let bad = back
+            .chunks(4)
+            .zip(&words)
+            .filter(|(b, w)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != **w)
+            .count();
         if bad != 0 {
-            eprintln!("borgvk: DDR3 memory test at {base:#x}: {bad} of {} words wrong",
-                words.len());
+            eprintln!(
+                "borgvk: DDR3 memory test at {base:#x}: {bad} of {} words wrong",
+                words.len()
+            );
             return false;
         }
     }

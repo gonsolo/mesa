@@ -19,8 +19,9 @@ pub unsafe trait Zeroed: Sized {}
 ///
 /// # Safety
 /// `alloc` returns null or zeroed memory of the size it is given, aligned for `T`.
-pub unsafe fn allocate<'a, T: Zeroed>(alloc: impl FnOnce(usize) -> *mut c_void) ->
-    Option<&'a mut T> {
+pub unsafe fn allocate<'a, T: Zeroed>(
+    alloc: impl FnOnce(usize) -> *mut c_void,
+) -> Option<&'a mut T> {
     unsafe { alloc(size_of::<T>()).cast::<T>().as_mut() }
 }
 
@@ -79,16 +80,28 @@ impl VkBuf {
     /// # Safety
     /// `alloc` is null or outlives the buffer.
     pub unsafe fn new(alloc: *const VkAllocationCallbacks) -> Self {
-        Self { alloc, ptr: std::ptr::null_mut(), len: 0, cap: 0 }
+        Self {
+            alloc,
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        }
     }
 
     fn callbacks(&self) -> *const VkAllocationCallbacks {
-        if self.alloc.is_null() { unsafe { vk_default_allocator() } } else { self.alloc }
+        if self.alloc.is_null() {
+            unsafe { vk_default_allocator() }
+        } else {
+            self.alloc
+        }
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        if self.ptr.is_null() { &[] }
-            else { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
+        if self.ptr.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
     }
 
     /// Appends `data`; false if the allocator fails.
@@ -98,8 +111,15 @@ impl VkBuf {
         }
         if self.len + data.len() > self.cap {
             let cap = (self.cap * 2).max(self.len + data.len()).max(4096);
-            let p = unsafe { vk_realloc(self.callbacks(), self.ptr.cast(),
-                cap, 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT) };
+            let p = unsafe {
+                vk_realloc(
+                    self.callbacks(),
+                    self.ptr.cast(),
+                    cap,
+                    8,
+                    VK_SYSTEM_ALLOCATION_SCOPE_OBJECT,
+                )
+            };
             if p.is_null() {
                 return false;
             }
@@ -141,6 +161,9 @@ mod tests {
     fn vkbuf_grows() {
         let mut b = unsafe { VkBuf::new(std::ptr::null()) };
         assert!(b.extend(&[1, 2]) && b.extend(&[3; 5000]) && b.extend(&[]));
-        assert_eq!((b.as_slice().len(), b.as_slice()[..3].to_vec()), (5002, vec![1, 2, 3]));
+        assert_eq!(
+            (b.as_slice().len(), b.as_slice()[..3].to_vec()),
+            (5002, vec![1, 2, 3])
+        );
     }
 }

@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: MIT
 //! Where constants live: preset registers, or code that builds them.
 
-use crate::state::{ShaderState, Stage};
-use crate::Program;
-use crate::{BorgInstr, Loc};
 use crate::HashMap;
-use crate::opcodes::Op;
 use crate::Mnem;
-
+use crate::Program;
+use crate::opcodes::Op;
+use crate::state::{ShaderState, Stage};
+use crate::{BorgInstr, Loc};
 
 /// Where the shader's constants live.
 pub struct Consts {
@@ -22,7 +21,11 @@ pub struct Consts {
 
 impl Consts {
     pub fn new(regs: &'static [u8]) -> Self {
-        Consts { cp: ConstPool::new(regs), kreg: HashMap::default(), kval: HashMap::default() }
+        Consts {
+            cp: ConstPool::new(regs),
+            kreg: HashMap::default(),
+            kval: HashMap::default(),
+        }
     }
 }
 
@@ -51,8 +54,13 @@ impl ConstPool {
         let f = prog.fresh();
         prog.loc.insert(f, r30);
         let z = prog.fresh();
-        prog.instrs.push(crate::BorgInstr { mnem: Op::Sub.into(), dst: z, srcs: vec![f, f],
-            swz: vec![0, 0], imm: 0 });
+        prog.instrs.push(crate::BorgInstr {
+            mnem: Op::Sub.into(),
+            dst: z,
+            srcs: vec![f, f],
+            swz: vec![0, 0],
+            imm: 0,
+        });
         self.zero = Some(z);
         z
     }
@@ -125,7 +133,12 @@ impl ShaderState {
             return Some(b);
         }
         match self.prog.loc.get(&v) {
-            Some(&Loc::Fixed(r)) => self.consts.cp.uniforms.iter().find(|&&(x, _)| x == r)
+            Some(&Loc::Fixed(r)) => self
+                .consts
+                .cp
+                .uniforms
+                .iter()
+                .find(|&&(x, _)| x == r)
                 .map(|&(_, b)| b),
             _ => None,
         }
@@ -173,7 +186,10 @@ impl ShaderState {
         let mut frames: Vec<HashMap<u32, (u32, usize)>> = vec![];
         let (mut depth, mut anchor) = (0usize, 0usize);
         let mut out: Vec<BorgInstr> = Vec::with_capacity(self.prog.instrs.len());
-        for (n, mut ins) in std::mem::take(&mut self.prog.instrs).into_iter().enumerate() {
+        for (n, mut ins) in std::mem::take(&mut self.prog.instrs)
+            .into_iter()
+            .enumerate()
+        {
             for s in ins.srcs.iter_mut() {
                 let Some(&bits) = built.get(s) else { continue };
                 if near.get(s).map_or(true, |&(_, last)| n - last > GAP) {
@@ -216,7 +232,6 @@ impl ShaderState {
         self.prog.instrs = out;
         Ok(())
     }
-
 }
 
 #[cfg(test)]
@@ -225,15 +240,28 @@ mod tests {
     use crate::config::Flags;
 
     fn cx(vertex: bool) -> ShaderState {
-        ShaderState::new(&[17, 18, 19], if vertex { Stage::Vertex } else { Stage::Fragment },
-            Flags(0))
+        ShaderState::new(
+            &[17, 18, 19],
+            if vertex {
+                Stage::Vertex
+            } else {
+                Stage::Fragment
+            },
+            Flags(0),
+        )
     }
 
     #[test]
     fn const_regs_run_out() {
         let mut c = cx(false);
-        assert_eq!((c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg(), c.consts.cp.alloc_reg()),
-            (Some(17), Some(18), Some(19)));
+        assert_eq!(
+            (
+                c.consts.cp.alloc_reg(),
+                c.consts.cp.alloc_reg(),
+                c.consts.cp.alloc_reg()
+            ),
+            (Some(17), Some(18), Some(19))
+        );
         assert_eq!(c.consts.cp.alloc_reg(), None);
     }
 

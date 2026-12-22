@@ -1,10 +1,10 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Rewrites before allocation that leave only operand forms the hardware has.
+use crate::HashSet;
 use crate::opcodes::Op;
 use crate::state::{Selection, ShaderState, Stage};
 use crate::{BorgInstr, Mnem};
-use crate::HashSet;
 
 /// What makes a program one `legal::check` takes.
 impl ShaderState {
@@ -16,30 +16,43 @@ impl ShaderState {
     /// Every TEX writes the same register block: a result still read after the next TEX is copied
     /// out right after its own.
     fn copy_tex_results(&mut self) {
-        let is_tex = |i: &BorgInstr, d: &HashSet<u32>|
-            matches!(i.mnem, Mnem::Op(Op::Tex | Op::Texd)) && d.contains(&i.dst);
+        let is_tex = |i: &BorgInstr, d: &HashSet<u32>| {
+            matches!(i.mnem, Mnem::Op(Op::Tex | Op::Texd)) && d.contains(&i.dst)
+        };
         let texs: Vec<usize> = (0..self.prog.instrs.len())
-            .filter(|&i| is_tex(&self.prog.instrs[i], &self.prog.tex_dsts)).collect();
+            .filter(|&i| is_tex(&self.prog.instrs[i], &self.prog.tex_dsts))
+            .collect();
         let prog = &self.prog.instrs;
         // A loop's label and its back jump: a read in the loop also follows a TEX later in it.
         let loops: Vec<(usize, usize)> = (0..prog.len())
             .filter(|&h| prog[h].mnem == Mnem::Label)
             .filter_map(|h| {
-                (h..prog.len()).rev()
-                    .find(|&e| matches!(prog[e].mnem, Mnem::Op(Op::Brnz))
-                        && prog[e].imm == prog[h].imm)
+                (h..prog.len())
+                    .rev()
+                    .find(|&e| {
+                        matches!(prog[e].mnem, Mnem::Op(Op::Brnz)) && prog[e].imm == prog[h].imm
+                    })
                     .map(|e| (h, e))
             })
             .collect();
         for w in texs.windows(2).rev() {
             let (p, next) = (w[0], w[1]);
             let t = self.prog.instrs[p].dst;
-            let back = loops.iter().filter(|&&(h, e)| p < h && h <= next && next <= e)
-                .map(|&(h, _)| h).min();
+            let back = loops
+                .iter()
+                .filter(|&&(h, e)| p < h && h <= next && next <= e)
+                .map(|&(h, _)| h)
+                .min();
             let from = back.unwrap_or(next + 1);
             let mut comps: Vec<u8> = self.prog.instrs[from..]
                 .iter()
-                .flat_map(|i| i.srcs.iter().zip(&i.swz).filter(|(s, _)| **s == t).map(|(_, &c)| c))
+                .flat_map(|i| {
+                    i.srcs
+                        .iter()
+                        .zip(&i.swz)
+                        .filter(|(s, _)| **s == t)
+                        .map(|(_, &c)| c)
+                })
                 .collect();
             comps.sort();
             comps.dedup();
@@ -52,8 +65,16 @@ impl ShaderState {
                 }
             }
             for (k, &(c, v)) in copies.iter().enumerate() {
-                self.prog.instrs.insert(p + 1 + k, BorgInstr { mnem: Op::Or.into(), dst: v,
-                    srcs: vec![t, t], swz: vec![c, c], imm: 0 });
+                self.prog.instrs.insert(
+                    p + 1 + k,
+                    BorgInstr {
+                        mnem: Op::Or.into(),
+                        dst: v,
+                        srcs: vec![t, t],
+                        swz: vec![c, c],
+                        imm: 0,
+                    },
+                );
             }
         }
     }
@@ -69,8 +90,11 @@ impl Selection<'_> {
         let mut need: Vec<u32> = live
             .iter()
             .flat_map(|i| i.srcs.iter().copied())
-            .filter(|s| !defs.contains(s) && !self.prog.loc.contains_key(s)
-                && self.sel.nir.consts.contains_key(s))
+            .filter(|s| {
+                !defs.contains(s)
+                    && !self.prog.loc.contains_key(s)
+                    && self.sel.nir.consts.contains_key(s)
+            })
             .filter(|s| !self.prog.tex_dsts.contains(s) && !self.prog.fattr_dsts.contains(s))
             .collect::<HashSet<_>>()
             .into_iter()
@@ -81,8 +105,9 @@ impl Selection<'_> {
             let (v, c) = match self.sel.vec_map.get(&d) {
                 Some(_) => crate::isel::resolve_vm(&self.sel.vec_map, d, 0),
                 // A vertex shader's konst(0) is built where selection stands: here, after the uses.
-                None if self.sel.nir.consts[&d] == 0 && self.stage == Stage::Vertex
-                    => (self.materialize(&mut front, 0), 0),
+                None if self.sel.nir.consts[&d] == 0 && self.stage == Stage::Vertex => {
+                    (self.materialize(&mut front, 0), 0)
+                }
                 None => {
                     let bits = self.sel.nir.consts[&d];
                     (self.konst(bits), 0)
@@ -106,14 +131,25 @@ mod tests {
     use crate::{Flags, NO_DST};
 
     fn op(m: Mnem, dst: u32, srcs: Vec<u32>, imm: u32) -> BorgInstr {
-        BorgInstr { mnem: m, dst, swz: vec![0; srcs.len()], srcs, imm }
+        BorgInstr {
+            mnem: m,
+            dst,
+            swz: vec![0; srcs.len()],
+            srcs,
+            imm,
+        }
     }
 
     #[test]
     fn tex_result_read_in_a_loop_survives_its_next_tex() {
         let mut c = ShaderState::new(&[17, 18, 19], Stage::Fragment, Flags(0));
-        let (u, size, i, t, go) = (c.prog.fresh(), c.prog.fresh(), c.prog.fresh(), c.prog.fresh(),
-            c.prog.fresh());
+        let (u, size, i, t, go) = (
+            c.prog.fresh(),
+            c.prog.fresh(),
+            c.prog.fresh(),
+            c.prog.fresh(),
+            c.prog.fresh(),
+        );
         c.prog.tex_dsts.extend([size, t]);
         c.prog.instrs = vec![
             op(Op::Tex.into(), size, vec![u], 0),

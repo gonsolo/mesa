@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 //! Structured control flow as exec-mask markers: EXPUSH/EXELSE/EXPOP and the loop marks.
 
-use crate::opcodes::Op;
 use crate::Mnem;
+use crate::opcodes::Op;
 use compiler::bindings::*;
 use compiler::nir::AsDef;
 
@@ -38,7 +38,12 @@ pub(crate) unsafe fn collect_cf_marks(
     cur: Option<usize>,
 ) -> (bool, bool) {
     let key = |b: &nir_block| b as *const nir_block as usize;
-    let mark = |mnem, cond, lp| CfMark { mnem, cond, lp, uniform: false };
+    let mark = |mnem, cond, lp| CfMark {
+        mnem,
+        cond,
+        lp,
+        uniform: false,
+    };
     let (mut jumps, mut repushed) = (false, false);
     for node in nodes {
         if let Some(b) = node.as_block() {
@@ -57,8 +62,13 @@ pub(crate) unsafe fn collect_cf_marks(
             let (tj, tr) = collect_cf_marks(nif.iter_then_list(), marks, loops, cur);
             let (ej, er) = collect_cf_marks(nif.iter_else_list(), marks, loops, cur);
             let c = nif.condition.as_def();
-            marks.entry(key(nif.first_then_block())).or_default().push(CfMark {
-                uniform: !c.divergent, ..mark(Op::Expush.into(), Some(c.index), None) });
+            marks
+                .entry(key(nif.first_then_block()))
+                .or_default()
+                .push(CfMark {
+                    uniform: !c.divergent,
+                    ..mark(Op::Expush.into(), Some(c.index), None)
+                });
             let e = marks.entry(key(nif.first_else_block())).or_default();
             if tr {
                 e.push(mark(Op::Expop.into(), None, None));
@@ -79,12 +89,16 @@ pub(crate) unsafe fn collect_cf_marks(
         } else if let Some(nloop) = node.as_loop() {
             let id = loops.count;
             loops.count += 1;
-            loops.uniform.push(!nloop.divergent_break && !nloop.divergent_continue);
+            loops
+                .uniform
+                .push(!nloop.divergent_break && !nloop.divergent_continue);
             let cl = &nloop.continue_list;
             if !std::ptr::eq(cl.head_sentinel.next, &cl.tail_sentinel) {
                 loops.err = Some("a loop with a continue construct".into());
             }
-            marks.entry(key(nloop.first_block())).or_default()
+            marks
+                .entry(key(nloop.first_block()))
+                .or_default()
                 .push(mark(Mnem::LoopHead, None, Some(id)));
             let (_, br) = collect_cf_marks(nloop.iter_body(), marks, loops, Some(id));
             let f = marks.entry(key(nloop.following_block())).or_default();
@@ -140,7 +154,12 @@ pub(crate) fn skip_idle_sides(prog: &mut crate::ir::Program, min: usize) {
     }
     let ends: std::collections::HashSet<usize> = sides.iter().map(|s| s.1).collect();
     let mk = |mnem: Op, dst: u32, srcs: Vec<u32>, imm: u32| BorgInstr {
-        mnem: mnem.into(), dst, swz: vec![0; srcs.len()], srcs, imm };
+        mnem: mnem.into(),
+        dst,
+        swz: vec![0; srcs.len()],
+        srcs,
+        imm,
+    };
     let old = std::mem::take(&mut prog.instrs);
     for (k, i) in old.into_iter().enumerate() {
         if ends.contains(&k) {
@@ -160,7 +179,13 @@ mod tests {
     use crate::{BorgInstr, NO_DST};
 
     fn m(mnem: impl Into<Mnem>, dst: u32, srcs: &[u32], imm: u32) -> BorgInstr {
-        BorgInstr { mnem: mnem.into(), dst, srcs: srcs.to_vec(), swz: vec![0; srcs.len()], imm }
+        BorgInstr {
+            mnem: mnem.into(),
+            dst,
+            srcs: srcs.to_vec(),
+            swz: vec![0; srcs.len()],
+            imm,
+        }
     }
 
     fn mnems(p: &crate::ir::Program) -> Vec<Mnem> {
@@ -170,23 +195,49 @@ mod tests {
     #[test]
     fn a_long_divergent_side_is_branched_over() {
         let mut p = crate::ir::Program::new();
-        p.instrs = vec![m(Op::Expush, NO_DST, &[1], 0), m(Op::FaddS, 2, &[], 0),
-            m(Op::FaddS, 3, &[], 0), m(Op::Exelse, NO_DST, &[], 0), m(Op::FaddS, 4, &[], 0),
-            m(Op::Expop, NO_DST, &[], 0)];
+        p.instrs = vec![
+            m(Op::Expush, NO_DST, &[1], 0),
+            m(Op::FaddS, 2, &[], 0),
+            m(Op::FaddS, 3, &[], 0),
+            m(Op::Exelse, NO_DST, &[], 0),
+            m(Op::FaddS, 4, &[], 0),
+            m(Op::Expop, NO_DST, &[], 0),
+        ];
         skip_idle_sides(&mut p, 2);
-        assert_eq!(mnems(&p), [Op::Expush, Op::Exany, Op::Expush, Op::FaddS, Op::FaddS,
-            Op::Expop, Op::Exelse, Op::FaddS, Op::Expop].map(Mnem::from));
+        assert_eq!(
+            mnems(&p),
+            [
+                Op::Expush,
+                Op::Exany,
+                Op::Expush,
+                Op::FaddS,
+                Op::FaddS,
+                Op::Expop,
+                Op::Exelse,
+                Op::FaddS,
+                Op::Expop
+            ]
+            .map(Mnem::from)
+        );
         assert_eq!((p.instrs[2].imm, p.instrs[2].srcs[0]), (1, p.instrs[1].dst));
     }
 
     #[test]
     fn short_uniform_and_barrier_sides_stay() {
         let mut p = crate::ir::Program::new();
-        p.instrs = vec![m(Op::Expush, NO_DST, &[1], 0), m(Op::FaddS, 2, &[], 0),
-            m(Op::Expop, NO_DST, &[], 0), m(Op::Expush, NO_DST, &[1], 1),
-            m(Op::FaddS, 2, &[], 0), m(Op::FaddS, 2, &[], 0), m(Op::Expop, NO_DST, &[], 0),
-            m(Op::Expush, NO_DST, &[1], 0), m(Op::Barrier, NO_DST, &[], 0),
-            m(Op::FaddS, 2, &[], 0), m(Op::Expop, NO_DST, &[], 0)];
+        p.instrs = vec![
+            m(Op::Expush, NO_DST, &[1], 0),
+            m(Op::FaddS, 2, &[], 0),
+            m(Op::Expop, NO_DST, &[], 0),
+            m(Op::Expush, NO_DST, &[1], 1),
+            m(Op::FaddS, 2, &[], 0),
+            m(Op::FaddS, 2, &[], 0),
+            m(Op::Expop, NO_DST, &[], 0),
+            m(Op::Expush, NO_DST, &[1], 0),
+            m(Op::Barrier, NO_DST, &[], 0),
+            m(Op::FaddS, 2, &[], 0),
+            m(Op::Expop, NO_DST, &[], 0),
+        ];
         let before = mnems(&p);
         skip_idle_sides(&mut p, 2);
         assert_eq!(mnems(&p), before);

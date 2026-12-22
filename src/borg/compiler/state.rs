@@ -1,11 +1,11 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! ShaderState, the compile state of one shader, and the state selection keeps to itself.
-use crate::{Comp, CompMap, Producers, Program};
 use crate::config::Flags;
 use crate::consts::Consts;
-use compiler::bindings::*;
+use crate::{Comp, CompMap, Producers, Program};
 use crate::{HashMap, HashSet};
+use compiler::bindings::*;
 #[derive(Default)]
 /// What the shader writes, by kind of output.
 pub struct DrawOutputs {

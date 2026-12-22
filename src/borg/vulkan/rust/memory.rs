@@ -4,11 +4,11 @@
 //! Device memory, buffers and buffer views. Memory comes from the simulator's device heap, a GEM
 //! buffer of the DRM device mapped into the process, or malloc; either way host-coherent.
 
-use crate::entrypoint::{chain, entrypoint, handle, pointee, vk_error, Handle};
-use crate::drm::{gem_close, ioctl, GEM_CREATE, GEM_MMAP};
-use crate::ffi::*;
-use crate::object::{allocate, Owned, Zeroed};
 use crate::device::Device;
+use crate::drm::{GEM_CREATE, GEM_MMAP, gem_close, ioctl};
+use crate::entrypoint::{Handle, chain, entrypoint, handle, pointee, vk_error};
+use crate::ffi::*;
+use crate::object::{Owned, Zeroed, allocate};
 use crate::util::mmap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -21,10 +21,10 @@ handle!(VkBufferView, BufferView, VK_OBJECT_TYPE_BUFFER_VIEW);
 #[repr(C)]
 pub struct DeviceMemory {
     pub vk: vk_device_memory,
-    pub map: *mut c_void,  // mmap(drm_fd, gem_offset) or malloc'd
-    pub size: usize,       // allocation size for munmap
-    pub gem_handle: u32,   // 0 = malloc path (no DRM)
-    pub gpu: u32,          // the GPU address in the device heap, 0 off it
+    pub map: *mut c_void, // mmap(drm_fd, gem_offset) or malloc'd
+    pub size: usize,      // allocation size for munmap
+    pub gem_handle: u32,  // 0 = malloc path (no DRM)
+    pub gpu: u32,         // the GPU address in the device heap, 0 off it
 }
 
 #[repr(C)]
@@ -70,21 +70,35 @@ pub struct Host<'a> {
 impl<'a> Host<'a> {
     /// The mapping of `mem` from `offset`; what Borg wrote in the `size` bytes there (the rest of
     /// the memory if 0) comes from the board first.
-    pub(crate) fn of(mem: Option<&'a DeviceMemory>, offset: VkDeviceSize, size: VkDeviceSize)
-        -> Option<Self> {
+    pub(crate) fn of(
+        mem: Option<&'a DeviceMemory>,
+        offset: VkDeviceSize,
+        size: VkDeviceSize,
+    ) -> Option<Self> {
         let m = mem.filter(|m| !m.map.is_null())?;
         let off = offset as usize;
         if m.gpu != 0 {
-            let n = if size == 0 { m.size.saturating_sub(off) } else { size as usize };
+            let n = if size == 0 {
+                m.size.saturating_sub(off)
+            } else {
+                size as usize
+            };
             crate::heap::get().inspect(|h| h.access(m.gpu + off as u32, n));
         }
-        Some(Host { base: m.map.cast::<u8>().wrapping_add(off), len: m.size.saturating_sub(off),
-            mem: PhantomData })
+        Some(Host {
+            base: m.map.cast::<u8>().wrapping_add(off),
+            len: m.size.saturating_sub(off),
+            mem: PhantomData,
+        })
     }
 
     /// Bytes the caller owns, as a mapping.
     pub fn of_bytes(b: &'a mut [u8]) -> Self {
-        Host { base: b.as_mut_ptr(), len: b.len(), mem: PhantomData }
+        Host {
+            base: b.as_mut_ptr(),
+            len: b.len(),
+            mem: PhantomData,
+        }
     }
 
     /// The address of `n` bytes at `off`, for a call that reads or writes them.
@@ -100,14 +114,18 @@ impl<'a> Host<'a> {
     }
 
     pub fn read(&self, off: usize, dst: &mut [u8]) -> bool {
-        let Some(p) = self.ptr(off, dst.len()) else { return false };
+        let Some(p) = self.ptr(off, dst.len()) else {
+            return false;
+        };
         touch();
         unsafe { std::ptr::copy(p, dst.as_mut_ptr(), dst.len()) };
         true
     }
 
     pub fn write(&self, off: usize, src: &[u8]) -> bool {
-        let Some(p) = self.ptr(off, src.len()) else { return false };
+        let Some(p) = self.ptr(off, src.len()) else {
+            return false;
+        };
         touch();
         unsafe { std::ptr::copy(src.as_ptr(), p, src.len()) };
         true
@@ -115,11 +133,18 @@ impl<'a> Host<'a> {
 
     /// Writes `pattern` `count` times from `off` on.
     pub fn fill(&self, off: usize, pattern: &[u8], count: usize) -> bool {
-        let Some(p) = self.ptr(off, pattern.len().saturating_mul(count)) else { return false };
+        let Some(p) = self.ptr(off, pattern.len().saturating_mul(count)) else {
+            return false;
+        };
         touch();
         for i in 0..count {
-            unsafe { std::ptr::copy_nonoverlapping(pattern.as_ptr(),
-                p.add(i * pattern.len()), pattern.len()) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    pattern.as_ptr(),
+                    p.add(i * pattern.len()),
+                    pattern.len(),
+                )
+            };
         }
         true
     }
@@ -133,7 +158,9 @@ impl<'a> Host<'a> {
 
     /// Copies `n` bytes at `from` to `to` at `at`; the ranges may overlap.
     pub fn copy(&self, from: usize, to: &Host<'_>, at: usize, n: usize) -> bool {
-        let (Some(s), Some(d)) = (self.ptr(from, n), to.ptr(at, n)) else { return false };
+        let (Some(s), Some(d)) = (self.ptr(from, n), to.ptr(at, n)) else {
+            return false;
+        };
         touch();
         unsafe { std::ptr::copy(s, d, n) };
         true
@@ -177,27 +204,48 @@ impl Default for DeviceMemory {
 
 /// Backing for `size` bytes, its GEM handle (0 for malloc'd memory) and GPU address (0 for none); a
 /// GEM object for a dma-buf export. `fd`: the DRM device, or -1.
-pub(crate) fn back(fd: i32, size: usize, export: bool)
-    -> Result<(*mut c_void, u32, u32), VkResult> {
+pub(crate) fn back(
+    fd: i32,
+    size: usize,
+    export: bool,
+) -> Result<(*mut c_void, u32, u32), VkResult> {
     if let Some(h) = crate::heap::get().filter(|_| !export) {
         let (map, gpu) = h.alloc(size).ok_or(VK_ERROR_OUT_OF_DEVICE_MEMORY)?;
         return Ok((map.cast(), 0, gpu));
     }
     if fd < 0 {
         let map = unsafe { malloc(size as _) };
-        return if map.is_null() { Err(VK_ERROR_OUT_OF_HOST_MEMORY) } else { Ok((map, 0, 0)) };
+        return if map.is_null() {
+            Err(VK_ERROR_OUT_OF_HOST_MEMORY)
+        } else {
+            Ok((map, 0, 0))
+        };
     }
-    let mut create = drm_borg_gem_create { size: size as u64, ..Default::default() };
+    let mut create = drm_borg_gem_create {
+        size: size as u64,
+        ..Default::default()
+    };
     if !ioctl(fd, GEM_CREATE, &mut create) {
         return Err(VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
-    let mut m = drm_borg_gem_mmap { handle: create.handle, ..Default::default() };
+    let mut m = drm_borg_gem_mmap {
+        handle: create.handle,
+        ..Default::default()
+    };
     if !ioctl(fd, GEM_MMAP, &mut m) {
         gem_close(fd, create.handle);
         return Err(VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
-    let map = unsafe { mmap(null_mut(), size, (PROT_READ | PROT_WRITE) as i32,
-        MAP_SHARED as i32, fd, m.offset as i64) };
+    let map = unsafe {
+        mmap(
+            null_mut(),
+            size,
+            (PROT_READ | PROT_WRITE) as i32,
+            MAP_SHARED as i32,
+            fd,
+            m.offset as i64,
+        )
+    };
     if map as isize == -1 {
         gem_close(fd, create.handle);
         return Err(VK_ERROR_OUT_OF_HOST_MEMORY);
@@ -219,9 +267,17 @@ pub(crate) fn unback(fd: i32, map: *mut c_void, size: usize, gem: u32, gpu: u32)
     }
 }
 
-pointee!(VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR, VkMemoryFdPropertiesKHR,
-    VkMemoryMapInfo, VkBufferCreateInfo, VkBufferViewCreateInfo, VkDeviceBufferMemoryRequirements,
-    VkMemoryRequirements2, *mut c_void);
+pointee!(
+    VkMemoryAllocateInfo,
+    VkMemoryGetFdInfoKHR,
+    VkMemoryFdPropertiesKHR,
+    VkMemoryMapInfo,
+    VkBufferCreateInfo,
+    VkBufferViewCreateInfo,
+    VkDeviceBufferMemoryRequirements,
+    VkMemoryRequirements2,
+    *mut c_void
+);
 
 entrypoint! {
     fn borgvk_AllocateMemory(device: &Device, info: &VkMemoryAllocateInfo,
@@ -374,7 +430,11 @@ pub fn requirements(size: u64, reqs: &mut VkMemoryRequirements2) {
 }
 
 fn buffer_size(size: u64) -> u64 {
-    if size > u64::MAX - 255 { u64::MAX } else { size.next_multiple_of(256) }
+    if size > u64::MAX - 255 {
+        u64::MAX
+    } else {
+        size.next_multiple_of(256)
+    }
 }
 
 // The common GetBufferMemoryRequirements2 delegates here (maintenance4).
@@ -412,8 +472,14 @@ mod tests {
             ..Default::default()
         };
         requirements(buffer_size(257), &mut r);
-        assert_eq!((r.memoryRequirements.size, r.memoryRequirements.alignment,
-            r.memoryRequirements.memoryTypeBits), (512, 256, 1));
+        assert_eq!(
+            (
+                r.memoryRequirements.size,
+                r.memoryRequirements.alignment,
+                r.memoryRequirements.memoryTypeBits
+            ),
+            (512, 256, 1)
+        );
         assert_eq!(dedicated.prefersDedicatedAllocation, VK_FALSE);
         assert_eq!(buffer_size(u64::MAX - 100), u64::MAX);
     }

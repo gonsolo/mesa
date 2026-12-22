@@ -3,7 +3,7 @@
 //! The board's HDMI scan-out (MigScanout): on real hardware, the frame WSI copied out for a
 //! present goes to one of two front buffers, and the descriptor at BORG_SCANOUT_SPI points at it.
 
-use crate::entrypoint::{entrypoint, Handle};
+use crate::entrypoint::{Handle, entrypoint};
 use crate::ffi::*;
 use crate::image::Image;
 use std::sync::Mutex;
@@ -23,15 +23,23 @@ static FRONT: AtomicU32 = AtomicU32::new(0);
 pub static KMS: AtomicBool = AtomicBool::new(false);
 
 fn bgra(img: &Image) -> bool {
-    matches!(img.vk.format, VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB)
+    matches!(
+        img.vk.format,
+        VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB
+    )
 }
 
 /// Whether a copy of `extent` of `img` to a buffer may be what a present shows: all of a BGRA8
 /// or RGBA8 image, on the board.
 pub fn wants(img: &Image, extent: [u32; 3]) -> bool {
-    let rgba = matches!(img.vk.format, VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB);
+    let rgba = matches!(
+        img.vk.format,
+        VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB
+    );
     let e = img.vk.extent;
-    crate::hw::enabled() && (bgra(img) || rgba) && extent == [e.width, e.height, 1]
+    crate::hw::enabled()
+        && (bgra(img) || rgba)
+        && extent == [e.width, e.height, 1]
         && !KMS.load(Ordering::Relaxed)
 }
 
@@ -39,8 +47,13 @@ pub fn wants(img: &Image, extent: [u32; 3]) -> bool {
 pub fn copied(img: &Image, row_length: u32, at: u32) {
     let e = img.vk.extent;
     let pitch = row_length.max(e.width) * 4;
-    *LAST.lock().unwrap_or_else(|p| p.into_inner()) =
-        Some(Frame { w: e.width, h: e.height, pitch, bgra: bgra(img), at });
+    *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(Frame {
+        w: e.width,
+        h: e.height,
+        pitch,
+        bgra: bgra(img),
+        at,
+    });
 }
 
 /// The descriptor that shows the presented image where Borg rendered it: a tiled BGRA8 or RGBA8
@@ -56,12 +69,22 @@ fn in_place(queue: VkQueue, info: *const VkPresentInfoKHR) -> Result<[u32; 4], &
     unsafe { wsi_GetSwapchainImagesKHR(device, sc, &mut n, std::ptr::null_mut()) };
     let mut images = vec![VkImage::default(); n as usize];
     unsafe { wsi_GetSwapchainImagesKHR(device, sc, &mut n, images.as_mut_ptr()) };
-    let img: &Image = unsafe { images.get(idx as usize).and_then(|i| i.get_ref()) }
-        .ok_or("image")?;
-    let bgra = matches!(img.vk.format, VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB);
-    let rgba = matches!(img.vk.format, VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB);
+    let img: &Image =
+        unsafe { images.get(idx as usize).and_then(|i| i.get_ref()) }.ok_or("image")?;
+    let bgra = matches!(
+        img.vk.format,
+        VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB
+    );
+    let rgba = matches!(
+        img.vk.format,
+        VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB
+    );
     let (w, h) = (img.vk.extent.width, img.vk.extent.height);
-    let gpu = img.memory().map(|m| m.gpu).filter(|&g| g != 0).ok_or("memory")?;
+    let gpu = img
+        .memory()
+        .map(|m| m.gpu)
+        .filter(|&g| g != 0)
+        .ok_or("memory")?;
     let tiled = crate::texels::tiled_of(img)
         .is_some_and(|(_, p)| matches!(p, crate::texels::Planes::Color));
     match () {
@@ -69,8 +92,12 @@ fn in_place(queue: VkQueue, info: *const VkPresentInfoKHR) -> Result<[u32; 4], &
         _ if !tiled => Err("not tiled"),
         _ if img.vk.samples > 1 => Err("samples"),
         _ if w > 640 || h > 480 => Err("size"),
-        _ => Ok([gpu + img.offset as u32, w.div_ceil(4) * 64, w | h << 16,
-            if bgra { 1 } else { 2 } | 4]),
+        _ => Ok([
+            gpu + img.offset as u32,
+            w.div_ceil(4) * 64,
+            w | h << 16,
+            if bgra { 1 } else { 2 } | 4,
+        ]),
     }
 }
 
@@ -90,8 +117,9 @@ fn shown(queue: VkQueue, info: *const VkPresentInfoKHR) -> Option<[u32; 4]> {
         return None;
     }
     let r = in_place(queue, info);
-    *crate::stats::PRESENT.lock().unwrap_or_else(|p| p.into_inner()) =
-        r.err().unwrap_or("in place");
+    *crate::stats::PRESENT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = r.err().unwrap_or("in place");
     r.ok()
 }
 
@@ -104,8 +132,15 @@ pub fn present(in_place: Option<[u32; 4]>) {
     }
     let _s = crate::stats::Span::new(crate::stats::Kind::Present);
     if let Some(desc) = in_place {
-        crate::dev::with(|d| d.mem_write(BORG_SCANOUT_SPI,
-            &desc.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()));
+        crate::dev::with(|d| {
+            d.mem_write(
+                BORG_SCANOUT_SPI,
+                &desc
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+        });
         return;
     }
     let Some(f) = last else { return };
@@ -117,22 +152,38 @@ pub fn present(in_place: Option<[u32; 4]>) {
     // The copy engine moves the frame, after what the ring holds.
     use crate::engine::{Copy, Side};
     let from = f.at as u64 + ((y0 * f.pitch) + x0 * 4) as u64;
-    let c = Copy { lbs: 2, src: Side::linear(from, f.pitch as u64, 0),
-        dst: Side::linear(base as u64, pitch as u64, 0), extent: [w, h, 1], fill: None };
+    let c = Copy {
+        lbs: 2,
+        src: Side::linear(from, f.pitch as u64, 0),
+        dst: Side::linear(base as u64, pitch as u64, 0),
+        extent: [w, h, 1],
+        fill: None,
+    };
     if !crate::engine::run(&[c], &[]) {
         return;
     }
     crate::sim::cp_finish();
     let desc = [base, pitch, w | h << 16, if f.bgra { 1 } else { 2 }];
-    crate::dev::with(|d| d.mem_write(BORG_SCANOUT_SPI,
-        &desc.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()));
+    crate::dev::with(|d| {
+        d.mem_write(
+            BORG_SCANOUT_SPI,
+            &desc
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        )
+    });
 }
 
 #[allow(unsafe_code)]
 unsafe extern "C" {
     fn wsi_QueuePresentKHR(queue: VkQueue, info: *const std::ffi::c_void) -> VkResult;
-    fn wsi_GetSwapchainImagesKHR(device: VkDevice, sc: VkSwapchainKHR,
-        n: *mut u32, images: *mut VkImage) -> VkResult;
+    fn wsi_GetSwapchainImagesKHR(
+        device: VkDevice,
+        sc: VkSwapchainKHR,
+        n: *mut u32,
+        images: *mut VkImage,
+    ) -> VkResult;
 }
 
 entrypoint! {

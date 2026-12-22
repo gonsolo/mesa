@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 use crate::device::Device;
-use crate::entrypoint::{chain, entrypoint, handle, pointee, slice, vk_error, Handle};
+use crate::entrypoint::{Handle, chain, entrypoint, handle, pointee, slice, vk_error};
 use crate::ffi::*;
 use crate::fmt;
-use crate::memory::{DeviceMemory, Host};
-use crate::object::{allocate, Zeroed};
 use crate::memory::requirements;
+use crate::memory::{DeviceMemory, Host};
+use crate::object::{Zeroed, allocate};
 
 use borg_layout::image::{Blocks, Shape};
 
@@ -61,36 +61,70 @@ impl Default for Image {
 
 pub fn shape(image: &Image) -> Shape {
     let e = image.vk.extent;
-    Shape { extent: [e.width, e.height, e.depth], levels: image.vk.mip_levels,
-        layers: image.vk.array_layers, samples: image.vk.samples }
+    Shape {
+        extent: [e.width, e.height, e.depth],
+        levels: image.vk.mip_levels,
+        layers: image.vk.array_layers,
+        samples: image.vk.samples,
+    }
 }
 
 /// The blocks of a format.
 pub fn blocks(fmt: VkFormat) -> Blocks {
     let pf = fmt::pipe(fmt);
-    Blocks { bs: fmt::blocksize(pf), bw: fmt::blockwidth(pf), bh: fmt::blockheight(pf),
-        bd: fmt::blockdepth(pf) }
+    Blocks {
+        bs: fmt::blocksize(pf),
+        bw: fmt::blockwidth(pf),
+        bh: fmt::blockheight(pf),
+        bd: fmt::blockdepth(pf),
+    }
 }
 
 /// The blocks of one aspect: a depth or stencil aspect of a combined format has its own size,
 /// the block depth stays the combined format's.
 pub fn aspect_blocks(fmt: VkFormat, aspect: VkImageAspectFlags) -> Blocks {
-    let a = if aspect.count_ones() == 1 { fmt::aspect_format(fmt, aspect) } else { fmt };
-    Blocks { bd: blocks(fmt).bd, ..blocks(a) }
+    let a = if aspect.count_ones() == 1 {
+        fmt::aspect_format(fmt, aspect)
+    } else {
+        fmt
+    };
+    Blocks {
+        bd: blocks(fmt).bd,
+        ..blocks(a)
+    }
 }
 
 fn size(i: &VkImageCreateInfo, tiling: VkImageTiling) -> u64 {
     let e = i.extent;
-    let s = Shape { extent: [e.width, e.height, e.depth], levels: i.mipLevels,
-        layers: i.arrayLayers, samples: i.samples };
+    let s = Shape {
+        extent: [e.width, e.height, e.depth],
+        levels: i.mipLevels,
+        layers: i.arrayLayers,
+        samples: i.samples,
+    };
     match crate::texels::planes(i.format, tiling, i.usage, i.flags) {
-        Some(p) => crate::texels::tiled_layout(Shape { levels: s.levels.max(1), ..s },
-            i.format, p).size(),
+        Some(p) => crate::texels::tiled_layout(
+            Shape {
+                levels: s.levels.max(1),
+                ..s
+            },
+            i.format,
+            p,
+        )
+        .size(),
         None => {
             let n = s.size(blocks(i.format));
-            let Some(d) = decoded_format(i.format) else { return n };
-            let t = crate::texels::tiled_layout(Shape { levels: s.levels.max(1), ..s }, d,
-                crate::texels::Planes::Color);
+            let Some(d) = decoded_format(i.format) else {
+                return n;
+            };
+            let t = crate::texels::tiled_layout(
+                Shape {
+                    levels: s.levels.max(1),
+                    ..s
+                },
+                d,
+                crate::texels::Planes::Color,
+            );
             n.next_multiple_of(256) + t.size()
         }
     }
@@ -100,8 +134,9 @@ fn size(i: &VkImageCreateInfo, tiling: VkImageTiling) -> u64 {
 /// blocks; sRGB views read it as R8G8B8A8_SRGB.
 pub fn decoded_format(f: VkFormat) -> Option<VkFormat> {
     Some(match f {
-        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK..=VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK =>
-            VK_FORMAT_R8G8B8A8_UNORM,
+        VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK..=VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK => {
+            VK_FORMAT_R8G8B8A8_UNORM
+        }
         VK_FORMAT_EAC_R11_UNORM_BLOCK => VK_FORMAT_R16_UNORM,
         VK_FORMAT_EAC_R11_SNORM_BLOCK => VK_FORMAT_R16_SNORM,
         VK_FORMAT_EAC_R11G11_UNORM_BLOCK => VK_FORMAT_R16G16_UNORM,
@@ -126,16 +161,25 @@ pub fn decoded(img: &Image) -> Option<Image> {
 fn modifier(info: &VkImageCreateInfo) -> Option<u64> {
     let props = crate::physical_device::format_properties(info.format);
     let fits = |m: u64| {
-        crate::modifier::of(info.format, &props).iter().any(|&(k, _)| k == m)
-            && (m != crate::modifier::TILED || crate::modifier::tiled_ok(info.usage,
-                info.mipLevels, info.arrayLayers, info.samples))
+        crate::modifier::of(info.format, &props)
+            .iter()
+            .any(|&(k, _)| k == m)
+            && (m != crate::modifier::TILED
+                || crate::modifier::tiled_ok(
+                    info.usage,
+                    info.mipLevels,
+                    info.arrayLayers,
+                    info.samples,
+                ))
     };
     for s in unsafe { chain(info.pNext.cast_mut()) } {
         match unsafe { (*s).sType } {
             VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT => {
                 let l = unsafe { &*s.cast::<VkImageDrmFormatModifierListCreateInfoEXT>() };
-                return unsafe { slice(l.pDrmFormatModifiers, l.drmFormatModifierCount) }.iter()
-                    .copied().find(|&m| fits(m));
+                return unsafe { slice(l.pDrmFormatModifiers, l.drmFormatModifierCount) }
+                    .iter()
+                    .copied()
+                    .find(|&m| fits(m));
             }
             VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT => {
                 let e = unsafe { &*s.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>() };
@@ -169,8 +213,13 @@ fn subresource_layout(image: &Image, sub: &VkImageSubresource) -> VkSubresourceL
     }
 }
 
-pointee!(VkImageCreateInfo, VkImageMemoryRequirementsInfo2, VkImageSubresource2KHR,
-    VkSubresourceLayout2KHR, VkImageViewCreateInfo);
+pointee!(
+    VkImageCreateInfo,
+    VkImageMemoryRequirementsInfo2,
+    VkImageSubresource2KHR,
+    VkSubresourceLayout2KHR,
+    VkImageViewCreateInfo
+);
 
 entrypoint! {
     fn borgvk_CreateImage(device: &Device, info: &VkImageCreateInfo,
@@ -264,13 +313,22 @@ mod tests {
     fn subresource_layout_of_a_mip_in_a_layer() {
         let mut image = Image::default();
         image.vk.format = VK_FORMAT_R8G8B8A8_UNORM;
-        image.vk.extent = VkExtent3D { width: 8, height: 8, depth: 1 };
+        image.vk.extent = VkExtent3D {
+            width: 8,
+            height: 8,
+            depth: 1,
+        };
         (image.vk.mip_levels, image.vk.array_layers, image.vk.samples) = (3, 2, 1);
-        let sub = VkImageSubresource { aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
-            mipLevel: 1, arrayLayer: 1 };
+        let sub = VkImageSubresource {
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            mipLevel: 1,
+            arrayLayer: 1,
+        };
         let l = subresource_layout(&image, &sub);
-        assert_eq!((l.offset, l.size, l.rowPitch, l.arrayPitch, l.depthPitch),
-            (336 + 256, 64, 16, 336, 64));
+        assert_eq!(
+            (l.offset, l.size, l.rowPitch, l.arrayPitch, l.depthPitch),
+            (336 + 256, 64, 16, 336, 64)
+        );
     }
 
     #[test]

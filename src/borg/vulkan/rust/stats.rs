@@ -21,7 +21,9 @@ pub enum Kind {
     Perf,
 }
 
-const KINDS: [&str; 8] = ["host", "driver", "up", "run", "wait", "fetch", "present", "perf"];
+const KINDS: [&str; 8] = [
+    "host", "driver", "up", "run", "wait", "fetch", "present", "perf",
+];
 /// The link's commands, by their letter.
 const CMDS: &[u8; 7] = b"WMFRPmD";
 
@@ -34,8 +36,10 @@ pub static WINDOWS: AtomicU64 = AtomicU64::new(0);
 
 pub fn sent(b: &[u8]) {
     LINK[0].fetch_add(b.len() as u64, Relaxed);
-    let word = |at: usize| b.get(at..at + 4)
-        .map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()));
+    let word = |at: usize| {
+        b.get(at..at + 4)
+            .map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()))
+    };
     let mut at = 0;
     while let Some(i) = b.get(at).and_then(|c| CMDS.iter().position(|x| x == c)) {
         CMD[i].fetch_add(1, Relaxed);
@@ -79,7 +83,9 @@ fn mark(f: impl FnOnce(&mut Vec<Kind>)) {
         if let Some(&k) = m.stack.last() {
             let c = &BY_KIND[k as usize];
             c[0].fetch_add((now - m.at).as_micros() as u64, Relaxed);
-            (0..3).for_each(|i| { c[i + 1].fetch_add(link[i] - m.link[i], Relaxed); });
+            (0..3).for_each(|i| {
+                c[i + 1].fetch_add(link[i] - m.link[i], Relaxed);
+            });
         }
         m.at = now;
         m.link = link;
@@ -99,7 +105,9 @@ impl Span {
 
 impl Drop for Span {
     fn drop(&mut self) {
-        mark(|s| { s.pop(); });
+        mark(|s| {
+            s.pop();
+        });
     }
 }
 
@@ -111,12 +119,18 @@ pub fn frame() {
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     let now = Instant::now();
     let Some(t) = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace(now) else {
-        BY_KIND.iter().flatten().chain(&CMD).for_each(|c| c.store(0, Relaxed));
+        BY_KIND
+            .iter()
+            .flatten()
+            .chain(&CMD)
+            .for_each(|c| c.store(0, Relaxed));
         [&JOBS, &WINDOWS].iter().for_each(|c| c.store(0, Relaxed));
         return;
     };
     let wall = (now - t).as_micros() as u64;
-    let k: Vec<[u64; 4]> = BY_KIND.iter().map(|c| c.each_ref().map(|v| v.swap(0, Relaxed)))
+    let k: Vec<[u64; 4]> = BY_KIND
+        .iter()
+        .map(|c| c.each_ref().map(|v| v.swap(0, Relaxed)))
         .collect();
     let host = wall.saturating_sub(k.iter().map(|c| c[0]).sum());
     let mut line = format!("[frame] {} ms: host {}", wall / 1000, host / 1000);
@@ -126,9 +140,16 @@ pub fn frame() {
             line += &format!(" ({}+{} KB, {} trips)", c[1] / 1024, c[2] / 1024, c[3]);
         }
     }
-    let cmds: Vec<String> = CMD.iter().zip(CMDS)
-        .map(|(c, &l)| format!("{}{}", l as char, c.swap(0, Relaxed))).collect();
+    let cmds: Vec<String> = CMD
+        .iter()
+        .zip(CMDS)
+        .map(|(c, &l)| format!("{}{}", l as char, c.swap(0, Relaxed)))
+        .collect();
     let present = *PRESENT.lock().unwrap_or_else(|e| e.into_inner());
-    eprintln!("{line}; {} jobs {} windows; {}; present {present}", JOBS.swap(0, Relaxed),
-        WINDOWS.swap(0, Relaxed), cmds.join(" "));
+    eprintln!(
+        "{line}; {} jobs {} windows; {}; present {present}",
+        JOBS.swap(0, Relaxed),
+        WINDOWS.swap(0, Relaxed),
+        cmds.join(" ")
+    );
 }

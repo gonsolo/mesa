@@ -7,26 +7,28 @@
 use crate::arena::Arena;
 use crate::cmd_buffer::CommandBuffer;
 use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash_image};
-use crate::entrypoint::{entrypoint, Handle};
-use crate::descriptor_set::{find_flat, in_layout, DescriptorSet, MAX_SETS};
+use crate::descriptor_set::{DescriptorSet, MAX_SETS, find_flat, in_layout};
+use crate::device::Device;
+use crate::entrypoint::{Handle, entrypoint};
 use crate::ffi::*;
 use crate::fmt;
-use crate::memory::Buffer;
-use crate::texel::Texel;
-use crate::image::Image;
-use crate::device::Device;
-use crate::pipeline::{target_format, Pipeline, Topology};
-use crate::query::OccRun;
-use crate::format::{depth_is_d32, flush_format, raw32, vertex_fetch, Fetch};
+use crate::format::{Fetch, depth_is_d32, flush_format, raw32, vertex_fetch};
 use crate::hw::{enabled, serves_extent};
+use crate::image::Image;
 use crate::list::Cmd;
-use crate::wire::{blend_const_pack, send_att, send_clear, send_draw, send_pass, send_place,
-    send_shader, send_target, send_texture_slot, send_vattr, Draw};
-use crate::sim::{extent, Stage};
-use crate::state_upload::{send_draw_state, DEFAULT_SAMPLER};
+use crate::memory::Buffer;
+use crate::pipeline::{Pipeline, Topology, target_format};
+use crate::query::OccRun;
+use crate::sim::{Stage, extent};
+use crate::state_upload::{DEFAULT_SAMPLER, send_draw_state};
+use crate::texel::Texel;
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
 use crate::transport::{borgvk_transport_capture_begin, capture_end};
 use crate::util::log;
+use crate::wire::{
+    Draw, blend_const_pack, send_att, send_clear, send_draw, send_pass, send_place, send_shader,
+    send_target, send_texture_slot, send_vattr,
+};
 use std::ptr::{null, null_mut};
 
 entrypoint! {
@@ -117,7 +119,8 @@ const SPILL_SLOT: u32 = 34; // borgc: spill.rs SCRATCH_WORDS
 const SLOT_BYTES: u32 = BORGVK_SSBO_SLOT_BYTES;
 
 /// The region slot of a flat descriptor; slots 33 and 34 are the push words and the spills.
-const fn window_slot(flat: u32) -> u32 { // borgc: window_slot
+const fn window_slot(flat: u32) -> u32 {
+    // borgc: window_slot
     if flat < 32 { 1 + flat } else { 3 + flat }
 }
 const VB: usize = BORGVK_MAX_VERTEX_BINDINGS as usize;
@@ -139,7 +142,10 @@ enum Reject {
 
 fn reject(why: Reject) -> bool {
     if std::env::var_os("BORGVK_DEBUG").is_some() {
-        log(MESA_LOG_INFO, format!("borgvk: generic sim draw rejected (reason {})", why as u32));
+        log(
+            MESA_LOG_INFO,
+            format!("borgvk: generic sim draw rejected (reason {})", why as u32),
+        );
     }
     false
 }
@@ -148,10 +154,19 @@ fn bytes_of<T>(v: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), size_of_val(v)) }
 }
 
-fn corpus_state(h: u64, img: Option<&Image>, extra: &[&Image], depth: Option<&Image>,
-    stencil: Option<&Image>) -> u64 {
-    extra.iter().copied().chain(depth).chain(stencil).fold(hash_image(h, img),
-        |h, e| hash_image(h, Some(e)))
+fn corpus_state(
+    h: u64,
+    img: Option<&Image>,
+    extra: &[&Image],
+    depth: Option<&Image>,
+    stencil: Option<&Image>,
+) -> u64 {
+    extra
+        .iter()
+        .copied()
+        .chain(depth)
+        .chain(stencil)
+        .fold(hash_image(h, img), |h, e| hash_image(h, Some(e)))
 }
 
 /// A batch of draws, taken at its end: its lists, attachments and query runs.
@@ -177,8 +192,11 @@ pub fn flush_draws(c: &mut CommandBuffer) {
     if c.recording() {
         let rec = c.rec();
         if !rec.live {
-            rec.steps.push(crate::cmd_buffer::Placed { at: rec.cur,
-                first: rec.first, step: crate::cmd_buffer::Step::Run(r) });
+            rec.steps.push(crate::cmd_buffer::Placed {
+                at: rec.cur,
+                first: rec.first,
+                step: crate::cmd_buffer::Step::Run(r),
+            });
         }
         (rec.live, rec.first) = (false, rec.cur);
     } else {
@@ -203,7 +221,10 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
     let stages = std::mem::take(&mut b.stages);
     let (prog, key) = b.end(c.arena());
     let occ = c.occ[..c.nocc as usize].to_vec();
-    let cp = prog.as_ref().filter(|p| p.ok).and_then(|p| stream(c.arena(), p, &occ));
+    let cp = prog
+        .as_ref()
+        .filter(|p| p.ok)
+        .and_then(|p| stream(c.arena(), p, &occ));
     let r = Run {
         prog,
         cp,
@@ -227,8 +248,7 @@ pub fn take_run(c: &mut CommandBuffer) -> Option<Run> {
 
 /// The batch's program as a command processor stream in device memory, after the pass that
 /// fills its indirect draws' parameters, then the availability of the queries that end in it.
-pub(crate) fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun])
-    -> Option<(u32, u32)> {
+pub(crate) fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun]) -> Option<(u32, u32)> {
     let mut w = crate::cp::Words(Vec::new());
     if !p.prepare.is_empty() {
         let pushes: Vec<Vec<u32>> = p.prepare.iter().map(|k| k.to_vec()).collect();
@@ -243,15 +263,23 @@ pub(crate) fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun])
         w.write(unsafe { &*o.pool }.avail(o.query)?, 1);
     }
     let at = a.alloc(4 * w.0.len() as u32, 4)?;
-    a.write(at, unsafe { std::slice::from_raw_parts(w.0.as_ptr().cast(), 4 * w.0.len()) });
+    a.write(at, unsafe {
+        std::slice::from_raw_parts(w.0.as_ptr().cast(), 4 * w.0.len())
+    });
     Some((at, w.0.len() as u32))
 }
 
 /// The batch's commands so far into its lists.
 fn build(c: &mut CommandBuffer) {
-    let (img, depth, stencil) =
-        unsafe { (c.batch_img.as_ref(), c.batch_depth.as_ref(), c.batch_stencil.as_ref()) };
-    let size = extent(img, depth, stencil, c.batch_area).filter(|_| c.batch_serve)
+    let (img, depth, stencil) = unsafe {
+        (
+            c.batch_img.as_ref(),
+            c.batch_depth.as_ref(),
+            c.batch_stencil.as_ref(),
+        )
+    };
+    let size = extent(img, depth, stencil, c.batch_area)
+        .filter(|_| c.batch_serve)
         .map(|(w, h)| ((w + 3) & !3, (h + 3) & !3));
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
     if let Some(mut l) = c.list.take() {
@@ -268,7 +296,11 @@ fn batch(c: &mut CommandBuffer) -> &mut crate::list::Batch {
 /// Renders a batch; its attachments live until the pass ends.
 pub fn run(r: &Run) {
     let img = unsafe { r.img.as_ref() };
-    let extra: Vec<&Image> = r.extra.iter().filter_map(|&e| unsafe { e.as_ref() }).collect();
+    let extra: Vec<&Image> = r
+        .extra
+        .iter()
+        .filter_map(|&e| unsafe { e.as_ref() })
+        .collect();
     let (depth, stencil) = unsafe { (r.depth.as_ref(), r.stencil.as_ref()) };
     let rec = borgvk_corpus_on();
     let seed = BORGVK_CORPUS_SEED as u64;
@@ -278,15 +310,18 @@ pub fn run(r: &Run) {
     let counts = if r.serve {
         let n = match &r.prog {
             Some(p) if p.ok && Stage::run(&r.stages, false) => {
-                let n = crate::sim::render(p, r.cp, img, &extra, depth, stencil, r.area, &words,
-                    r.placed);
+                let n = crate::sim::render(
+                    p, r.cp, img, &extra, depth, stencil, r.area, &words, r.placed,
+                );
                 Stage::run(&r.stages, true);
                 n
             }
             _ => Some(vec![0; r.occ.len()]),
         };
-        if let (Some(path), Some(i)) =
-            (std::env::var_os("BORGVK_DUMP_PPM").filter(|p| !p.is_empty()), img) {
+        if let (Some(path), Some(i)) = (
+            std::env::var_os("BORGVK_DUMP_PPM").filter(|p| !p.is_empty()),
+            img,
+        ) {
             crate::sim::cp_finish();
             dump_ppm(i, std::path::Path::new(&path));
         }
@@ -294,7 +329,10 @@ pub fn run(r: &Run) {
     } else {
         if enabled() || std::env::var_os("BORGVK_SIM_DIRECT").is_some_and(|d| !d.is_empty()) {
             let (w, h) = img.map_or((0, 0), |i| (i.vk.extent.width, i.vk.extent.height));
-            log(MESA_LOG_WARN, format!("borgvk: a pass of {w}x{h} is too large to render"));
+            log(
+                MESA_LOG_WARN,
+                format!("borgvk: a pass of {w}x{h} is too large to render"),
+            );
         }
         Some(vec![0; r.occ.len()])
     };
@@ -401,8 +439,10 @@ impl Ctx<'_> {
     /// The pass's attachments in device memory, in place or staged (sim::staged).
     fn placement(&mut self, stage: bool) -> Option<([u32; 6], u32, Vec<Stage>)> {
         let r = self.c.rendering;
-        let extra: Vec<&Image> = self.extra[..self.nextra].iter()
-            .filter_map(|&e| unsafe { e.as_ref() }).collect();
+        let extra: Vec<&Image> = self.extra[..self.nextra]
+            .iter()
+            .filter_map(|&e| unsafe { e.as_ref() })
+            .collect();
         let (c, z, s) = unsafe { (self.color.as_ref(), r.depth.as_ref(), r.stencil.as_ref()) };
         if stage {
             crate::sim::staged(self.c.arena(), c, &extra, z, s, [self.w, self.h])
@@ -415,8 +455,10 @@ impl Ctx<'_> {
     /// Whether the simulator or the device renders the pass: at its attachments in device memory.
     fn served(&self, _has_ds: bool) -> bool {
         let r = &self.c.rendering;
-        let extra: Vec<&Image> = self.extra[..self.nextra].iter()
-            .filter_map(|&e| unsafe { e.as_ref() }).collect();
+        let extra: Vec<&Image> = self.extra[..self.nextra]
+            .iter()
+            .filter_map(|&e| unsafe { e.as_ref() })
+            .collect();
         let (c, z, s) = unsafe { (self.color.as_ref(), r.depth.as_ref(), r.stencil.as_ref()) };
         serves_extent(self.w, self.h, false)
             && crate::sim::placeable(c, &extra, z, s, [self.w, self.h])
@@ -445,12 +487,21 @@ impl Ctx<'_> {
         let c = &mut *self.c;
         let r = c.rendering;
         // Several targets: the locations with an attachment, in order, are the pass's.
-        let used: Vec<*mut Image> = if pl.mrt { (0..pl.color_count as usize)
-            .filter(|&k| pl.used >> k & 1 != 0).map(|k| r.color[k]).collect() }
-            else { vec![r.color[0]] };
+        let used: Vec<*mut Image> = if pl.mrt {
+            (0..pl.color_count as usize)
+                .filter(|&k| pl.used >> k & 1 != 0)
+                .map(|k| r.color[k])
+                .collect()
+        } else {
+            vec![r.color[0]]
+        };
         self.color = used[0];
         // Depth only: no colour attachment, the depth or stencil image gives the size.
-        let ds = if r.depth.is_null() { r.stencil } else { r.depth };
+        let ds = if r.depth.is_null() {
+            r.stencil
+        } else {
+            r.depth
+        };
         let size_img = if self.color.is_null() { ds } else { self.color };
         if let Some(s) = unsafe { size_img.as_ref() } {
             if !s.backed() {
@@ -472,8 +523,10 @@ impl Ctx<'_> {
             let e = used[k + 1];
             self.extra[k] = e;
             match unsafe { e.as_ref() } {
-                Some(e) if e.backed() && e.vk.extent.width >= self.w
-                    && e.vk.extent.height >= self.h => {}
+                Some(e)
+                    if e.backed()
+                        && e.vk.extent.width >= self.w
+                        && e.vk.extent.height >= self.h => {}
                 _ => return Err(Reject::MrtExtent),
             }
         }
@@ -502,8 +555,12 @@ impl Ctx<'_> {
 
     fn index_range(&mut self) -> Result<(), Reject> {
         let p = self.p;
-        if p.indexed && (self.c.index_ptr.is_null() || p.indirect.is_none()
-            && p.first.wrapping_add(p.count) as u64 * p.index_size as u64 > self.c.index_avail) {
+        if p.indexed
+            && (self.c.index_ptr.is_null()
+                || p.indirect.is_none()
+                    && p.first.wrapping_add(p.count) as u64 * p.index_size as u64
+                        > self.c.index_avail)
+        {
             return Err(Reject::NoIndexBuffer);
         }
         if p.indexed && self.c.index_gpu == 0 {
@@ -520,9 +577,11 @@ impl Ctx<'_> {
         // A draw reading a target it renders to (an input attachment) reads memory: the batch's
         // earlier draws must have stored there.
         let r = self.c.rendering;
-        let target = |i: *mut Image| !i.is_null()
-            && (r.color.contains(&i) || i == r.depth || i == r.stencil);
-        let reads = (0..MAX_SETS).filter_map(|k| self.c.gfx_set(k))
+        let target = |i: *mut Image| {
+            !i.is_null() && (r.color.contains(&i) || i == r.depth || i == r.stencil)
+        };
+        let reads = (0..MAX_SETS)
+            .filter_map(|k| self.c.gfx_set(k))
             .any(|s| s.images.iter().any(|&i| target(i)));
         if reads && self.c.batch_draws != 0 {
             flush_draws(self.c);
@@ -541,8 +600,13 @@ impl Ctx<'_> {
         let (c, pl) = (&*self.c, self.pl);
         let mut d = self.device.scratch.lock().unwrap();
         borgvk_transport_capture_begin();
-        (d.blend_cfg, d.blend_const, d.state_reg, d.state_valid, d.vp) =
-            (pl.blend_cfg, pl.blend_const, pl.state_reg, pl.state_valid, pl.vp);
+        (d.blend_cfg, d.blend_const, d.state_reg, d.state_valid, d.vp) = (
+            pl.blend_cfg,
+            pl.blend_const,
+            pl.state_reg,
+            pl.state_valid,
+            pl.vp,
+        );
         // Without a stencil attachment the stencil test always passes.
         if c.rendering.stencil.is_null() {
             d.state_reg[0] = 0;
@@ -558,14 +622,18 @@ impl Ctx<'_> {
             d.blend_const = blend_const_pack(g.cb.blend_constants);
         }
         d.bias = match pl.bias {
-            Some(_) if pl.bias_dyn && c.dyn_set(MESA_VK_DYNAMIC_RS_DEPTH_BIAS_FACTORS) => {
-                [g.rs.depth_bias.constant_factor, g.rs.depth_bias.slope_factor]
-            }
+            Some(_) if pl.bias_dyn && c.dyn_set(MESA_VK_DYNAMIC_RS_DEPTH_BIAS_FACTORS) => [
+                g.rs.depth_bias.constant_factor,
+                g.rs.depth_bias.slope_factor,
+            ],
             b => b.unwrap_or_default(),
         };
         // STENCIL_FRONT/BACK: compare mask, write mask and reference, a byte each.
-        let st = [MESA_VK_DYNAMIC_DS_STENCIL_COMPARE_MASK, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK,
-            MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE];
+        let st = [
+            MESA_VK_DYNAMIC_DS_STENCIL_COMPARE_MASK,
+            MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK,
+            MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE,
+        ];
         for (k, s) in st.into_iter().enumerate() {
             if pl.st_dyn >> k & 1 == 0 || !c.dyn_set(s) {
                 continue;
@@ -580,14 +648,18 @@ impl Ctx<'_> {
         }
         send_draw_state(&d, c.push_range());
         self.state = capture_end();
-        self.state_same = !self.state.is_empty()
-            && c.list.as_ref().is_some_and(|b| b.sent == self.state);
+        self.state_same =
+            !self.state.is_empty() && c.list.as_ref().is_some_and(|b| b.sent == self.state);
     }
 
     fn begin_pass(&mut self) {
         let has_ds = self.has_ds();
         let served = self.served(has_ds);
-        let place = if self.first_of_batch && served { self.placement(true) } else { None };
+        let place = if self.first_of_batch && served {
+            self.placement(true)
+        } else {
+            None
+        };
         let (c, first) = (&mut *self.c, self.first_of_batch);
         borgvk_transport_capture_begin();
         if first {
@@ -601,22 +673,37 @@ impl Ctx<'_> {
             let (has_z, has_s) = (!r.depth.is_null(), !r.stencil.is_null());
             self.load = 1 | (has_z as u32) << 1 | (has_s as u32) << 2 | 8;
             if first {
-                let code = |i: *mut Image| unsafe { i.as_ref() }
-                    .and_then(|i| target_format(i.vk.format)).map_or(0, |t| t.0);
-                let fmt = if self.nextra != 0 { code(self.color) }
-                    else { color.map_or(0, |i| flush_format(i.vk.format)) };
+                let code = |i: *mut Image| {
+                    unsafe { i.as_ref() }
+                        .and_then(|i| target_format(i.vk.format))
+                        .map_or(0, |t| t.0)
+                };
+                let fmt = if self.nextra != 0 {
+                    code(self.color)
+                } else {
+                    color.map_or(0, |i| flush_format(i.vk.format))
+                };
                 let zf = has_z.then(|| unsafe { (*r.depth).vk.format });
                 let d32 = zf.is_some_and(depth_is_d32);
                 // D24 renders as FP32 and needs Vulkan's clamp to [0, 1].
-                let d24 = zf.is_some_and(|f| f == VK_FORMAT_X8_D24_UNORM_PACK32
-                    || f == VK_FORMAT_D24_UNORM_S8_UINT);
+                let d24 = zf.is_some_and(|f| {
+                    f == VK_FORMAT_X8_D24_UNORM_PACK32 || f == VK_FORMAT_D24_UNORM_S8_UINT
+                });
                 let zs = if has_z { r.depth } else { r.stencil };
-                let samples = color.map(|i| i.vk.samples)
-                    .or_else(|| (has_z || has_s).then(|| unsafe { (*zs).vk.samples })).unwrap_or(1);
+                let samples = color
+                    .map(|i| i.vk.samples)
+                    .or_else(|| (has_z || has_s).then(|| unsafe { (*zs).vk.samples }))
+                    .unwrap_or(1);
                 let ms = samples == 4;
-                send_pass(fmt, has_z as u8 | (has_s as u8) << 1
-                    | if color.is_none() { 8 } else { 0 } | if d32 { 4 } else { 0 }
-                    | (ms as u8) << 4 | (d24 as u8) << 5);
+                send_pass(
+                    fmt,
+                    has_z as u8
+                        | (has_s as u8) << 1
+                        | if color.is_none() { 8 } else { 0 }
+                        | if d32 { 4 } else { 0 }
+                        | (ms as u8) << 4
+                        | (d24 as u8) << 5,
+                );
                 send_att(self.nextra as u8 + 1, &self.extra.map(code));
                 c.batch_in_place = place.is_some();
                 let (at, pitch, stages) = place.unwrap_or(([0; 6], 0, Vec::new()));
@@ -655,10 +742,17 @@ impl Ctx<'_> {
             }
             words[2 * b..][..2].copy_from_slice(&[gpu, avail.clamp(16, u32::MAX as u64) as u32]);
         }
-        let n = pl.attrs[..pl.attr_count as usize].iter().map(|a| 2 * a.binding as usize + 2)
-            .max().unwrap_or(0);
+        let n = pl.attrs[..pl.attr_count as usize]
+            .iter()
+            .map(|a| 2 * a.binding as usize + 2)
+            .max()
+            .unwrap_or(0);
         if self.points || self.lines {
-            let at = self.c.arena().alloc(4 * BORG_DRAW_WORDS + 16, 16).ok_or(Reject::Upload)?;
+            let at = self
+                .c
+                .arena()
+                .alloc(4 * BORG_DRAW_WORDS + 16, 16)
+                .ok_or(Reject::Upload)?;
             let (mask, size, index) = match p.index_size {
                 _ if !p.indexed => (0, 0, at),
                 2 => (0xffff, 2, self.c.index_gpu),
@@ -667,13 +761,22 @@ impl Ctx<'_> {
             let restart = pl.restart && p.indexed && pl.topology == Topology::LineStrip;
             let (w, h) = (self.w as f32, self.h as f32);
             words.resize(BORG_DRAW_WORDS as usize, 0);
-            words[BORG_DRAW_FIRST as usize..].copy_from_slice(&[p.first,
-                if p.indexed { p.vertex_offset as u32 } else { 0 }, mask, size, index,
-                restart as u32, (1.0 / w).to_bits(), (1.0 / h).to_bits(), w.to_bits(),
-                h.to_bits()]);
+            words[BORG_DRAW_FIRST as usize..].copy_from_slice(&[
+                p.first,
+                if p.indexed { p.vertex_offset as u32 } else { 0 },
+                mask,
+                size,
+                index,
+                restart as u32,
+                (1.0 / w).to_bits(),
+                (1.0 / h).to_bits(),
+                w.to_bits(),
+                h.to_bits(),
+            ]);
             self.c.arena().write(at, bytes_of(&words));
             self.draw_words = at + 4 * BORG_DRAW_FIRST;
-            self.vb_entries.push((BORG_DRAW_SLOT, entry(at, 4 * words.len() as u64)));
+            self.vb_entries
+                .push((BORG_DRAW_SLOT, entry(at, 4 * words.len() as u64)));
             return Ok(());
         }
         if n == 0 {
@@ -689,26 +792,44 @@ impl Ctx<'_> {
                 at
             }
         };
-        self.vb_entries.push((BORG_DRAW_SLOT, entry(off, 4 * n as u64)));
+        self.vb_entries
+            .push((BORG_DRAW_SLOT, entry(off, 4 * n as u64)));
         Ok(())
     }
 
     /// The stage's constant data, where its pipeline put it.
     fn constant_data(&mut self, vert: bool) -> Result<(), Reject> {
-        let stage = if vert { BORGVK_STAGE_VERT } else { BORGVK_STAGE_FRAG };
+        let stage = if vert {
+            BORGVK_STAGE_VERT
+        } else {
+            BORGVK_STAGE_FRAG
+        };
         let code = self.pl.code[stage as usize];
         if code.rows > 0 {
             let f = fetch(VK_FORMAT_R32G32B32A32_UINT)?;
-            send_vattr(if vert { BORGVK_VCDATA_SLOT } else { BORGVK_CDATA_SLOT },
-                f.code, code.cdata, code.rows, f.read_bytes, f.swz);
+            send_vattr(
+                if vert {
+                    BORGVK_VCDATA_SLOT
+                } else {
+                    BORGVK_CDATA_SLOT
+                },
+                f.code,
+                code.cdata,
+                code.rows,
+                f.read_bytes,
+                f.swz,
+            );
         }
         Ok(())
     }
 
     fn indices(&mut self) -> Result<(), Reject> {
         let p = self.p;
-        (self.idx_off, self.index_code, self.voff_out) =
-            (0, if p.index_size == 2 { 1 } else { 2 }, p.vertex_offset as u32);
+        (self.idx_off, self.index_code, self.voff_out) = (
+            0,
+            if p.index_size == 2 { 1 } else { 2 },
+            p.vertex_offset as u32,
+        );
         // The hardware reads the indices where they are; a point's or line's vertex shader does.
         if p.indexed && !self.points && !self.lines {
             self.idx_off = self.c.index_gpu + p.first * p.index_size;
@@ -721,7 +842,8 @@ impl Ctx<'_> {
         self.buffer_table(&vbe)?;
         if self.table == 0 && !vbe.is_empty() {
             let mut table = Vec::new();
-            vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
+            vbe.iter()
+                .for_each(|&(slot, e)| set_entry(&mut table, slot, e));
             self.table = send_table(self.c.arena(), &table)?;
         }
         Ok(())
@@ -739,8 +861,8 @@ impl Ctx<'_> {
             let Some(s) = s else { continue };
             any_dyn |= s.dyn_mask != 0;
             for b in 0..BINDINGS {
-                let buf = s.storage_mask >> b & 1 != 0
-                    && s.buffer(b).is_some_and(|u| u.host().is_some());
+                let buf =
+                    s.storage_mask >> b & 1 != 0 && s.buffer(b).is_some_and(|u| u.host().is_some());
                 let img = storage_image(s, b).is_some() || storage_texels(s, b).is_some();
                 if buf || img {
                     smask |= 1 << (pl.set_base[si] as usize + b);
@@ -751,11 +873,26 @@ impl Ctx<'_> {
         let umask = pl.ubo_mask & !1 | pl.ubo_window_mask;
         if smask != 0 || umask != 0 || pl.push_window || pl.spills {
             let high = 128 - (smask | umask).leading_zeros();
-            let fixed = if pl.spills { SPILL_SLOT + 1 }
-                else if pl.push_window { PUSH_WINDOW_SLOT + 1 } else { 1 };
-            let slots = fixed.max(if high > 0 { 1 + window_slot(high - 1) } else { 1 });
-            let reuse = c.region_set == set && c.batch_draws != 0 && umask == 0
-                && !any_dyn && sets[1].is_none() && !pl.spills && !pl.push_window && vbe.is_empty();
+            let fixed = if pl.spills {
+                SPILL_SLOT + 1
+            } else if pl.push_window {
+                PUSH_WINDOW_SLOT + 1
+            } else {
+                1
+            };
+            let slots = fixed.max(if high > 0 {
+                1 + window_slot(high - 1)
+            } else {
+                1
+            });
+            let reuse = c.region_set == set
+                && c.batch_draws != 0
+                && umask == 0
+                && !any_dyn
+                && sets[1].is_none()
+                && !pl.spills
+                && !pl.push_window
+                && vbe.is_empty();
             let mut base = c.region_base;
             self.table = c.region_table;
             if !reuse {
@@ -767,7 +904,8 @@ impl Ctx<'_> {
                 } else {
                     let (pw, n) = (PUSH_WINDOW_SLOT * SLOT_BYTES, size_of_val(&c.pc) as u32);
                     c.arena().alloc(n, 16).map(|a| a.wrapping_sub(pw))
-                }.ok_or(Reject::Upload)?;
+                }
+                .ok_or(Reject::Upload)?;
                 for (si, ds) in sets.iter().enumerate() {
                     let Some(ds) = ds else { continue };
                     for b in 0..BINDINGS {
@@ -795,28 +933,39 @@ impl Ctx<'_> {
                             continue;
                         }
                         let dyn_off = if si != 0 { &c.dyn_offs[si] } else { &c.dyn_off };
-                        let off = ds.offsets[b]
-                            .wrapping_add(if ds.dyn_mask >> b & 1 != 0 { dyn_off[b] } else { 0 });
+                        let off = ds.offsets[b].wrapping_add(if ds.dyn_mask >> b & 1 != 0 {
+                            dyn_off[b]
+                        } else {
+                            0
+                        });
                         let size = ub.vk.size;
                         if off >= size {
                             continue;
                         }
                         let range = ds.ranges[b];
-                        let len = if range == VK_WHOLE_SIZE as u64
-                            || range == 0 { size - off } else { range };
+                        let len = if range == VK_WHOLE_SIZE as u64 || range == 0 {
+                            size - off
+                        } else {
+                            range
+                        };
                         // The shader reads and writes the buffer where it is.
                         if mem.gpu == 0 {
                             return Err(Reject::NoGpuAddress);
                         }
-                        set_entry(&mut table, fb,
-                            entry(mem.gpu + (ub.offset + off) as u32, len.min(size - off)));
+                        set_entry(
+                            &mut table,
+                            fb,
+                            entry(mem.gpu + (ub.offset + off) as u32, len.min(size - off)),
+                        );
                     }
                 }
                 if pl.push_window {
                     let pc = c.pc;
-                    c.arena().write(base + PUSH_WINDOW_SLOT * SLOT_BYTES, bytes_of(&pc));
+                    c.arena()
+                        .write(base + PUSH_WINDOW_SLOT * SLOT_BYTES, bytes_of(&pc));
                 }
-                vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
+                vbe.iter()
+                    .for_each(|&(slot, e)| set_entry(&mut table, slot, e));
                 self.table = send_table(c.arena(), &table)?;
                 (c.region_set, c.region_base, c.region_table) = (set, base, self.table);
             }
@@ -833,34 +982,46 @@ impl Ctx<'_> {
             if pl.ubo_mask != 0 && pl.ubo_mask >> b & 1 == 0 {
                 continue;
             }
-            let off =
-                s.offsets[b].wrapping_add(if s.dyn_mask >> b & 1 != 0 { c.dyn_off[b] } else { 0 });
+            let off = s.offsets[b].wrapping_add(if s.dyn_mask >> b & 1 != 0 {
+                c.dyn_off[b]
+            } else {
+                0
+            });
             let size = ub.vk.size;
             if off >= size {
                 break;
             }
             let range = s.ranges[b];
-            let len = if range == VK_WHOLE_SIZE as u64 || range == 0 { size - off } else { range };
+            let len = if range == VK_WHOLE_SIZE as u64 || range == 0 {
+                size - off
+            } else {
+                range
+            };
             let mut table = Vec::new();
             if let Some(gpu) = ub.memory().map(|m| m.gpu).filter(|&g| g != 0) {
-                set_entry(&mut table, b as u32,
-                    entry(gpu + (ub.offset + off) as u32, len.min(size - off)));
-                vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
+                set_entry(
+                    &mut table,
+                    b as u32,
+                    entry(gpu + (ub.offset + off) as u32, len.min(size - off)),
+                );
+                vbe.iter()
+                    .for_each(|&(slot, e)| set_entry(&mut table, slot, e));
                 self.table = send_table(c.arena(), &table)?;
                 break;
             }
             let len = len.min((size - off).min(65536)) as usize;
-            let at = uhost.with_bytes(off as usize, len, |b| upload(c.arena(), b))
+            let at = uhost
+                .with_bytes(off as usize, len, |b| upload(c.arena(), b))
                 .ok_or(Reject::Upload)??;
             self.ubo_base = at + 1;
             set_entry(&mut table, b as u32, entry(at, len as u64));
-            vbe.iter().for_each(|&(slot, e)| set_entry(&mut table, slot, e));
+            vbe.iter()
+                .for_each(|&(slot, e)| set_entry(&mut table, slot, e));
             self.table = send_table(c.arena(), &table)?;
             break;
         }
         Ok(())
     }
-
 
     /// Descriptor k from the pipeline's pair k of flat slots, its texels after the previous one's.
     fn texture_slots(&self) {
@@ -872,7 +1033,9 @@ impl Ctx<'_> {
             let Some((s, b)) = at(ft) else { continue };
             let sampler = at(fs).map_or(&DEFAULT_SAMPLER, |(ss, sb)| ss.sampler(sb));
             send_texture_slot(k as u8, k as u8, base);
-            let n = s.view(b).and_then(|v| send_generic_texture(v, s.image(b), sampler));
+            let n = s
+                .view(b)
+                .and_then(|v| send_generic_texture(v, s.image(b), sampler));
             if let Some(n) = n.or_else(|| s.buffer_view(b).and_then(send_buffer_texture)) {
                 base += (n + 255) & !255;
             }
@@ -901,8 +1064,11 @@ impl Ctx<'_> {
             if want >= 0 && b as i32 != want {
                 continue;
             }
-            if set.view(b).and_then(|v| send_generic_texture(v, set.image(b), set.sampler(b)))
-                .is_some() {
+            if set
+                .view(b)
+                .and_then(|v| send_generic_texture(v, set.image(b), set.sampler(b)))
+                .is_some()
+            {
                 break;
             }
             if set.buffer_view(b).and_then(send_buffer_texture).is_some() {
@@ -923,14 +1089,42 @@ impl Ctx<'_> {
                 Topology::LineStrip => (p.count - 1) * 6,
                 _ => p.count / 2 * 6,
             };
-            let words = [n, p.instances, 0, p.first_instance, 0, 0, self.ubo_base, self.table];
-            Draw { topology: 0, index_type: 0, restart: bits, words, ..Default::default() }
+            let words = [
+                n,
+                p.instances,
+                0,
+                p.first_instance,
+                0,
+                0,
+                self.ubo_base,
+                self.table,
+            ];
+            Draw {
+                topology: 0,
+                index_type: 0,
+                restart: bits,
+                words,
+                ..Default::default()
+            }
         } else {
             let first = if p.indexed { 0 } else { p.first };
-            let words = [count, p.instances,
-                first, p.first_instance, self.voff_out, self.idx_off, self.ubo_base, self.table];
-            Draw { topology: self.topo, index_type: if p.indexed { self.index_code } else { 0 },
-                restart: pl.restart as u32 | bits, words, ..Default::default() }
+            let words = [
+                count,
+                p.instances,
+                first,
+                p.first_instance,
+                self.voff_out,
+                self.idx_off,
+                self.ubo_base,
+                self.table,
+            ];
+            Draw {
+                topology: self.topo,
+                index_type: if p.indexed { self.index_code } else { 0 },
+                restart: pl.restart as u32 | bits,
+                words,
+                ..Default::default()
+            }
         };
         if let Some(cmd) = p.indirect {
             let kind = match pl.topology {
@@ -938,7 +1132,11 @@ impl Ctx<'_> {
                 Topology::Lines => 3,
                 Topology::LineStrip => 4,
                 _ => p.indexed as u32,
-            } | if (self.points || self.lines) && p.indexed { 16 } else { 0 };
+            } | if (self.points || self.lines) && p.indexed {
+                16
+            } else {
+                0
+            };
             let shift = if p.index_size == 2 { 1 } else { 2 };
             d.indirect = Some([cmd, 0, kind, self.c.index_gpu, shift, self.draw_words, 0]);
         }
@@ -970,9 +1168,15 @@ impl Ctx<'_> {
         }
         if !c.occ_pool.is_null() && !c.occ_open && (c.nocc as usize) < c.occ.len() {
             // Its count's word: the query's result.
-            let off = unsafe { &*c.occ_pool }.result(c.occ_query).unwrap_or(u32::MAX - c.nocc);
-            c.occ[c.nocc as usize] = OccRun { off, pool: c.occ_pool,
-                query: c.occ_query, end: false };
+            let off = unsafe { &*c.occ_pool }
+                .result(c.occ_query)
+                .unwrap_or(u32::MAX - c.nocc);
+            c.occ[c.nocc as usize] = OccRun {
+                off,
+                pool: c.occ_pool,
+                query: c.occ_query,
+                end: false,
+            };
             (c.nocc, c.occ_open) = (c.nocc + 1, true);
             batch(c).pending.push(Cmd::Occ(true, off));
         }
@@ -1000,12 +1204,13 @@ pub fn close_query(c: &mut CommandBuffer, end: bool) {
 }
 
 fn storage_texels(set: &DescriptorSet, b: usize) -> Option<&vk_buffer_view> {
-    set.buffer_view(b).filter(|_| set.storage_mask >> b & 1 != 0)
+    set.buffer_view(b)
+        .filter(|_| set.storage_mask >> b & 1 != 0)
 }
 
 fn storage_image(set: &DescriptorSet, b: usize) -> Option<&Image> {
-    if !set.buffers[b].is_null() || !set.buffer_views[b].is_null()
-        || set.sampled_mask >> b & 1 != 0 {
+    if !set.buffers[b].is_null() || !set.buffer_views[b].is_null() || set.sampled_mask >> b & 1 != 0
+    {
         return None;
     }
     set.image(b)
@@ -1039,8 +1244,14 @@ fn draw_one(device: &Device, c: &mut CommandBuffer, p: &Params) -> bool {
 fn draw_split(device: &Device, c: &mut CommandBuffer, p: &Params) -> Option<bool> {
     let (a, b) = if p.instances > 1 {
         let n = p.instances / 2;
-        (Params { instances: n, ..*p },
-            Params { instances: p.instances - n, first_instance: p.first_instance + n, ..*p })
+        (
+            Params { instances: n, ..*p },
+            Params {
+                instances: p.instances - n,
+                first_instance: p.first_instance + n,
+                ..*p
+            },
+        )
     } else {
         let per = match c.split_gfx_pipeline().0?.topology {
             Topology::Points => 1,
@@ -1052,13 +1263,22 @@ fn draw_split(device: &Device, c: &mut CommandBuffer, p: &Params) -> Option<bool
         if n == 0 {
             return None;
         }
-        (Params { count: n, ..*p }, Params { count: p.count - n, first: p.first + n, ..*p })
+        (
+            Params { count: n, ..*p },
+            Params {
+                count: p.count - n,
+                first: p.first + n,
+                ..*p
+            },
+        )
     };
     Some(draw_one(device, c, &a) && draw_one(device, c, &b))
 }
 
 fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bool, Reject> {
-    let (Some(pl), c) = c.split_gfx_pipeline() else { return Err(Reject::Undrawable) };
+    let (Some(pl), c) = c.split_gfx_pipeline() else {
+        return Err(Reject::Undrawable);
+    };
     let mut g = Ctx {
         device,
         c,
@@ -1088,8 +1308,12 @@ fn draw_batched(device: &Device, c: &mut CommandBuffer, p: &Params) -> Result<bo
     g.validate().and_then(|_| g.index_range())?;
     g.reserve();
     // A first render that cannot start from the load clears runs after them.
-    if g.c.batch_draws == 0 && g.c.load_clear.as_ref().is_some_and(|l| !g.served(g.has_ds())
-        || l.tile.extras >> g.nextra != 0) {
+    if g.c.batch_draws == 0
+        && g.c
+            .load_clear
+            .as_ref()
+            .is_some_and(|l| !g.served(g.has_ds()) || l.tile.extras >> g.nextra != 0)
+    {
         crate::render::load_clears(g.c);
     }
     g.first_of_batch = g.c.batch_draws == 0;
@@ -1156,16 +1380,27 @@ entrypoint! {
 }
 
 /// The `count` commands of type `T` in `buffer`; zeros for one past the memory.
-pub(crate) fn indirect<T: Copy + Default>(buffer: Option<&Buffer>,
-    offset: VkDeviceSize, count: u32, stride: u32) -> Vec<T> {
-    let Some(h) = buffer.and_then(|b| b.host()) else { return Vec::new() };
-    let stride = if stride != 0 { stride as usize } else { size_of::<T>() };
+pub(crate) fn indirect<T: Copy + Default>(
+    buffer: Option<&Buffer>,
+    offset: VkDeviceSize,
+    count: u32,
+    stride: u32,
+) -> Vec<T> {
+    let Some(h) = buffer.and_then(|b| b.host()) else {
+        return Vec::new();
+    };
+    let stride = if stride != 0 {
+        stride as usize
+    } else {
+        size_of::<T>()
+    };
     (0..count as usize)
         .map(|i| {
             let mut v = T::default();
             // T is a plain struct of integers: any bytes are a valid T.
-            h.read(offset as usize + i * stride, unsafe { std::slice::from_raw_parts_mut(
-                std::ptr::from_mut(&mut v).cast(), size_of::<T>()) });
+            h.read(offset as usize + i * stride, unsafe {
+                std::slice::from_raw_parts_mut(std::ptr::from_mut(&mut v).cast(), size_of::<T>())
+            });
             v
         })
         .collect()
@@ -1173,13 +1408,26 @@ pub(crate) fn indirect<T: Copy + Default>(buffer: Option<&Buffer>,
 
 /// The addresses of `count` commands in `buffer` when the GPU can read them: its kernel fills
 /// each draw's parameters from its command in the ring, before the pass.
-fn on_gpu(buffer: Option<&Buffer>, offset: VkDeviceSize, count: u32, stride: u32, size: usize)
-    -> Option<Vec<u32>> {
+fn on_gpu(
+    buffer: Option<&Buffer>,
+    offset: VkDeviceSize,
+    count: u32,
+    stride: u32,
+    size: usize,
+) -> Option<Vec<u32>> {
     let b = buffer?;
     let gpu = b.memory().map(|m| m.gpu).filter(|&g| g != 0)? as u64 + b.offset + offset;
-    let stride = if stride != 0 { stride as u64 } else { size as u64 };
+    let stride = if stride != 0 {
+        stride as u64
+    } else {
+        size as u64
+    };
     (crate::sim::cp_on() && crate::meta::kernel(crate::meta::Kind::Indirect, 0).is_some())
-        .then(|| (0..count as u64).map(|i| u32::try_from(gpu + i * stride).ok()).collect())
+        .then(|| {
+            (0..count as u64)
+                .map(|i| u32::try_from(gpu + i * stride).ok())
+                .collect()
+        })
         .flatten()
 }
 
@@ -1234,7 +1482,9 @@ entrypoint! {
 
 /// `BORGVK_DUMP_PPM`: the colour attachment after each pass, as a binary PPM.
 fn dump_ppm(img: &Image, path: &std::path::Path) {
-    let Some(t) = crate::texels::Texels::of(img) else { return };
+    let Some(t) = crate::texels::Texels::of(img) else {
+        return;
+    };
     let (w, h) = (img.vk.extent.width, img.vk.extent.height);
     let pf = crate::fmt::pipe(img.vk.format);
     let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
@@ -1245,7 +1495,11 @@ fn dump_ppm(img: &Image, path: &std::path::Path) {
             if t.read(0, 0, [x, y, 0], 0, &mut texel) {
                 crate::fmt::unpack_rgba(pf, &texel, &mut v);
             }
-            out.extend(v[..3].iter().map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+            out.extend(
+                v[..3]
+                    .iter()
+                    .map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8),
+            );
         }
     }
     let _ = std::fs::write(path, out);

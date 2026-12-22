@@ -35,10 +35,17 @@ impl TexDesc {
     pub fn pack(&self) -> [u32; 3] {
         let sw = |i: usize| (self.swizzle[i] & 7) << (20 + 3 * i);
         [
-            (self.width - 1) | (self.height - 1) << 16 | (self.ty as u32) << 28
+            (self.width - 1)
+                | (self.height - 1) << 16
+                | (self.ty as u32) << 28
                 | (self.linear as u32) << 30,
-            (self.depth_or_layers - 1) | (self.levels - 1) << 10 | (self.format as u32) << 14
-                | sw(0) | sw(1) | sw(2) | sw(3),
+            (self.depth_or_layers - 1)
+                | (self.levels - 1) << 10
+                | (self.format as u32) << 14
+                | sw(0)
+                | sw(1)
+                | sw(2)
+                | sw(3),
             self.pitch,
         ]
     }
@@ -99,9 +106,15 @@ mod tests {
             pitch: 0x1234,
         };
         let [w1, w2, w3] = d.pack();
-        assert_eq!((w1 & 0xffff, w1 >> 16 & 0xfff, w1 >> 28 & 3, w1 >> 30 & 1), (255, 63, 3, 0));
+        assert_eq!(
+            (w1 & 0xffff, w1 >> 16 & 0xfff, w1 >> 28 & 3, w1 >> 30 & 1),
+            (255, 63, 3, 0)
+        );
         assert_eq!((w2 & 0x3ff, w2 >> 10 & 0xf, w2 >> 14 & 0x3f), (11, 8, 15));
-        assert_eq!((w2 >> 20 & 7, w2 >> 23 & 7, w2 >> 26 & 7, w2 >> 29), (6, 5, 4, 3));
+        assert_eq!(
+            (w2 >> 20 & 7, w2 >> 23 & 7, w2 >> 26 & 7, w2 >> 29),
+            (6, 5, 4, 3)
+        );
         assert_eq!(w3, 0x1234);
     }
 
@@ -134,7 +147,10 @@ mod tests {
         };
         let [w0, w1, w2, w3] = s.pack();
         assert_eq!(w0 & 7, 2);
-        assert_eq!((w0 >> 3 & 7, w0 >> 6 & 7, w0 >> 9 & 7, w0 >> 12 & 7), (4, 2, 1, 5));
+        assert_eq!(
+            (w0 >> 3 & 7, w0 >> 6 & 7, w0 >> 9 & 7, w0 >> 12 & 7),
+            (4, 2, 1, 5)
+        );
         assert_eq!((w0 >> 15 & 1, w0 >> 16 & 7, w0 >> 19), (1, 7, 0));
         assert_eq!((w1, w2, f32::from_bits(w3)), (0, 0, 1000.0));
     }

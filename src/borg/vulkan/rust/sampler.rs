@@ -4,9 +4,9 @@
 //! VkSampler: the runtime's sampler and the descriptor the texture unit reads.
 
 use crate::device::Device;
-use crate::entrypoint::{entrypoint, handle, pointee, vk_error, Handle};
+use crate::entrypoint::{Handle, entrypoint, handle, pointee, vk_error};
 use crate::ffi::*;
-use crate::object::{allocate, Zeroed};
+use crate::object::{Zeroed, allocate};
 use borg_layout::descriptor::SamplerDesc;
 
 handle!(VkSampler, Sampler, VK_OBJECT_TYPE_SAMPLER);

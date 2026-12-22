@@ -3,15 +3,15 @@
 //! Compute shaders: their entry point, memory windows and value tracking.
 
 use crate::Comp;
-use crate::{BorgInstr, NO_DST};
-use crate::isel::resolve_vm;
-use crate::state::{Selection, ShaderState};
+use crate::HashMap;
 use crate::Loc;
+use crate::Mnem;
+use crate::isel::resolve_vm;
+use crate::opcodes::{CSR_GROUP_ID_X, CSR_ROOT, Op};
+use crate::state::{Selection, ShaderState};
+use crate::{BorgInstr, NO_DST};
 use compiler::bindings::*;
 use compiler::nir::AsDef;
-use crate::HashMap;
-use crate::opcodes::{Op, CSR_GROUP_ID_X, CSR_ROOT};
-use crate::Mnem;
 
 pub(crate) const SLOT_BASE_WORDS: u32 = 0x40000;
 pub(crate) const SLOT_WORDS: u32 = 0x80000;
@@ -20,7 +20,7 @@ const SLOT_BASE: u32 = 4 * SLOT_BASE_WORDS;
 const SLOT_BYTES: u32 = 4 * SLOT_WORDS;
 const LANES: u32 = 4; // BorgConfig.Simt: fragLanes
 const MAX_WORDS: usize = 16379; // the code at 0xF0000 up to the root
-                                // table at 0xFFFF0, with its HALT
+// table at 0xFFFF0, with its HALT
 pub(crate) const WG_BASE_REG: u32 = 12;
 /// Binding slots, enough for Vulkan 1.0's per-stage limits (12 uniform, 4 storage buffers, 16
 /// sampled and 4 storage images); shared memory and the spill slots follow the windows they had.
@@ -59,7 +59,7 @@ pub struct ComputeState {
     presets: Vec<(u8, u32)>, // registers the driver or the grid split fills
     ws: [u32; 3],
     pub(crate) slots: HashMap<u32, (u32, u32)>, // binding slot -> base and limit
-                                                // vregs, loaded in the prologue
+    // vregs, loaded in the prologue
     root: Option<u32>, // the dispatch block's address, read in the prologue
     pub(crate) prologue: Vec<BorgInstr>,
 }
@@ -95,13 +95,22 @@ impl ShaderState {
                     Some(&w) => self.konst(w.wrapping_mul(4)),
                     None => {
                         let (t, two) = (self.prog.fresh(), self.konst(2));
-                        out.push(BorgInstr { mnem: Op::Sll.into(), dst: t, srcs: vec![a, two],
-                            swz: vec![c, 0], imm: 0 });
+                        out.push(BorgInstr {
+                            mnem: Op::Sll.into(),
+                            dst: t,
+                            srcs: vec![a, two],
+                            swz: vec![c, 0],
+                            imm: 0,
+                        });
                         t
                     }
                 };
                 i.swz[0] = 0;
-                i.mnem = if op == Op::Load { Op::Lw.into() } else { Op::Sw.into() };
+                i.mnem = if op == Op::Load {
+                    Op::Lw.into()
+                } else {
+                    Op::Sw.into()
+                };
             }
             out.push(i);
         }
@@ -116,16 +125,22 @@ impl ShaderState {
             if !matches!(prog[i].mnem, Mnem::Op(Op::Load | Op::Lw)) {
                 continue;
             }
-            let Some(&a) = kval.get(&prog[i].srcs[0]) else { continue };
+            let Some(&a) = kval.get(&prog[i].srcs[0]) else {
+                continue;
+            };
             let d = prog[i].dst;
             let mut j = i + 1;
             while j < prog.len() {
                 let n = &prog[j];
-                let stop = n.dst == d || n.srcs.contains(&d) || match n.mnem {
-                    Mnem::Op(Op::Store | Op::Sw) => kval.get(&n.srcs[0]).map_or(true, |&b| b == a),
-                    _ if crate::has_effect(n) => true,
-                    m => crate::block::starts_block(m) || crate::block::ends_block(m),
-                };
+                let stop = n.dst == d
+                    || n.srcs.contains(&d)
+                    || match n.mnem {
+                        Mnem::Op(Op::Store | Op::Sw) => {
+                            kval.get(&n.srcs[0]).map_or(true, |&b| b == a)
+                        }
+                        _ if crate::has_effect(n) => true,
+                        m => crate::block::starts_block(m) || crate::block::ends_block(m),
+                    };
                 if stop {
                     break;
                 }
@@ -135,7 +150,6 @@ impl ShaderState {
             prog.insert(j - 1, ins);
         }
     }
-
 }
 
 impl Selection<'_> {
@@ -249,8 +263,10 @@ impl Selection<'_> {
         if alu.def.num_components != 1 || s.len() != 2 {
             return false;
         }
-        let (Some(a), Some(b)) = (self.known(s[0].src.as_def().index, s[0].swizzle[0]),
-            self.known(s[1].src.as_def().index, s[1].swizzle[0])) else {
+        let (Some(a), Some(b)) = (
+            self.known(s[0].src.as_def().index, s[0].swizzle[0]),
+            self.known(s[1].src.as_def().index, s[1].swizzle[0]),
+        ) else {
             return false;
         };
         let r = match alu.op {
@@ -290,7 +306,11 @@ impl Selection<'_> {
         let s = alu.srcs_as_slice();
         let a = resolve_vm(&self.sel.vec_map, s[0].src.as_def().index, s[0].swizzle[0]);
         let b = resolve_vm(&self.sel.vec_map, s[1].src.as_def().index, s[1].swizzle[0]);
-        let op = if alu.op == nir_op_fmin { Op::FminS } else { Op::FmaxS };
+        let op = if alu.op == nir_op_fmin {
+            Op::FminS
+        } else {
+            Op::FmaxS
+        };
         let v = self.prog.opc(op, &[a, b]);
         self.sel.vec_map.insert(alu.def.index, vec![(v, 0)]);
     }
@@ -316,7 +336,9 @@ impl Selection<'_> {
                 Op::Or => x | y,
                 _ => x ^ y,
             }),
-            (Op::And, Val::K(1), o) | (Op::And, o, Val::K(1)) | (Op::Or, Val::K(0), o)
+            (Op::And, Val::K(1), o)
+            | (Op::And, o, Val::K(1))
+            | (Op::Or, Val::K(0), o)
             | (Op::Or, o, Val::K(0)) => o,
             (Op::And, Val::K(0), _) | (Op::And, _, Val::K(0)) => Val::K(0),
             (Op::Or, Val::K(1), _) | (Op::Or, _, Val::K(1)) => Val::K(1),
@@ -329,7 +351,13 @@ impl Selection<'_> {
         let s = alu.srcs_as_slice();
         let val = |cx: &mut Self, s: &nir_alu_src| {
             let d = s.src.as_def();
-            match cx.sel.nir.consts.get(&d.index).filter(|_| d.num_components == 1) {
+            match cx
+                .sel
+                .nir
+                .consts
+                .get(&d.index)
+                .filter(|_| d.num_components == 1)
+            {
                 Some(&b) => cx.vreg(Val::K(b)),
                 None => resolve_vm(&cx.sel.vec_map, d.index, s.swizzle[0]),
             }
@@ -351,8 +379,10 @@ impl Selection<'_> {
     /// A compare's 0 or 1 as the float NIR expects, its integer kept for selects and branches.
     unsafe fn compare_result(&mut self, alu: &nir_alu_instr, r: Val) {
         match r {
-            Val::K(b) => self.set(alu.def.index,
-                &[Val::K(if b != 0 { 1.0f32.to_bits() } else { 0 })]),
+            Val::K(b) => self.set(
+                alu.def.index,
+                &[Val::K(if b != 0 { 1.0f32.to_bits() } else { 0 })],
+            ),
             Val::R(v, c) => {
                 let f = self.prog.opc(Op::FcvtSW, &[(v, c)]);
                 self.sel.int_bool.insert(f, (v, c));
@@ -369,7 +399,11 @@ impl Selection<'_> {
     /// The slot of the buffer named by `idx`.
     fn slot(&mut self, idx: &nir_src) -> Option<u32> {
         let m = resolve_vm(&self.sel.vec_map, idx.as_def().index, 0).0;
-        let s = self.cs.desc.get(&m).map(|&(set, binding)| set * 16 + binding);
+        let s = self
+            .cs
+            .desc
+            .get(&m)
+            .map(|&(set, binding)| set * 16 + binding);
         if s.is_none() {
             self.fail("buffer index is not a known binding".into());
         }
@@ -387,7 +421,9 @@ impl Selection<'_> {
         let lim = self.load_at(root, (TABLE_OFF + 8 * slot + 4) / 4);
         let moved: Vec<BorgInstr> = self.prog.instrs.drain(start..).collect();
         self.cs.prologue.extend(moved);
-        let (Val::R(b, _), Val::R(l, _)) = (base, lim) else { unreachable!() };
+        let (Val::R(b, _), Val::R(l, _)) = (base, lim) else {
+            unreachable!()
+        };
         self.cs.slots.insert(slot, (b, l));
         (b, l)
     }
@@ -398,8 +434,13 @@ impl Selection<'_> {
             return r;
         }
         let r = self.prog.fresh();
-        self.cs.prologue.push(BorgInstr { mnem: Op::Csrrs.into(), dst: r, srcs: vec![],
-            swz: vec![], imm: CSR_ROOT });
+        self.cs.prologue.push(BorgInstr {
+            mnem: Op::Csrrs.into(),
+            dst: r,
+            srcs: vec![],
+            swz: vec![],
+            imm: CSR_ROOT,
+        });
         self.cs.root = Some(r);
         r
     }
@@ -407,14 +448,19 @@ impl Selection<'_> {
     /// Address of an access of `n` words at the byte offset `off` in the buffer named by `idx`,
     /// the offset clamped so that all n words stay in the binding's range (robustBufferAccess).
     fn access_addr(&mut self, idx: &nir_src, off: &nir_src, n: u32) -> Val {
-        let Some(slot) = self.slot(idx) else { return Val::K(0) };
+        let Some(slot) = self.slot(idx) else {
+            return Val::K(0);
+        };
         let (base, lim) = self.slot_regs(slot);
         let o = self.val(off, 0);
         if matches!(o, Val::K(0)) {
             return Val::R(base, 0);
         }
-        let lim = if n > 1 { self.add(Val::R(lim, 0), Val::K((4 * (n - 1)).wrapping_neg())) }
-            else { Val::R(lim, 0) };
+        let lim = if n > 1 {
+            self.add(Val::R(lim, 0), Val::K((4 * (n - 1)).wrapping_neg()))
+        } else {
+            Val::R(lim, 0)
+        };
         let w = self.bin(Op::Minu, o, lim);
         self.add(Val::R(base, 0), w)
     }
@@ -423,15 +469,25 @@ impl Selection<'_> {
     pub(crate) fn load_at(&mut self, a: Val, c: u32) -> Val {
         let a = self.vreg(a);
         let d = self.prog.fresh();
-        self.prog.instrs.push(BorgInstr { mnem: Op::Lw.into(), dst: d, srcs: vec![a.0],
-            swz: vec![a.1], imm: 4 * c });
+        self.prog.instrs.push(BorgInstr {
+            mnem: Op::Lw.into(),
+            dst: d,
+            srcs: vec![a.0],
+            swz: vec![a.1],
+            imm: 4 * c,
+        });
         Val::R(d, 0)
     }
 
     pub(crate) fn store_at(&mut self, a: Val, c: u32, v: Val) {
         let (a, v) = (self.vreg(a), self.vreg(v));
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sw.into(), dst: NO_DST, srcs: vec![a.0, v.0],
-            swz: vec![a.1, v.1], imm: 4 * c });
+        self.prog.instrs.push(BorgInstr {
+            mnem: Op::Sw.into(),
+            dst: NO_DST,
+            srcs: vec![a.0, v.0],
+            swz: vec![a.1, v.1],
+            imm: 4 * c,
+        });
     }
 
     fn load(&mut self, a: Val) -> Val {
@@ -441,8 +497,13 @@ impl Selection<'_> {
 
     fn store(&mut self, a: Val, v: Val) {
         let (a, v) = (self.vreg(a), self.vreg(v));
-        self.prog.instrs.push(BorgInstr { mnem: Op::Sw.into(), dst: NO_DST, srcs: vec![a.0, v.0],
-            swz: vec![a.1, v.1], imm: 0 });
+        self.prog.instrs.push(BorgInstr {
+            mnem: Op::Sw.into(),
+            dst: NO_DST,
+            srcs: vec![a.0, v.0],
+            swz: vec![a.1, v.1],
+            imm: 0,
+        });
     }
 
     /// The group the hardware runs: a packed quad holds four workgroups.
@@ -475,8 +536,9 @@ impl Selection<'_> {
                 self.set(d, &v);
             }
             nir_intrinsic_load_global_invocation_id => self.global_invocation_id(i),
-            nir_intrinsic_load_local_invocation_id
-            | nir_intrinsic_load_local_invocation_index if self.cs.packed => {
+            nir_intrinsic_load_local_invocation_id | nir_intrinsic_load_local_invocation_index
+                if self.cs.packed =>
+            {
                 let n = i.def.num_components as usize;
                 self.set(d, &vec![Val::K(0); n]);
             }
@@ -486,7 +548,11 @@ impl Selection<'_> {
                 let mut v = vec![];
                 for c in 0..3u32 {
                     let sh = self.shr(Val::R(r31, 0), 10 * c);
-                    v.push(if c == 2 { sh } else { self.bin(Op::And, sh, Val::K(1023)) });
+                    v.push(if c == 2 {
+                        sh
+                    } else {
+                        self.bin(Op::And, sh, Val::K(1023))
+                    });
                 }
                 self.set(d, &v);
             }
@@ -497,14 +563,21 @@ impl Selection<'_> {
             nir_intrinsic_load_num_workgroups => self.num_workgroups(i),
             nir_intrinsic_vulkan_resource_index => {
                 let m = self.prog.fresh();
-                self.cs.desc.insert(m, (i.get_const_index(NIR_INTRINSIC_DESC_SET),
-                    i.get_const_index(NIR_INTRINSIC_BINDING)));
+                self.cs.desc.insert(
+                    m,
+                    (
+                        i.get_const_index(NIR_INTRINSIC_DESC_SET),
+                        i.get_const_index(NIR_INTRINSIC_BINDING),
+                    ),
+                );
                 let zero = self.vreg(Val::K(0));
                 self.sel.vec_map.insert(d, vec![(m, 0), (m, 1), zero]);
             }
             nir_intrinsic_load_vulkan_descriptor => {
                 let s = i.get_src(0).as_def().index;
-                let comps = (0..3).map(|c| resolve_vm(&self.sel.vec_map, s, c)).collect();
+                let comps = (0..3)
+                    .map(|c| resolve_vm(&self.sel.vec_map, s, c))
+                    .collect();
                 self.sel.vec_map.insert(d, comps);
             }
             nir_intrinsic_load_push_constant => self.cs_push_constant(i),
@@ -523,7 +596,9 @@ impl Selection<'_> {
                 }
             }
             nir_intrinsic_get_ssbo_size => {
-                let Some(slot) = self.slot(i.get_src(0)) else { return };
+                let Some(slot) = self.slot(i.get_src(0)) else {
+                    return;
+                };
                 let root = Val::R(self.root(), 0);
                 let v = self.load_at(root, SIZES_OFF / 4 + slot);
                 self.set(d, &[v]);
@@ -534,24 +609,34 @@ impl Selection<'_> {
                 // One quad runs every instruction in all its lanes in order: it needs no barrier.
                 if control && ws[0] * ws[1] * ws[2] > LANES {
                     self.cs.shared = true;
-                    self.prog.instrs.push(BorgInstr { mnem: Op::Barrier.into(), dst: NO_DST,
-                        srcs: vec![], swz: vec![], imm: 0 });
+                    self.prog.instrs.push(BorgInstr {
+                        mnem: Op::Barrier.into(),
+                        dst: NO_DST,
+                        srcs: vec![],
+                        swz: vec![],
+                        imm: 0,
+                    });
                 }
             }
             nir_intrinsic_load_shared | nir_intrinsic_store_shared => self.shared_access(i),
-            nir_intrinsic_ssbo_atomic | nir_intrinsic_shared_atomic | nir_intrinsic_ssbo_atomic_swap
-            | nir_intrinsic_shared_atomic_swap | nir_intrinsic_global_atomic
+            nir_intrinsic_ssbo_atomic
+            | nir_intrinsic_shared_atomic
+            | nir_intrinsic_ssbo_atomic_swap
+            | nir_intrinsic_shared_atomic_swap
+            | nir_intrinsic_global_atomic
             | nir_intrinsic_global_atomic_swap => self.atomic(i),
             nir_intrinsic_load_global | nir_intrinsic_load_global_constant => {
                 let a = self.val(i.get_src(0), 0);
-                let v: Vec<Val> =
-                    (0..i.def.num_components as u32).map(|c| self.load_at(a, c)).collect();
+                let v: Vec<Val> = (0..i.def.num_components as u32)
+                    .map(|c| self.load_at(a, c))
+                    .collect();
                 self.set(d, &v);
             }
             nir_intrinsic_store_global => {
                 let a = self.val(i.get_src(1), 0);
                 for c in (0..i.get_src(0).num_components() as u32)
-                    .filter(|c| i.write_mask() & (1 << c) != 0) {
+                    .filter(|c| i.write_mask() & (1 << c) != 0)
+                {
                     let v = self.val(i.get_src(0), c as u8);
                     self.store_at(a, c, v);
                 }
@@ -569,7 +654,11 @@ impl Selection<'_> {
         for c in 0..3u8 {
             let wg = self.group_id(c);
             let size = ws[c as usize];
-            let mut x = if size == 1 { wg } else { self.mul(wg, Val::K(size)) };
+            let mut x = if size == 1 {
+                wg
+            } else {
+                self.mul(wg, Val::K(size))
+            };
             if size > 1 {
                 let r31 = self.fixed(31);
                 let sh = self.bin(Op::Srl, Val::R(r31, 0), Val::K(10 * c as u32));
@@ -631,8 +720,11 @@ impl Selection<'_> {
         let store = i.intrinsic == nir_intrinsic_store_shared;
         let o = self.val(i.get_src(if store { 1 } else { 0 }), 0);
         let base_b = i.base() as u32;
-        let n = if store { i.get_src(0).num_components() as u32 }
-            else { i.def.num_components as u32 };
+        let n = if store {
+            i.get_src(0).num_components() as u32
+        } else {
+            i.def.num_components as u32
+        };
         let mut v = vec![];
         for c in 0..n {
             if store && i.write_mask() & (1 << c) == 0 {
@@ -655,10 +747,14 @@ impl Selection<'_> {
 
     /// An atomic, run one lane at a time under the execution mask.
     unsafe fn atomic(&mut self, i: &nir_intrinsic_instr) {
-        let ssbo = matches!(i.intrinsic,
-            nir_intrinsic_ssbo_atomic | nir_intrinsic_ssbo_atomic_swap);
-        let global = matches!(i.intrinsic,
-            nir_intrinsic_global_atomic | nir_intrinsic_global_atomic_swap);
+        let ssbo = matches!(
+            i.intrinsic,
+            nir_intrinsic_ssbo_atomic | nir_intrinsic_ssbo_atomic_swap
+        );
+        let global = matches!(
+            i.intrinsic,
+            nir_intrinsic_global_atomic | nir_intrinsic_global_atomic_swap
+        );
         let a = if ssbo {
             self.cs.atomics = true;
             self.access_addr(i.get_src(0), i.get_src(1), 1)
@@ -711,14 +807,25 @@ impl Selection<'_> {
         let srcs = match cmp {
             // AMOCAS compares with rd and returns the old word in it.
             Some(c) => {
-                self.prog.instrs.push(BorgInstr { mnem: Op::Or.into(), dst: old,
-                    srcs: vec![c.0, c.0], swz: vec![c.1, c.1], imm: 0 });
+                self.prog.instrs.push(BorgInstr {
+                    mnem: Op::Or.into(),
+                    dst: old,
+                    srcs: vec![c.0, c.0],
+                    swz: vec![c.1, c.1],
+                    imm: 0,
+                });
                 vec![(a.0, a.1), x, (old, 0)]
             }
             None => vec![(a.0, a.1), x],
         };
         let (srcs, swz): (Vec<u32>, Vec<u8>) = srcs.into_iter().unzip();
-        self.prog.instrs.push(BorgInstr { mnem: amo.into(), dst: old, srcs, swz, imm: 0 });
+        self.prog.instrs.push(BorgInstr {
+            mnem: amo.into(),
+            dst: old,
+            srcs,
+            swz,
+            imm: 0,
+        });
         self.set(d, &[Val::R(old, 0)]);
     }
 }
@@ -748,8 +855,11 @@ pub(crate) unsafe fn compile_unified(nir: *mut nir_shader) -> Result<Out, String
 
 /// One compute compile: `compact` sinks loads to their uses and builds constants in branches,
 /// `pack` runs four 1x1x1 workgroups in one quad.
-unsafe fn compile_unified_with(nir: *mut nir_shader, compact: bool, pack: bool)
-    -> Result<Out, String> {
+unsafe fn compile_unified_with(
+    nir: *mut nir_shader,
+    compact: bool,
+    pack: bool,
+) -> Result<Out, String> {
     let (mut cx, sel, entry, _) = ShaderState::start(nir, crate::config::Flags(0), Vec::new());
     let ws = (*nir).info.workgroup_size;
     cx.cs.ws = [ws[0] as u32, ws[1] as u32, ws[2] as u32];
@@ -781,14 +891,23 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
     // TEX writes rd..rd+3: one block for every TEX.
     let mut forced = HashMap::default();
     if !cx.prog.tex_dsts.is_empty() {
-        let rd = (0..=20u8).rev().find(|&r| (r..r + 4).all(|x| !reserved.contains(&x)))
+        let rd = (0..=20u8)
+            .rev()
+            .find(|&r| (r..r + 4).all(|x| !reserved.contains(&x)))
             .ok_or(OUT_OF_REGISTERS)?;
         forced.extend(cx.prog.tex_dsts.iter().map(|&t| (t, rd)));
         reserved.extend(rd + 1..rd + 4);
     }
-    let n = cx.prog.instrs.iter().filter(|i| crate::emit::emits(i.mnem)).count();
+    let n = cx
+        .prog
+        .instrs
+        .iter()
+        .filter(|i| crate::emit::emits(i.mnem))
+        .count();
     if n > MAX_WORDS {
-        return Err(format!("{n} instructions exceed the {MAX_WORDS}-word program limit"));
+        return Err(format!(
+            "{n} instructions exceed the {MAX_WORDS}-word program limit"
+        ));
     }
     cx.spill_to_fit(&forced, &mut reserved, &[], 0)?;
     // A constant built again near its uses (remat_later) leaves its first build unread.
@@ -803,28 +922,41 @@ fn assemble_compute(cx: &mut ShaderState) -> Result<Out, String> {
         return Err(format!("{} instruction(s) without an encoding", enc.bad));
     }
     if enc.words.len() > MAX_WORDS {
-        return Err(format!("{} instructions exceed the {MAX_WORDS}-word program limit",
-            enc.words.len()));
+        return Err(format!(
+            "{} instructions exceed the {MAX_WORDS}-word program limit",
+            enc.words.len()
+        ));
     }
     let mut regs = cx.consts.cp.presets().to_vec();
     regs.extend(cx.cs.presets.iter().copied());
     if cx.cs.base_used {
         regs.extend((0..3).map(|c| ((WG_BASE_REG + c) as u8, 0)));
     }
-    let flags = cx.cs.atomics as u32 | cx.cs.nwg.map_or(0, |r| 2 | (r as u32) << 8)
+    let flags = cx.cs.atomics as u32
+        | cx.cs.nwg.map_or(0, |r| 2 | (r as u32) << 8)
         | (cx.cs.packed as u32) << 2;
     // Spill slots and private arrays are per LocalInvocationIndex: one workgroup at a time.
     let alone = cx.cs.shared || cx.spill.slots > 0 || cx.spill.base.is_some();
     let flags = flags | (!alone as u32) << 3;
-    Ok(Out { words: enc.words, regs, local: cx.cs.ws, flags })
+    Ok(Out {
+        words: enc.words,
+        regs,
+        local: cx.cs.ws,
+        flags,
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn borgc_compile_compute(
     nir: *mut nir_shader,
-    words: *mut u32, word_cap: u32, nwords: *mut u32,
-    regs: *mut u32, reg_cap: u32, nregs: *mut u32,
-    local: *mut u32, flags: *mut u32,
+    words: *mut u32,
+    word_cap: u32,
+    nwords: *mut u32,
+    regs: *mut u32,
+    reg_cap: u32,
+    nregs: *mut u32,
+    local: *mut u32,
+    flags: *mut u32,
 ) -> u32 {
     crate::borgc_capture(nir, 1, 0, -1);
     let key = if !nir.is_null() && crate::config::env().corpus_dir.is_some() {
@@ -832,8 +964,9 @@ pub unsafe extern "C" fn borgc_compile_compute(
     } else {
         None
     };
-    let ret = compile_compute_inner(nir, words, word_cap, nwords, regs, reg_cap, nregs, local,
-        flags);
+    let ret = compile_compute_inner(
+        nir, words, word_cap, nwords, regs, reg_cap, nregs, local, flags,
+    );
     if let Some(key) = key {
         // flags, local size, program words, then the (register, value) presets.
         let mut blob: Vec<u32> = vec![];
@@ -851,16 +984,21 @@ pub unsafe extern "C" fn borgc_compile_compute(
 
 unsafe fn compile_compute_inner(
     nir: *mut nir_shader,
-    words: *mut u32, word_cap: u32, nwords: *mut u32,
-    regs: *mut u32, reg_cap: u32, nregs: *mut u32,
-    local: *mut u32, flags: *mut u32,
+    words: *mut u32,
+    word_cap: u32,
+    nwords: *mut u32,
+    regs: *mut u32,
+    reg_cap: u32,
+    nregs: *mut u32,
+    local: *mut u32,
+    flags: *mut u32,
 ) -> u32 {
     // A compiler bug refuses the shader instead of aborting the driver.
-    let compiled = match std::panic::catch_unwind(
-        std::panic::AssertUnwindSafe(|| compile_unified(nir))) {
-        Ok(r) => r,
-        Err(_) => return 1,
-    };
+    let compiled =
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_unified(nir))) {
+            Ok(r) => r,
+            Err(_) => return 1,
+        };
     match compiled {
         Ok(o) if o.words.len() as u32 <= word_cap && o.regs.len() as u32 <= reg_cap => {
             for (i, w) in o.words.iter().enumerate() {
@@ -882,7 +1020,9 @@ unsafe fn compile_compute_inner(
             eprintln!(
                 "borgc[compute]: {} words / {} preset registers exceed \
                  the driver's {word_cap} / {reg_cap}",
-                o.words.len(), o.regs.len());
+                o.words.len(),
+                o.regs.len()
+            );
             2
         }
         Err(e) => {

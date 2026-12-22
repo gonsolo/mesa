@@ -7,10 +7,10 @@
 
 use crate::cmd_buffer::CommandBuffer;
 use crate::device::Device;
-use crate::entrypoint::{entrypoint, handle, pointee, vk_error, Handle};
+use crate::entrypoint::{Handle, entrypoint, handle, pointee, vk_error};
 use crate::ffi::*;
 use crate::memory::Buffer;
-use crate::object::{allocate, Zeroed};
+use crate::object::{Zeroed, allocate};
 use std::ffi::c_void;
 
 /// A pool's queries in device memory, each its result's low and high word, then its
@@ -128,8 +128,11 @@ fn write_result(dst: &mut [u8], v: (u64, bool), flags: VkQueryResultFlags) {
             continue;
         }
         let b = &mut dst[k * sz..(k + 1) * sz];
-        if wide { b.copy_from_slice(&v.to_ne_bytes()) }
-            else { b.copy_from_slice(&(v.min(u32::MAX as u64) as u32).to_ne_bytes()) }
+        if wide {
+            b.copy_from_slice(&v.to_ne_bytes())
+        } else {
+            b.copy_from_slice(&(v.min(u32::MAX as u64) as u32).to_ne_bytes())
+        }
     }
 }
 
@@ -236,12 +239,27 @@ entrypoint! {
 
 /// The results of the queries `r` written at `dst`, `stride` apart, by a kernel in the ring;
 /// whether it went in.
-fn copy_on_gpu(pool: &QueryPool, r: std::ops::Range<u32>, dst: u64, stride: u64,
-    flags: VkQueryResultFlags) -> bool {
-    let pushes: Option<Vec<Vec<u32>>> = r.clone().zip(0..).map(|(q, i)| {
-        Some(vec![pool.word(q, 0)?, u32::try_from(dst + i * stride).ok()?, flags])
-    }).collect();
-    let Some(pushes) = pushes.filter(|p| !p.is_empty()) else { return false };
+fn copy_on_gpu(
+    pool: &QueryPool,
+    r: std::ops::Range<u32>,
+    dst: u64,
+    stride: u64,
+    flags: VkQueryResultFlags,
+) -> bool {
+    let pushes: Option<Vec<Vec<u32>>> = r
+        .clone()
+        .zip(0..)
+        .map(|(q, i)| {
+            Some(vec![
+                pool.word(q, 0)?,
+                u32::try_from(dst + i * stride).ok()?,
+                flags,
+            ])
+        })
+        .collect();
+    let Some(pushes) = pushes.filter(|p| !p.is_empty()) else {
+        return false;
+    };
     crate::sim::ring_arena(|a| {
         crate::meta::free_stream(a, crate::meta::Kind::Query, &pushes)
             .is_some_and(|w| crate::sim::cp_on() && crate::sim::cp_push(&w))
@@ -281,13 +299,19 @@ entrypoint! {
 /// The GPU's 64-bit cycle counter at the command's turn: every command runs alone, so any stage
 /// reads the same point.
 fn write_timestamp(pool: &QueryPool, q: u32) {
-    let (Some(at), Some(avail)) = (pool.result(q), pool.avail(q)) else { return };
+    let (Some(at), Some(avail)) = (pool.result(q), pool.avail(q)) else {
+        return;
+    };
     let mut w = crate::cp::Words::default();
     w.timestamp(at);
     w.write(avail, 1);
     pool.command(w, || {
         let ns = unsafe { os_time_get_nano() } as u64;
-        pool.set(q, Some(ns / (1_000_000_000 / crate::cp::CLOCK_HZ as u64)), true);
+        pool.set(
+            q,
+            Some(ns / (1_000_000_000 / crate::cp::CLOCK_HZ as u64)),
+            true,
+        );
     });
 }
 

@@ -31,7 +31,9 @@ pub(crate) fn regalloc(
         let Some(&st) = def_at.get(&v) else { continue };
         let en = if block_len.get(&v).copied().unwrap_or(1) > 1 {
             last_use.get(&v).copied().unwrap_or(st)
-        } else { prog.len() };
+        } else {
+            prog.len()
+        };
         for k in 0..block_len.get(&v).copied().unwrap_or(1) {
             busy.entry(r + k).or_default().push((st, en));
         }
@@ -43,7 +45,10 @@ pub(crate) fn regalloc(
         .chain(extra_reserved.iter().copied())
         .collect();
     // r0 is x0 for ISA v2 instructions: only pinned values live there.
-    let mut free: Vec<u8> = (1..NUM_GPRS).rev().filter(|r| !reserved.contains(r)).collect();
+    let mut free: Vec<u8> = (1..NUM_GPRS)
+        .rev()
+        .filter(|r| !reserved.contains(r))
+        .collect();
     let mut active: Vec<(usize, u8)> = Vec::new(); // (live_end, phys_reg)
     let mut alloc: HashMap<u32, u8> = HashMap::default();
     let mut spills = 0usize;
@@ -73,8 +78,10 @@ pub(crate) fn regalloc(
         }
         active = keep;
 
-        let fits = |r: u8| busy.get(&r)
-            .map_or(true, |l| l.iter().all(|&(a, b)| end < a || start > b));
+        let fits = |r: u8| {
+            busy.get(&r)
+                .map_or(true, |l| l.iter().all(|&(a, b)| end < a || start > b))
+        };
         match free.iter().rposition(|&r| fits(r)) {
             Some(i) => {
                 let r = free.remove(i);
@@ -99,14 +106,19 @@ pub(crate) fn regalloc(
 #[cfg(test)]
 mod tests {
     use super::regalloc;
-    use crate::opcodes::Op;
     use crate::BorgInstr;
     use crate::HashMap;
+    use crate::opcodes::Op;
 
     fn chain(n: u32) -> Vec<BorgInstr> {
         (1..=n)
-            .map(|d| BorgInstr { mnem: Op::FaddS.into(), dst: d,
-                srcs: vec![d - 1, d.saturating_sub(2)], swz: vec![0, 0], imm: 0 })
+            .map(|d| BorgInstr {
+                mnem: Op::FaddS.into(),
+                dst: d,
+                srcs: vec![d - 1, d.saturating_sub(2)],
+                swz: vec![0, 0],
+                imm: 0,
+            })
             .collect()
     }
 
@@ -127,6 +139,9 @@ mod tests {
         let forced = HashMap::from_iter([(5u32, 9u8)]);
         let a = regalloc(&prog, &forced, &[0, 1, 2, 3], &[], &HashMap::default());
         assert_eq!(a[&5], 9);
-        assert!(a.iter().all(|(&v, &r)| v == 5 || ![0, 1, 2, 3].contains(&r)));
+        assert!(
+            a.iter()
+                .all(|(&v, &r)| v == 5 || ![0, 1, 2, 3].contains(&r))
+        );
     }
 }

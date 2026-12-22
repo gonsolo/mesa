@@ -5,9 +5,9 @@
 //! a command buffer holds the ring until it is set.
 
 use crate::device::Device;
-use crate::entrypoint::{entrypoint, handle, vk_error, Handle};
+use crate::entrypoint::{Handle, entrypoint, handle, vk_error};
 use crate::ffi::*;
-use crate::object::{allocate, Zeroed};
+use crate::object::{Zeroed, allocate};
 
 #[repr(C)]
 pub struct Event {
@@ -173,7 +173,13 @@ mod tests {
     #[test]
     fn host_and_commands_set_and_reset() {
         let mut word = 0u32;
-        let mut e = Event { base: Default::default(), fd: -1, gem: 0, gpu: 0, map: &mut word };
+        let mut e = Event {
+            base: Default::default(),
+            fd: -1,
+            gem: 0,
+            gpu: 0,
+            map: &mut word,
+        };
         e.base.type_ = VK_OBJECT_TYPE_EVENT;
         let h = VkEvent::from_object(&mut e);
         let dev = std::ptr::null_mut();
@@ -183,7 +189,11 @@ mod tests {
             assert_eq!(borgvk_GetEventStatus(dev, h), VK_EVENT_SET);
             borgvk_CmdResetEvent2(std::ptr::null_mut(), h, 0);
             assert_eq!(borgvk_GetEventStatus(dev, h), VK_EVENT_RESET);
-            borgvk_CmdSetEvent(std::ptr::null_mut(), VkEvent::from_object(std::ptr::null_mut()), 0);
+            borgvk_CmdSetEvent(
+                std::ptr::null_mut(),
+                VkEvent::from_object(std::ptr::null_mut()),
+                0,
+            );
         }
     }
 }

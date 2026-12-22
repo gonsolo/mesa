@@ -25,37 +25,37 @@ mod dispatch;
 mod draw;
 mod drm;
 mod engine;
-mod etc2;
 mod entrypoint;
+mod etc2;
 mod event;
 mod fmt;
 #[deny(unsafe_code)]
 mod format;
 mod heap;
+mod hw;
+mod image;
 mod list;
 mod litedram;
-mod hw;
+mod memory;
+mod meta;
+mod modifier;
 #[cfg(borgc)]
 mod nir_info;
 #[cfg(borgc)]
 mod nir_passes;
 mod object;
-mod image;
-mod memory;
-mod meta;
-mod modifier;
 mod physical_device;
 mod pipeline;
 mod query;
-mod record;
 mod queue;
+mod record;
 mod render;
 mod sampler;
 mod scanout;
 mod shader_cache;
+mod sim;
 mod stage_cache;
 mod state_upload;
-mod sim;
 mod stats;
 mod sync;
 #[deny(unsafe_code)]

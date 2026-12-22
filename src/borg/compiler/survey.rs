@@ -43,7 +43,8 @@ pub unsafe fn survey(entry: *mut nir_function_impl, stage: mesa_shader_stage) ->
                 } else if let Some(i) = instr.as_intrinsic() {
                     intrinsics += 1;
                     tex += (i.intrinsic == nir_intrinsic_load_constant
-                        && i.get_src(0).comp_as_uint(0).is_none()) as u32; // → TEX
+                        && i.get_src(0).comp_as_uint(0).is_none())
+                        as u32; // → TEX
                     push |= i.intrinsic == nir_intrinsic_load_push_constant;
                     mem |= i.intrinsic == nir_intrinsic_load_ubo
                         || i.intrinsic == nir_intrinsic_load_ssbo
@@ -65,5 +66,8 @@ pub unsafe fn survey(entry: *mut nir_function_impl, stage: mesa_shader_stage) ->
     if !todo.is_empty() {
         debug!("borgc:   needs lowering/selection: {}", todo.join(", "));
     }
-    Survey { total, push_window: push && mem }
+    Survey {
+        total,
+        push_window: push && mem,
+    }
 }

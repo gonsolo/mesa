@@ -5,9 +5,9 @@
 
 use crate::ffi::*;
 use crate::list::{Cmd, Code, PUSH_MAX_WORDS};
-use crate::vk::*;
 use crate::transport::capturing;
-use crate::util::{log, MESA_LOG_INFO, MESA_LOG_WARN};
+use crate::util::{MESA_LOG_INFO, MESA_LOG_WARN, log};
+use crate::vk::*;
 
 const TEXG_CHUNK: usize = BORGVK_TEXG_CHUNK as usize;
 
@@ -26,25 +26,37 @@ pub fn send_shader(stage: u8, code: Code) {
 pub fn send_push_constants(offset: u32, values: &[u8]) {
     let size = values.len() as u32;
     if size == 0 || offset & 3 != 0 || size & 3 != 0 {
-        log(MESA_LOG_WARN,
-            format!("borgvk: bad push-constant range (offset {offset}, size {size})"));
+        log(
+            MESA_LOG_WARN,
+            format!("borgvk: bad push-constant range (offset {offset}, size {size})"),
+        );
         return;
     }
     let (off_words, n_words) = (offset / 4, size / 4);
     if off_words >= PUSH_MAX_WORDS || n_words > PUSH_MAX_WORDS - off_words {
         log(
             MESA_LOG_WARN,
-            format!("borgvk: push-constant range {offset}..{} B exceeds the {} B limit",
-                offset.wrapping_add(size), PUSH_MAX_WORDS * 4),
+            format!(
+                "borgvk: push-constant range {offset}..{} B exceeds the {} B limit",
+                offset.wrapping_add(size),
+                PUSH_MAX_WORDS * 4
+            ),
         );
         return;
     }
-    emit(Cmd::Push(off_words,
-        values.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect()));
+    emit(Cmd::Push(
+        off_words,
+        values
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect(),
+    ));
     let what = if capturing() { "captured" } else { "sent" };
-    log(MESA_LOG_INFO, format!("borgvk: {what} {size} B of push constants at offset {offset}"));
+    log(
+        MESA_LOG_INFO,
+        format!("borgvk: {what} {size} B of push constants at offset {offset}"),
+    );
 }
-
 
 /// Depth bias constant and slope factors of the next draw.
 pub fn send_depth_bias(b: [f32; 2]) {
@@ -148,18 +160,32 @@ pub fn state_pack(ci: &VkGraphicsPipelineCreateInfo) -> [u32; 5] {
     let mut reg = [0, 0, 0, 7, 2];
     let rs = unsafe { ci.pRasterizationState.as_ref() };
     let ri = unsafe { vk_get_pipeline_rendering_create_info(ci).as_ref() };
-    let (has_z, has_s) = ri.map_or((true, true),
-        |r| (r.depthAttachmentFormat != VK_FORMAT_UNDEFINED,
-            r.stencilAttachmentFormat != VK_FORMAT_UNDEFINED));
+    let (has_z, has_s) = ri.map_or((true, true), |r| {
+        (
+            r.depthAttachmentFormat != VK_FORMAT_UNDEFINED,
+            r.stencilAttachmentFormat != VK_FORMAT_UNDEFINED,
+        )
+    });
     if let Some(ds) = unsafe { ci.pDepthStencilState.as_ref() } {
         let test = ds.depthTestEnable != 0 && has_z;
-        let cmp = if test { ds.depthCompareOp as u32 & 7 } else { 7 };
-        reg[3] = cmp | if test && ds.depthWriteEnable != 0 { 1 << 3 } else { 0 };
+        let cmp = if test {
+            ds.depthCompareOp as u32 & 7
+        } else {
+            7
+        };
+        reg[3] = cmp
+            | if test && ds.depthWriteEnable != 0 {
+                1 << 3
+            } else {
+                0
+            };
         if ds.stencilTestEnable != 0 && has_s {
             let (f, b) = (&ds.front, &ds.back);
             let ops = |s: &VkStencilOpState| {
-                (s.compareOp as u32 & 7) | (s.failOp as u32 & 7) << 3
-                    | (s.passOp as u32 & 7) << 6 | (s.depthFailOp as u32 & 7) << 9
+                (s.compareOp as u32 & 7)
+                    | (s.failOp as u32 & 7) << 3
+                    | (s.passOp as u32 & 7) << 6
+                    | (s.depthFailOp as u32 & 7) << 9
             };
             reg[0] = 1 | ops(f) << 1 | ops(b) << 13;
             reg[1] = stencil_face_pack(f);
@@ -168,21 +194,39 @@ pub fn state_pack(ci: &VkGraphicsPipelineCreateInfo) -> [u32; 5] {
     }
     if let Some(rs) = rs {
         reg[4] = (rs.cullMode & 3)
-            | if rs.frontFace == VK_FRONT_FACE_CLOCKWISE { 1 << 2 } else { 0 };
+            | if rs.frontFace == VK_FRONT_FACE_CLOCKWISE {
+                1 << 2
+            } else {
+                0
+            };
     }
     if let Some(ms) = unsafe { ci.pMultisampleState.as_ref() } {
         let discard = rs.is_some_and(|rs| rs.rasterizerDiscardEnable != 0);
         if ms.rasterizationSamples == VK_SAMPLE_COUNT_4_BIT && !discard {
-            let mask = if ms.pSampleMask.is_null() { 0xF }
-                else { (unsafe { *ms.pSampleMask }) & 0xF };
-            reg[4] |= 1 << 31 | mask << 8 | if ms.alphaToCoverageEnable != 0 { 1 << 12 } else { 0 };
+            let mask = if ms.pSampleMask.is_null() {
+                0xF
+            } else {
+                (unsafe { *ms.pSampleMask }) & 0xF
+            };
+            reg[4] |= 1 << 31
+                | mask << 8
+                | if ms.alphaToCoverageEnable != 0 {
+                    1 << 12
+                } else {
+                    0
+                };
         }
     }
     reg
 }
 
 pub fn send_texture_chunk(off: u32, data: &[u8], desc_w123: &[u32; 3], sampler: &[u32; 4]) {
-    emit(Cmd::TexChunk(off, data[..data.len().min(TEXG_CHUNK)].to_vec(), *desc_w123, *sampler));
+    emit(Cmd::TexChunk(
+        off,
+        data[..data.len().min(TEXG_CHUNK)].to_vec(),
+        *desc_w123,
+        *sampler,
+    ));
 }
 
 /// The texture and sampler slot and the texel byte base of the texture packets that follow.
@@ -213,11 +257,26 @@ mod tests {
 
     #[test]
     fn shaders_and_texture_chunks() {
-        let code = Code { addr: 0x840_0000, n: 3, ..Default::default() };
+        let code = Code {
+            addr: 0x840_0000,
+            n: 3,
+            ..Default::default()
+        };
         assert_eq!(captured(|| send_shader(1, code)), [Cmd::Shader(1, code)]);
-        assert!(captured(|| send_shader(0, Code::default())).is_empty(), "no code, no shader");
+        assert!(
+            captured(|| send_shader(0, Code::default())).is_empty(),
+            "no code, no shader"
+        );
         let c = captured(|| send_texture_chunk(0x1234, &[5; 300], &[1, 2, 3], &[4, 5, 6, 7]));
-        assert_eq!(c, [Cmd::TexChunk(0x1234, vec![5; TEXG_CHUNK], [1, 2, 3], [4, 5, 6, 7])]);
+        assert_eq!(
+            c,
+            [Cmd::TexChunk(
+                0x1234,
+                vec![5; TEXG_CHUNK],
+                [1, 2, 3],
+                [4, 5, 6, 7]
+            )]
+        );
     }
 
     #[test]
@@ -245,8 +304,15 @@ mod tests {
     #[test]
     fn state_pack_defaults_depth_stencil_and_msaa() {
         assert_eq!(state_pack(&Default::default()), [0, 0, 0, 7, 2]);
-        let face = VkStencilOpState { compareOp: 7, failOp: 1, passOp: 2,
-            depthFailOp: 3, compareMask: 0x1FF, writeMask: 0xAB, reference: 0xCD };
+        let face = VkStencilOpState {
+            compareOp: 7,
+            failOp: 1,
+            passOp: 2,
+            depthFailOp: 3,
+            compareMask: 0x1FF,
+            writeMask: 0xAB,
+            reference: 0xCD,
+        };
         let ds = VkPipelineDepthStencilStateCreateInfo {
             depthTestEnable: 1,
             depthCompareOp: VK_COMPARE_OP_LESS_OR_EQUAL,
@@ -255,10 +321,15 @@ mod tests {
             back: face,
             ..Default::default()
         };
-        let rs = VkPipelineRasterizationStateCreateInfo { cullMode: 1,
-            frontFace: VK_FRONT_FACE_CLOCKWISE, ..Default::default() };
-        let ms = VkPipelineMultisampleStateCreateInfo { rasterizationSamples: VK_SAMPLE_COUNT_4_BIT,
-            ..Default::default() };
+        let rs = VkPipelineRasterizationStateCreateInfo {
+            cullMode: 1,
+            frontFace: VK_FRONT_FACE_CLOCKWISE,
+            ..Default::default()
+        };
+        let ms = VkPipelineMultisampleStateCreateInfo {
+            rasterizationSamples: VK_SAMPLE_COUNT_4_BIT,
+            ..Default::default()
+        };
         let ci = VkGraphicsPipelineCreateInfo {
             pDepthStencilState: &ds,
             pRasterizationState: &rs,
@@ -266,13 +337,25 @@ mod tests {
             ..Default::default()
         };
         let ops = 7 | 1 << 3 | 2 << 6 | 3 << 9;
-        assert_eq!(state_pack(&ci), [1 | ops << 1 | ops << 13, 0xFF | 0xAB << 8 | 0xCD << 16,
-            0xFF | 0xAB << 8 | 0xCD << 16, 3, 1 | 1 << 2 | 1 << 31 | 0xF << 8]);
+        assert_eq!(
+            state_pack(&ci),
+            [
+                1 | ops << 1 | ops << 13,
+                0xFF | 0xAB << 8 | 0xCD << 16,
+                0xFF | 0xAB << 8 | 0xCD << 16,
+                3,
+                1 | 1 << 2 | 1 << 31 | 0xF << 8
+            ]
+        );
     }
 
     fn push(offset: u32, words: &[u32], size: u32) -> Vec<Cmd> {
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes())
-            .chain(std::iter::repeat(0)).take(size as usize).collect();
+        let bytes: Vec<u8> = words
+            .iter()
+            .flat_map(|w| w.to_ne_bytes())
+            .chain(std::iter::repeat(0))
+            .take(size as usize)
+            .collect();
         captured(|| send_push_constants(offset, &bytes))
     }
 

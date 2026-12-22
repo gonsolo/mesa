@@ -4,8 +4,8 @@
 use crate::Comp;
 use crate::opcodes::Op;
 use crate::{BorgInstr, Mnem, NO_DST};
-use compiler::cfg::{CFGBuilder, CFG};
 use crate::{HashMap, HashSet};
+use compiler::cfg::{CFG, CFGBuilder};
 use std::ops::Range;
 
 /// What the quad runs in order under one exec mask: a block starts at a loop's label, a barrier or
@@ -13,7 +13,10 @@ use std::ops::Range;
 pub(crate) type Block = Vec<BorgInstr>;
 
 pub(crate) fn starts_block(m: Mnem) -> bool {
-    matches!(m, Mnem::Label | Mnem::Op(Op::Expush | Op::Exelse | Op::Expop | Op::Barrier))
+    matches!(
+        m,
+        Mnem::Label | Mnem::Op(Op::Expush | Op::Exelse | Op::Expop | Op::Barrier)
+    )
 }
 
 /// BRNZ is the only branch before emission: a loop's back edge.
@@ -43,23 +46,33 @@ fn spans(prog: &[BorgInstr]) -> Vec<Range<usize>> {
 pub(crate) fn blocks(prog: Vec<BorgInstr>) -> Vec<Block> {
     let s = spans(&prog);
     let mut it = prog.into_iter();
-    s.iter().map(|r| it.by_ref().take(r.len()).collect()).collect()
+    s.iter()
+        .map(|r| it.by_ref().take(r.len()).collect())
+        .collect()
 }
 
 /// Each instruction, and whether it starts a block.
 pub(crate) fn block_starts(prog: Vec<BorgInstr>) -> impl Iterator<Item = (bool, BorgInstr)> {
-    blocks(prog).into_iter().flat_map(|b| b.into_iter().enumerate().map(|(k, i)| (k == 0, i)))
+    blocks(prog)
+        .into_iter()
+        .flat_map(|b| b.into_iter().enumerate().map(|(k, i)| (k == 0, i)))
 }
 
 /// The blocks the quad can run next: the following one, and a branch's label.
 fn linear_succs(prog: &[BorgInstr], spans: &[Range<usize>]) -> Vec<Vec<usize>> {
-    let label = |l: u32| spans.iter()
-        .position(|r| prog[r.start].mnem == Mnem::Label && prog[r.start].imm == l);
+    let label = |l: u32| {
+        spans
+            .iter()
+            .position(|r| prog[r.start].mnem == Mnem::Label && prog[r.start].imm == l)
+    };
     (0..spans.len())
         .map(|b| {
             let last = &prog[spans[b].end - 1];
-            let mut s: Vec<usize> = Some(last).filter(|i| ends_block(i.mnem))
-                .and_then(|i| label(i.imm)).into_iter().collect();
+            let mut s: Vec<usize> = Some(last)
+                .filter(|i| ends_block(i.mnem))
+                .and_then(|i| label(i.imm))
+                .into_iter()
+                .collect();
             if b + 1 < spans.len() {
                 s.push(b + 1);
             }
@@ -211,8 +224,10 @@ impl NextUse {
             succs[p].push(s);
         }
         // Per block: the values it reads first, at their distance, and those it writes first.
-        let (mut first, mut killed) = (vec![HashMap::default(); spans.len()],
-            vec![HashSet::default(); spans.len()]);
+        let (mut first, mut killed) = (
+            vec![HashMap::default(); spans.len()],
+            vec![HashSet::default(); spans.len()],
+        );
         for (b, r) in spans.iter().enumerate() {
             for (k, i) in prog[r.clone()].iter().enumerate() {
                 for &v in &i.srcs {
@@ -225,7 +240,12 @@ impl NextUse {
                 }
             }
         }
-        let mut n = NextUse { at: first.clone(), spans, succs, around };
+        let mut n = NextUse {
+            at: first.clone(),
+            spans,
+            succs,
+            around,
+        };
         let mut changed = true;
         while changed {
             changed = false;
@@ -253,7 +273,11 @@ impl NextUse {
     }
 
     fn exit(&self, b: usize, s: usize) -> u32 {
-        if self.around[b].iter().all(|l| self.around[s].contains(l)) { 0 } else { LOOP_EXIT }
+        if self.around[b].iter().all(|l| self.around[s].contains(l)) {
+            0
+        } else {
+            LOOP_EXIT
+        }
     }
 
     fn block_of(&self, pos: usize) -> usize {
@@ -274,7 +298,11 @@ impl NextUse {
         let rest = (self.spans[b].end - pos) as u32;
         self.succs[b]
             .iter()
-            .filter_map(|&s| self.at[s].get(&v).map(|d| d.saturating_add(rest + self.exit(b, s))))
+            .filter_map(|&s| {
+                self.at[s]
+                    .get(&v)
+                    .map(|d| d.saturating_add(rest + self.exit(b, s)))
+            })
             .min()
             .unwrap_or(u32::MAX)
     }
@@ -283,7 +311,9 @@ impl NextUse {
     /// it enters live, as a lane runs that loop's earlier blocks again; else `pos`.
     pub(crate) fn split(&self, pos: usize, v: u32) -> usize {
         let b = self.block_of(pos);
-        self.around[b].iter().find(|&&l| self.at[l].contains_key(&v))
+        self.around[b]
+            .iter()
+            .find(|&&l| self.at[l].contains_key(&v))
             .map_or(pos, |&l| self.spans[l].start)
     }
 }
@@ -306,7 +336,8 @@ pub(crate) fn live_ranges(prog: &[BorgInstr]) -> HashMap<u32, (usize, usize)> {
     let spans = spans(prog);
     let succs = linear_succs(prog, &spans);
     let loops: Vec<(usize, usize)> = (0..spans.len())
-        .filter_map(|e| succs[e].iter().find(|&&l| l <= e).map(|&l| (l, e))).collect();
+        .filter_map(|e| succs[e].iter().find(|&&l| l <= e).map(|&l| (l, e)))
+        .collect();
     // Without a back edge a value is live from its first definition to its last use.
     if loops.is_empty() {
         return range;
@@ -386,17 +417,24 @@ pub(crate) fn live_ranges(prog: &[BorgInstr]) -> HashMap<u32, (usize, usize)> {
 
 /// Parallel copies, which all read before any writes, in an order that keeps that: a copy whose
 /// destination another still reads waits, and a cycle goes through a temporary.
-pub(crate) fn sequence_copies(mut todo: Vec<(u32, Comp)>,
-                              fresh: &mut dyn FnMut() -> u32) -> Vec<(u32, Comp)> {
+pub(crate) fn sequence_copies(
+    mut todo: Vec<(u32, Comp)>,
+    fresh: &mut dyn FnMut() -> u32,
+) -> Vec<(u32, Comp)> {
     todo.retain(|&(d, s)| s != (d, 0));
     let mut out = vec![];
     while !todo.is_empty() {
-        match todo.iter().position(|&(d, _)| !todo.iter().any(|&(_, (v, _))| v == d)) {
+        match todo
+            .iter()
+            .position(|&(d, _)| !todo.iter().any(|&(_, (v, _))| v == d))
+        {
             Some(k) => out.push(todo.remove(k)),
             None => {
                 let (d, t) = (todo[0].0, fresh());
                 out.push((t, (d, 0)));
-                todo.iter_mut().filter(|x| x.1 .0 == d).for_each(|x| x.1 .0 = t);
+                todo.iter_mut()
+                    .filter(|x| x.1.0 == d)
+                    .for_each(|x| x.1.0 = t);
             }
         }
     }
@@ -408,7 +446,13 @@ mod tests {
     use super::*;
 
     fn op(mnem: impl Into<Mnem>, dst: u32, imm: u32) -> BorgInstr {
-        BorgInstr { mnem: mnem.into(), dst, srcs: vec![], swz: vec![], imm }
+        BorgInstr {
+            mnem: mnem.into(),
+            dst,
+            srcs: vec![],
+            swz: vec![],
+            imm,
+        }
     }
 
     fn mnems(b: &Block) -> Vec<Mnem> {
@@ -431,19 +475,27 @@ mod tests {
     #[test]
     fn blocks_start_at_labels_and_mask_changes_and_end_after_branches() {
         let b = blocks(a_loop());
-        assert_eq!(b.iter().map(mnems).collect::<Vec<_>>(), vec![
-            vec![Mnem::Op(Op::FaddS)],
-            vec![Mnem::Label],
-            vec![Mnem::Op(Op::Expush), Mnem::Op(Op::FmulS)],
-            vec![Mnem::Op(Op::Expop), Mnem::Op(Op::Exany), Mnem::Op(Op::Brnz)],
-            vec![Mnem::Op(Op::FaddS)],
-        ]);
+        assert_eq!(
+            b.iter().map(mnems).collect::<Vec<_>>(),
+            vec![
+                vec![Mnem::Op(Op::FaddS)],
+                vec![Mnem::Label],
+                vec![Mnem::Op(Op::Expush), Mnem::Op(Op::FmulS)],
+                vec![Mnem::Op(Op::Expop), Mnem::Op(Op::Exany), Mnem::Op(Op::Brnz)],
+                vec![Mnem::Op(Op::FaddS)],
+            ]
+        );
         assert_eq!(b.concat().len(), a_loop().len());
     }
     #[test]
     fn loop_values_live_for_the_whole_loop() {
-        let v = |mnem: Op, dst: u32, srcs: &[u32]| BorgInstr { mnem: mnem.into(), dst,
-            srcs: srcs.to_vec(), swz: vec![0; srcs.len()], imm: 0 };
+        let v = |mnem: Op, dst: u32, srcs: &[u32]| BorgInstr {
+            mnem: mnem.into(),
+            dst,
+            srcs: srcs.to_vec(),
+            swz: vec![0; srcs.len()],
+            imm: 0,
+        };
         // 1 = before; LABEL; 3 = 2 + 1 (2 carried: read, then written); 4 defined, used after.
         let prog = vec![
             v(Op::Or, 1, &[9, 9]),
@@ -453,7 +505,13 @@ mod tests {
             v(Op::Or, 2, &[3, 3]),
             v(Op::Or, 4, &[3, 3]),
             v(Op::Add, 5, &[1, 1]),
-            BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![5], swz: vec![0], imm: 0 },
+            BorgInstr {
+                mnem: Op::Brnz.into(),
+                dst: NO_DST,
+                srcs: vec![5],
+                swz: vec![0],
+                imm: 0,
+            },
             v(Op::Add, 6, &[4, 4]),
         ];
         let r = live_ranges(&prog);
@@ -463,7 +521,13 @@ mod tests {
         assert_eq!(r[&3], (3, 5), "a value of one trip");
     }
     fn m(mnem: impl Into<Mnem>, dst: u32, srcs: &[u32]) -> BorgInstr {
-        BorgInstr { mnem: mnem.into(), dst, srcs: srcs.to_vec(), swz: vec![0; srcs.len()], imm: 0 }
+        BorgInstr {
+            mnem: mnem.into(),
+            dst,
+            srcs: srcs.to_vec(),
+            swz: vec![0; srcs.len()],
+            imm: 0,
+        }
     }
 
     fn edges(prog: &[BorgInstr]) -> Vec<(usize, usize)> {
@@ -474,8 +538,12 @@ mod tests {
 
     /// A loop as selection marks it: alive 1, go 2, any 3; `body` between its push and its end.
     fn in_loop(body: Vec<BorgInstr>) -> Vec<BorgInstr> {
-        let mut p = vec![m(Op::Or, 1, &[9, 9]), m(Mnem::Label, NO_DST, &[]), m(Op::Or, 2, &[1, 1]),
-            m(Op::Expush, NO_DST, &[2])];
+        let mut p = vec![
+            m(Op::Or, 1, &[9, 9]),
+            m(Mnem::Label, NO_DST, &[]),
+            m(Op::Or, 2, &[1, 1]),
+            m(Op::Expush, NO_DST, &[2]),
+        ];
         p.extend(body);
         p.extend([
             m(Op::Expop, NO_DST, &[]),
@@ -531,7 +599,19 @@ mod tests {
             m(Op::FaddS, 3, &[]),
             m(Op::Expop, NO_DST, &[]),
         ];
-        assert_eq!(edges(&p), vec![(0, 1), (0, 5), (1, 2), (1, 3), (2, 4), (3, 4), (4, 6), (5, 6)]);
+        assert_eq!(
+            edges(&p),
+            vec![
+                (0, 1),
+                (0, 5),
+                (1, 2),
+                (1, 3),
+                (2, 4),
+                (3, 4),
+                (4, 6),
+                (5, 6)
+            ]
+        );
         let c = Cfg::new(&p);
         assert!(c.dominates(1, 4) && !c.dominates(2, 4) && !c.dominates(1, 6) && c.dominates(0, 6));
     }
@@ -540,20 +620,53 @@ mod tests {
         // 0 pre, 1 head, 2 body, 3 break, 4 else, 5 join,
         // 6 REPUSH, 7 its pop, 8..10 loop end, 11 after.
         let p = in_loop(jump_then(Mnem::Break));
-        assert_eq!(edges(&p), vec![(0, 1), (1, 2), (2, 3), (2, 4), (3, 11), (4, 5), (5, 6), (6, 7),
-            (7, 8), (8, 9), (9, 10), (10, 1)]);
+        assert_eq!(
+            edges(&p),
+            vec![
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (2, 4),
+                (3, 11),
+                (4, 5),
+                (5, 6),
+                (6, 7),
+                (7, 8),
+                (8, 9),
+                (9, 10),
+                (10, 1)
+            ]
+        );
         let c = Cfg::new(&p);
-        assert!(c.dominates(2, 11) && c.dominates(3, 11) && !c.dominates(6, 11)
-            && c.dominates(6, 10));
+        assert!(
+            c.dominates(2, 11) && c.dominates(3, 11) && !c.dominates(6, 11) && c.dominates(6, 10)
+        );
     }
     #[test]
     fn a_continue_goes_back_to_the_head() {
         let p = in_loop(jump_then(Mnem::Continue));
-        assert_eq!(edges(&p), vec![(0, 1), (1, 2), (2, 3), (2, 4), (3, 1), (4, 5), (5, 6), (6, 7),
-            (7, 8), (8, 9), (9, 10), (10, 1), (10, 11)]);
+        assert_eq!(
+            edges(&p),
+            vec![
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (2, 4),
+                (3, 1),
+                (4, 5),
+                (5, 6),
+                (6, 7),
+                (7, 8),
+                (8, 9),
+                (9, 10),
+                (10, 1),
+                (10, 11)
+            ]
+        );
         let c = Cfg::new(&p);
-        assert!(c.dominates(2, 10) && c.dominates(6, 11) && !c.dominates(3, 1)
-            && c.dominates(1, 3));
+        assert!(
+            c.dominates(2, 10) && c.dominates(6, 11) && !c.dominates(3, 1) && c.dominates(1, 3)
+        );
     }
     #[test]
     fn next_uses_take_the_nearer_side_and_end_at_a_write() {
@@ -583,7 +696,10 @@ mod tests {
         let n = NextUse::new(&p).at;
         let after = n.len() - 1;
         assert!(n[after].contains_key(&7));
-        assert!(n[1][&7] >= LOOP_EXIT, "from the head, 7 is only used after the loop");
+        assert!(
+            n[1][&7] >= LOOP_EXIT,
+            "from the head, 7 is only used after the loop"
+        );
         assert!(n[1][&1] < LOOP_EXIT, "1 is read in the loop");
     }
     #[test]
@@ -593,14 +709,22 @@ mod tests {
         p.insert(0, m(Op::FaddS, 7, &[]));
         let n = NextUse::new(&p).at;
         let spans = spans(&p);
-        let end = (0..spans.len()).find(|&b| p[spans[b].end - 1].mnem == Op::Brnz).unwrap();
-        assert!(n[end][&7] < LOOP_EXIT, "the back edge does not leave the loop");
+        let end = (0..spans.len())
+            .find(|&b| p[spans[b].end - 1].mnem == Op::Brnz)
+            .unwrap();
+        assert!(
+            n[end][&7] < LOOP_EXIT,
+            "the back edge does not leave the loop"
+        );
     }
     #[test]
     fn a_split_in_a_loop_starts_at_the_head_for_a_value_it_enters_with() {
         // 7 from before the loop, read in its body; 6 defined and read within one trip.
-        let mut p = in_loop(vec![m(Op::FaddS, 6, &[7]), m(Op::FaddS, 5, &[6]),
-            m(Op::FaddS, 4, &[6])]);
+        let mut p = in_loop(vec![
+            m(Op::FaddS, 6, &[7]),
+            m(Op::FaddS, 5, &[6]),
+            m(Op::FaddS, 4, &[6]),
+        ]);
         p.insert(0, m(Op::FaddS, 7, &[]));
         let n = NextUse::new(&p);
         let head = p.iter().position(|i| i.mnem == Mnem::Label).unwrap();
@@ -620,7 +744,8 @@ mod tests {
         let spans = spans(&p);
         let around = loops_around(&p, &spans);
         let heads: Vec<usize> = (0..spans.len())
-            .filter(|&b| p[spans[b].start].mnem == Mnem::Label).collect();
+            .filter(|&b| p[spans[b].start].mnem == Mnem::Label)
+            .collect();
         assert_eq!(heads.len(), 2);
         assert!(around[heads[1]].len() == 1 && around[heads[1]] != around[heads[0]]);
         // 1 is read by each loop's `go`: near from both heads.
@@ -629,10 +754,15 @@ mod tests {
     #[test]
     fn parallel_copies_keep_their_sources() {
         let mut n = 100;
-        let mut fresh = || { n += 1; n };
+        let mut fresh = || {
+            n += 1;
+            n
+        };
         // 1 <- 2 and 2 <- 3: 1 first, while 2 still holds its old value.
-        assert_eq!(sequence_copies(vec![(2, (3, 0)), (1, (2, 0))], &mut fresh),
-            vec![(1, (2, 0)), (2, (3, 0))]);
+        assert_eq!(
+            sequence_copies(vec![(2, (3, 0)), (1, (2, 0))], &mut fresh),
+            vec![(1, (2, 0)), (2, (3, 0))]
+        );
         // A swap needs a temporary; a copy of itself goes.
         assert_eq!(
             sequence_copies(vec![(1, (2, 0)), (2, (1, 0)), (3, (3, 0))], &mut fresh),

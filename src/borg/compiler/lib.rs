@@ -27,11 +27,11 @@ mod config;
 mod consts;
 mod corpus;
 mod emit;
-mod fixed;
 mod encode;
 mod epilogue;
+mod fixed;
 mod ir;
-pub(crate) use ir::{has_effect, BorgInstr, Comp, CompMap, Loc, Producers, Program, Mnem, NO_DST};
+pub(crate) use ir::{BorgInstr, Comp, CompMap, Loc, Mnem, NO_DST, Producers, Program, has_effect};
 mod isel;
 mod legal;
 mod legalize;
@@ -66,11 +66,13 @@ extern "C" {
 
 /// Little-endian words of `b`, the last one zero-padded.
 pub fn words(b: &[u8]) -> Vec<u32> {
-    b.chunks(4).map(|c| {
-        let mut w = [0u8; 4];
-        w[..c.len()].copy_from_slice(c);
-        u32::from_le_bytes(w)
-    }).collect()
+    b.chunks(4)
+        .map(|c| {
+            let mut w = [0u8; 4];
+            w[..c.len()].copy_from_slice(c);
+            u32::from_le_bytes(w)
+        })
+        .collect()
 }
 
 /// Self-test: confirms the Rust crate is linked and callable across the FFI.
@@ -92,7 +94,9 @@ pub unsafe extern "C" fn borgc_compile_nir(
     borgc_capture(nir, 0, vfetch, -1);
     let flags = Flags(vfetch);
     let targets: Vec<Flags> = if flags.multi_target() && !targets.is_null() {
-        std::slice::from_raw_parts(targets, flags.target_count()).iter().map(|&t| Flags(t))
+        std::slice::from_raw_parts(targets, flags.target_count())
+            .iter()
+            .map(|&t| Flags(t))
             .collect()
     } else {
         Vec::new()
@@ -102,7 +106,11 @@ pub unsafe extern "C" fn borgc_compile_nir(
     } else {
         None
     };
-    let mut inf = BorgcInfo { spill_slots: 0, push_window: 0, sample_mask: 0 };
+    let mut inf = BorgcInfo {
+        spill_slots: 0,
+        push_window: 0,
+        sample_mask: 0,
+    };
     // A compiler bug refuses the shader instead of aborting the driver.
     let ret = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         compile_nir_inner(nir, out_buf, buf_cap, out_len, flags, targets, &mut inf)

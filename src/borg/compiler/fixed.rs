@@ -1,12 +1,12 @@
 // Copyright © 2026 Andreas Wendleder
 // SPDX-License-Identifier: MIT
 //! Registers the hardware fixes (TEX results, presets), then the call into the allocator.
-use crate::regalloc::regalloc;
-use crate::state::{ShaderState, Stage};
+use crate::HashMap;
 use crate::opcodes::CSR_BARY0;
 use crate::opcodes::Op;
+use crate::regalloc::regalloc;
+use crate::state::{ShaderState, Stage};
 use crate::{Loc, NO_DST};
-use crate::HashMap;
 
 pub fn fixed_regs(cx: &ShaderState) -> (HashMap<u32, u8>, Vec<u8>) {
     let is_vertex = cx.stage == Stage::Vertex;
@@ -30,7 +30,10 @@ pub fn fixed_regs(cx: &ShaderState) -> (HashMap<u32, u8>, Vec<u8>) {
         }
         extra_reserved.extend_from_slice(&[4, 21, 22, 23, 29]);
         // The barycentrics' CSRs read r5-r7 until the raster ROM keeps them elsewhere.
-        let reads_bary = cx.prog.instrs.iter()
+        let reads_bary = cx
+            .prog
+            .instrs
+            .iter()
             .any(|i| i.mnem == Op::Csrrs && (CSR_BARY0..CSR_BARY0 + 3).contains(&i.imm));
         if reads_bary {
             extra_reserved.extend_from_slice(&[5, 6, 7]);
@@ -47,9 +50,16 @@ pub fn fixed_regs(cx: &ShaderState) -> (HashMap<u32, u8>, Vec<u8>) {
     (forced, extra_reserved)
 }
 
-pub fn allocate(cx: &ShaderState, forced: &HashMap<u32, u8>,
-                extra_reserved: &mut Vec<u8>) -> Option<HashMap<u32, u8>> {
-    let soft: Vec<u8> = if cx.stage != Stage::Compute { vec![20, 21, 22, 23] } else { Vec::new() };
+pub fn allocate(
+    cx: &ShaderState,
+    forced: &HashMap<u32, u8>,
+    extra_reserved: &mut Vec<u8>,
+) -> Option<HashMap<u32, u8>> {
+    let soft: Vec<u8> = if cx.stage != Stage::Compute {
+        vec![20, 21, 22, 23]
+    } else {
+        Vec::new()
+    };
     let mut block_len: HashMap<u32, u8> = HashMap::default();
     for &t in &cx.prog.tex_dsts {
         block_len.insert(t, 4);
@@ -57,12 +67,19 @@ pub fn allocate(cx: &ShaderState, forced: &HashMap<u32, u8>,
     extra_reserved.retain(|r| !soft.contains(r));
     let alloc = regalloc(&cx.prog.instrs, forced, extra_reserved, &soft, &block_len);
     // A value without a register would be read and written as r0.
-    if let Some(i) = cx.prog.instrs.iter()
-        .find(|i| i.dst != NO_DST && !alloc.contains_key(&i.dst)) {
+    if let Some(i) = cx
+        .prog
+        .instrs
+        .iter()
+        .find(|i| i.dst != NO_DST && !alloc.contains_key(&i.dst))
+    {
         let mut res: Vec<u8> = extra_reserved.clone();
         res.sort();
         res.dedup();
-        debug!("borgc: out of registers ({} has none; reserved {:?})", i.mnem, res);
+        debug!(
+            "borgc: out of registers ({} has none; reserved {:?})",
+            i.mnem, res
+        );
         return None;
     }
     if crate::config::env().dump_alloc {
@@ -73,9 +90,19 @@ pub fn allocate(cx: &ShaderState, forced: &HashMap<u32, u8>,
                 (None, Some(Loc::Fixed(f))) => format!("R{f}"),
                 _ => format!("?{v}"),
             };
-            let s: Vec<String> = i.srcs.iter().zip(i.swz.iter())
-                .map(|(v, c)| format!("{}.{}", r(v), c)).collect();
-            eprintln!("borgc:A {} {} <- {} #{:#x}", i.mnem, r(&i.dst), s.join(", "), i.imm);
+            let s: Vec<String> = i
+                .srcs
+                .iter()
+                .zip(i.swz.iter())
+                .map(|(v, c)| format!("{}.{}", r(v), c))
+                .collect();
+            eprintln!(
+                "borgc:A {} {} <- {} #{:#x}",
+                i.mnem,
+                r(&i.dst),
+                s.join(", "),
+                i.imm
+            );
         }
     }
     Some(alloc)

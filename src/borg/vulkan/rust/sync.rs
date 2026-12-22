@@ -67,7 +67,10 @@ unsafe extern "C" fn wait_many(
     let any = flags & VK_SYNC_WAIT_ANY != 0;
     let mut g = locked();
     loop {
-        let n = waits.iter().filter(|w| unsafe { get(w.sync).signaled }).count();
+        let n = waits
+            .iter()
+            .filter(|w| unsafe { get(w.sync).signaled })
+            .count();
         if if any { n > 0 } else { n == waits.len() } {
             drop(g);
             // The host may now read what the GPU wrote.
@@ -82,8 +85,10 @@ unsafe extern "C" fn wait_many(
         if now >= abs_timeout {
             return VK_TIMEOUT;
         }
-        g = COND.wait_timeout(g, Duration::from_nanos(abs_timeout - now))
-            .unwrap_or_else(|e| e.into_inner()).0;
+        g = COND
+            .wait_timeout(g, Duration::from_nanos(abs_timeout - now))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
 }
 
@@ -111,19 +116,31 @@ mod tests {
     use super::*;
 
     fn sync() -> BinarySync {
-        BinarySync { base: unsafe { std::mem::zeroed() }, signaled: false }
+        BinarySync {
+            base: unsafe { std::mem::zeroed() },
+            signaled: false,
+        }
     }
 
     #[test]
     fn signal_move_and_wait() {
         let (mut a, mut b) = (sync(), sync());
         let (pa, pb) = (&mut a.base as *mut vk_sync, &mut b.base as *mut vk_sync);
-        let one = [vk_sync_wait { sync: pa, ..unsafe { std::mem::zeroed() } }];
+        let one = [vk_sync_wait {
+            sync: pa,
+            ..unsafe { std::mem::zeroed() }
+        }];
         unsafe {
             init(std::ptr::null_mut(), pa, 0);
-            assert_eq!(wait_many(std::ptr::null_mut(), 1, one.as_ptr(), 0, 0), VK_TIMEOUT);
+            assert_eq!(
+                wait_many(std::ptr::null_mut(), 1, one.as_ptr(), 0, 0),
+                VK_TIMEOUT
+            );
             signal(std::ptr::null_mut(), pa, 1);
-            assert_eq!(wait_many(std::ptr::null_mut(), 1, one.as_ptr(), 0, 0), VK_SUCCESS);
+            assert_eq!(
+                wait_many(std::ptr::null_mut(), 1, one.as_ptr(), 0, 0),
+                VK_SUCCESS
+            );
             move_(std::ptr::null_mut(), pb, pa);
             assert!(b.signaled && !a.signaled);
         }
@@ -134,7 +151,10 @@ mod tests {
         let a = Box::leak(Box::new(sync()));
         let pa = &mut a.base as *mut vk_sync as usize;
         let t = std::thread::spawn(move || {
-            let w = [vk_sync_wait { sync: pa as *mut vk_sync, ..unsafe { std::mem::zeroed() } }];
+            let w = [vk_sync_wait {
+                sync: pa as *mut vk_sync,
+                ..unsafe { std::mem::zeroed() }
+            }];
             unsafe { wait_many(std::ptr::null_mut(), 1, w.as_ptr(), 0, u64::MAX) }
         });
         std::thread::sleep(Duration::from_millis(20));

@@ -7,12 +7,12 @@
 //! keeps, and a `Prog` of the renders' registers and tile windows, which a device replays at
 //! submit.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use crate::arena::{Arena, Pool};
 use crate::ffi::*;
-use crate::types::BORGVK_CDATA_SLOT;
 use crate::object::VkBuf;
+use crate::types::BORGVK_CDATA_SLOT;
 use crate::wire::Draw;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub trait Gpu {
     fn reg(&mut self, off: u32, v: u32);
@@ -46,12 +46,14 @@ pub trait Gpu {
     }
     /// Register reads, each after an optional register write.
     fn reads(&mut self, ops: &[(Option<[u32; 2]>, u32)]) -> Vec<u32> {
-        ops.iter().map(|&(w, off)| {
-            if let Some([o, v]) = w {
-                self.reg(o, v);
-            }
-            self.read(off)
-        }).collect()
+        ops.iter()
+            .map(|&(w, off)| {
+                if let Some([o, v]) = w {
+                    self.reg(o, v);
+                }
+                self.read(off)
+            })
+            .collect()
     }
 }
 
@@ -124,7 +126,11 @@ pub fn fp16_of_byte(v: u8) -> u16 {
 /// The FP16 an sRGB attachment stores as code `v`: SrgbCodec's decode table.
 pub fn fp16_of_srgb(v: u8) -> u16 {
     let c = v as f64 / 255.0;
-    let l = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let l = if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    };
     f32_to_fp16((l as f32).to_bits())
 }
 
@@ -225,11 +231,18 @@ pub struct Code {
 
 /// The stages of `blobs` into the code pool, the fragment shader first so that its block's code
 /// base reaches it: the stages and the allocation. A malformed stage is left out.
-pub fn upload_code(pool: &mut Pool, fd: i32,
-    blobs: &[ShaderBlob; BORGVK_SHADER_STAGE_COUNT as usize]) -> Option<([Code; 2], (u32, u32))> {
+pub fn upload_code(
+    pool: &mut Pool,
+    fd: i32,
+    blobs: &[ShaderBlob; BORGVK_SHADER_STAGE_COUNT as usize],
+) -> Option<([Code; 2], (u32, u32))> {
     let ok = |s: usize| {
         let b = &blobs[s].data[..(blobs[s].len as usize).min(blobs[s].data.len())];
-        let max = if s == 0 { DRAW_VERT_SHADER_MAX_WORDS } else { DRAW_FRAG_SHADER_MAX_WORDS };
+        let max = if s == 0 {
+            DRAW_VERT_SHADER_MAX_WORDS
+        } else {
+            DRAW_FRAG_SHADER_MAX_WORDS
+        };
         let v = blob_varyings(b).filter(|_| b.len() >= 6 && blob_instrs(b) <= max)?;
         Some((b, blob_instrs(b), v))
     };
@@ -237,9 +250,21 @@ pub fn upload_code(pool: &mut Pool, fd: i32,
     let mut code = [Code::default(); 2];
     let mut at = 0;
     for s in [1, 0] {
-        let Some((_, n, varyings)) = stages[s] else { continue };
-        let words = if s == 0 { DRAW_VS_CONST_MAX_WORDS } else { DRAW_FS_CONST_WORDS };
-        code[s] = Code { addr: at, consts: at + (n + 1) * 4, n, varyings, ..Default::default() };
+        let Some((_, n, varyings)) = stages[s] else {
+            continue;
+        };
+        let words = if s == 0 {
+            DRAW_VS_CONST_MAX_WORDS
+        } else {
+            DRAW_FS_CONST_WORDS
+        };
+        code[s] = Code {
+            addr: at,
+            consts: at + (n + 1) * 4,
+            n,
+            varyings,
+            ..Default::default()
+        };
         at = (at + (n + 1 + words) * 4).next_multiple_of(16);
     }
     for s in [1, 0] {
@@ -255,10 +280,19 @@ pub fn upload_code(pool: &mut Pool, fd: i32,
     };
     for s in 0..2 {
         let Some((b, n, _)) = stages[s] else { continue };
-        let mut w: Vec<u32> = (0..n as usize).map(|i| le32(&b[BLOB_HEADER + 4 * i..])).collect();
+        let mut w: Vec<u32> = (0..n as usize)
+            .map(|i| le32(&b[BLOB_HEADER + 4 * i..]))
+            .collect();
         w.push(0);
-        w.resize((code[s].consts - code[s].addr) as usize / 4
-            + if s == 0 { DRAW_VS_CONST_MAX_WORDS } else { DRAW_FS_CONST_WORDS } as usize, 0);
+        w.resize(
+            (code[s].consts - code[s].addr) as usize / 4
+                + if s == 0 {
+                    DRAW_VS_CONST_MAX_WORDS
+                } else {
+                    DRAW_FS_CONST_WORDS
+                } as usize,
+            0,
+        );
         put(code[s].addr, &w);
         let nc = blobs[s].ncdata.min(BORGVK_CDATA_MAX) as usize;
         let mut cd = blobs[s].cdata[..nc].to_vec();
@@ -393,7 +427,10 @@ impl Builder {
             vert: None,
             frag: None,
             vertex_count: 0,
-            dp: DrawParams { instance_count: 1, ..Default::default() },
+            dp: DrawParams {
+                instance_count: 1,
+                ..Default::default()
+            },
             prepare: Vec::new(),
             clear: [0; 3],
             st: [0; 6],
@@ -430,22 +467,41 @@ impl Builder {
 
     fn sample_cfg(&self) -> u32 {
         let c = self.cull_cfg;
-        (if c >> 31 != 0 { (c >> 8) & 0x1F } else { 0xF | 1 << 6 }) | ((c >> 13) & 1) << 5
+        (if c >> 31 != 0 {
+            (c >> 8) & 0x1F
+        } else {
+            0xF | 1 << 6
+        }) | ((c >> 13) & 1) << 5
     }
 
     fn frame_stride_words(&self) -> u32 {
         self.fb_w * self.fb_h * flush_bytes(self.flush_format) / 4
-            * if self.ms != 0 { 4 } else { 1 } + 1
+            * if self.ms != 0 { 4 } else { 1 }
+            + 1
     }
 
     fn apply_layout(&mut self, g: &mut Out) {
         let stride = self.frame_stride_words();
-        g.reg(r!(flush_fb_base),
-            if self.place[0] != 0 { self.place[0] } else { DRAM_SPI_BASE + DRAM_OUT_OFFSET });
-        g.reg(r!(flush_format), self.flush_format | self.nocolor << 3 | self.srgb << 4);
+        g.reg(
+            r!(flush_fb_base),
+            if self.place[0] != 0 {
+                self.place[0]
+            } else {
+                DRAM_SPI_BASE + DRAM_OUT_OFFSET
+            },
+        );
+        g.reg(
+            r!(flush_format),
+            self.flush_format | self.nocolor << 3 | self.srgb << 4,
+        );
         g.reg(r!(flush_width), 31 - self.fb_w.max(1).leading_zeros());
-        let frames = if self.place[0] != 0
-            || self.pitch != 0 { 0 } else if stride > 0x10_0000 { 1 } else { 2 };
+        let frames = if self.place[0] != 0 || self.pitch != 0 {
+            0
+        } else if stride > 0x10_0000 {
+            1
+        } else {
+            2
+        };
         self.bin_base = DRAM_SPI_BASE + DRAM_OUT_OFFSET + frames * stride * 4;
         let (tw, th) = self.window();
         // A word per triangle below the records: the box cache (SEQ_TILE_ROWS[13:12]).
@@ -531,7 +587,9 @@ impl Builder {
     /// The fragment shader's FRAG_PC from the list's code base, a new base when it is out of
     /// reach.
     fn list_frag(&mut self) -> [u32; 2] {
-        let Code { addr: a, n, base, .. } = self.sh[1].code;
+        let Code {
+            addr: a, n, base, ..
+        } = self.sh[1].code;
         let fits = |b: u32| a > b && (a - b) / 4 + n + 2 <= 1 << 14;
         if self.sh[1].pc.is_none() && (self.list.frag_base == 0 || !fits(self.list.frag_base)) {
             self.list.frag_base = base;
@@ -556,17 +614,28 @@ impl Builder {
     /// room goes in parts.
     pub fn draw(&mut self, g: &mut Out) {
         let (n, dp, bias) = (self.vertex_count, self.dp, self.bias);
-        let room = self.vert.and_then(record_shift).map_or(0, |s| self.setup_room_tris(s) / 3 * 3);
+        let room = self
+            .vert
+            .and_then(record_shift)
+            .map_or(0, |s| self.setup_room_tris(s) / 3 * 3);
         // A triangle list's indices split like its vertices: the triangle index is 16 bits.
         let isz = [0, 2, 4][dp.index_type.min(2) as usize];
-        if dp.topology != 0 || isz != 0 && dp.restart != 0 || dp.instance_count > 1
-            || room == 0 || n <= room || dp.indirect.is_some() {
+        if dp.topology != 0
+            || isz != 0 && dp.restart != 0
+            || dp.instance_count > 1
+            || room == 0
+            || n <= room
+            || dp.indirect.is_some()
+        {
             return self.draw_part(g);
         }
         for first in (0..n).step_by(room as usize) {
             self.vertex_count = room.min(n - first);
-            (self.dp.first_vertex, self.dp.index_base) = if isz != 0 { (dp.first_vertex,
-                dp.index_base + first * isz) } else { (dp.first_vertex + first, dp.index_base) };
+            (self.dp.first_vertex, self.dp.index_base) = if isz != 0 {
+                (dp.first_vertex, dp.index_base + first * isz)
+            } else {
+                (dp.first_vertex + first, dp.index_base)
+            };
             self.bias = bias;
             self.draw_part(g);
         }
@@ -576,17 +645,28 @@ impl Builder {
     fn draw_part(&mut self, g: &mut Out) {
         let (bias_c, bias_s) = (self.bias[0], self.bias[1]);
         self.bias = [0; 2];
-        let Some(shift) = self.vert.and_then(record_shift) else { return };
-        if self.vertex_count == 0 || self.sh[0].code.addr == 0 || self.sh[1].code.addr == 0
-            || self.frag.is_none() {
+        let Some(shift) = self.vert.and_then(record_shift) else {
+            return;
+        };
+        if self.vertex_count == 0
+            || self.sh[0].code.addr == 0
+            || self.sh[1].code.addr == 0
+            || self.frag.is_none()
+        {
             return;
         }
         // An indirect draw may take the list's whole room: its kernel keeps it within.
-        let tris = if self.dp.indirect.is_some() { self.setup_room_tris(shift) }
-            else { self.vertex_count * self.dp.instance_count.max(1) };
+        let tris = if self.dp.indirect.is_some() {
+            self.setup_room_tris(shift)
+        } else {
+            self.vertex_count * self.dp.instance_count.max(1)
+        };
         let l = &self.list;
-        if l.n != 0 && (shift != l.shift || l.tris + tris > self.setup_room_tris(shift)
-            || l.n >= BORG_LIST_ENTRY_BYTES / 8 - 1) {
+        if l.n != 0
+            && (shift != l.shift
+                || l.tris + tris > self.setup_room_tris(shift)
+                || l.n >= BORG_LIST_ENTRY_BYTES / 8 - 1)
+        {
             self.flush(g);
         }
         if self.push_used && self.push_at == 0 {
@@ -605,14 +685,22 @@ impl Builder {
             let a = g.alloc((BORG_MAX_VATTRS + self.tex_n) * 64, 64);
             for s in 0..BORG_MAX_VATTRS {
                 for w in 0..16 {
-                    g.mem(a + s * 64 + w * 4,
-                        if w < 4 { self.vtab[s as usize][w as usize] } else { 0 });
+                    g.mem(
+                        a + s * 64 + w * 4,
+                        if w < 4 {
+                            self.vtab[s as usize][w as usize]
+                        } else {
+                            0
+                        },
+                    );
                 }
             }
             for k in 0..self.tex_n {
                 for w in 0..16 {
-                    g.mem(a + (BORG_MAX_VATTRS + k) * 64 + w * 4,
-                        self.tex_desc[k as usize][w as usize]);
+                    g.mem(
+                        a + (BORG_MAX_VATTRS + k) * 64 + w * 4,
+                        self.tex_desc[k as usize][w as usize],
+                    );
                 }
             }
             (self.list.vtab_addr, self.vtab_dirty) = (a, false);
@@ -624,7 +712,11 @@ impl Builder {
             // in the global table: the copy reaches it then, the slots between stay unwritten.
             let cdata = self.vtab[BORGVK_CDATA_SLOT as usize];
             let ci = BORG_VATTR_SLOT0 + BORGVK_CDATA_SLOT;
-            let nt = if cdata[0] != 0 { self.tex_n.max(ci + 1) } else { self.tex_n };
+            let nt = if cdata[0] != 0 {
+                self.tex_n.max(ci + 1)
+            } else {
+                self.tex_n
+            };
             let a = g.alloc(nt * 64 + self.samp_n * 16, 64);
             for k in 0..self.tex_n {
                 for w in 0..16 {
@@ -633,12 +725,18 @@ impl Builder {
             }
             if cdata[0] != 0 {
                 for w in 0..16 {
-                    g.mem(a + ci * 64 + w * 4, if w < 4 { cdata[w as usize] } else { 0 });
+                    g.mem(
+                        a + ci * 64 + w * 4,
+                        if w < 4 { cdata[w as usize] } else { 0 },
+                    );
                 }
             }
             for k in 0..self.samp_n {
                 for w in 0..4 {
-                    g.mem(a + nt * 64 + k * 16 + w * 4, self.samp[k as usize][w as usize]);
+                    g.mem(
+                        a + nt * 64 + k * 16 + w * 4,
+                        self.samp[k as usize][w as usize],
+                    );
                 }
             }
             (self.list.ftab_addr, self.list.ftab_samp, self.ftab_dirty) = (a, a + nt * 64, false);
@@ -670,9 +768,19 @@ impl Builder {
         st.push([r!(depth_bias_slope), bias_s]);
         match self.vp {
             Some(v) => {
-                for (f, val) in [r!(viewport_sx), r!(viewport_sy),
-                    r!(viewport_ox), r!(viewport_oy), r!(depth_scale),
-                    r!(depth_offset), r!(scissor_x), r!(scissor_y)].into_iter().zip(v) {
+                for (f, val) in [
+                    r!(viewport_sx),
+                    r!(viewport_sy),
+                    r!(viewport_ox),
+                    r!(viewport_oy),
+                    r!(depth_scale),
+                    r!(depth_offset),
+                    r!(scissor_x),
+                    r!(scissor_y),
+                ]
+                .into_iter()
+                .zip(v)
+                {
                     st.push([f, val]);
                 }
             }
@@ -688,18 +796,36 @@ impl Builder {
         }
         match self.vp.filter(|v| v[7] >> 26 & 1 != 0) {
             Some(v) => {
-                let r = [v[6] & 0x1FFF, v[7] & 0x1FFF, v[6] >> 13 & 0x1FFF, v[7] >> 13 & 0x1FFF];
+                let r = [
+                    v[6] & 0x1FFF,
+                    v[7] & 0x1FFF,
+                    v[6] >> 13 & 0x1FFF,
+                    v[7] >> 13 & 0x1FFF,
+                ];
                 let a = self.list.area.unwrap_or(r);
-                self.list.area =
-                    Some([a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]);
+                self.list.area = Some([
+                    a[0].min(r[0]),
+                    a[1].min(r[1]),
+                    a[2].max(r[2]),
+                    a[3].max(r[3]),
+                ]);
             }
             None => self.list.full = true,
         }
         let dp = self.dp;
-        st.push([r!(draw_cfg), 1 | dp.topology << 1 | dp.index_type << 3
-            | dp.restart << 5 | shift << 6 | dp.points << 10]);
-        if self.list.state_addr == 0 || self.list.state != st || self.list.table != dp.table
-            || self.list.state_ftab != ftex {
+        st.push([
+            r!(draw_cfg),
+            1 | dp.topology << 1
+                | dp.index_type << 3
+                | dp.restart << 5
+                | shift << 6
+                | dp.points << 10,
+        ]);
+        if self.list.state_addr == 0
+            || self.list.state != st
+            || self.list.table != dp.table
+            || self.list.state_ftab != ftex
+        {
             (self.list.state, self.list.table, self.list.state_ftab) = (st.clone(), dp.table, ftex);
             let at = g.alloc(16, 4);
             st[root_i][1] = Self::root_table(g, at, self.ls_base(1), ftex, fsamp, dp.table);
@@ -707,8 +833,14 @@ impl Builder {
             self.list.state_addr = self.list.blocks.len() as u32;
         }
         let at = g.alloc(16, 4);
-        let root = Self::root_table(g, at, self.ls_base(0),
-            self.list.vtab_addr - BORG_VATTR_SLOT0 * 64, fsamp, dp.table);
+        let root = Self::root_table(
+            g,
+            at,
+            self.ls_base(0),
+            self.list.vtab_addr - BORG_VATTR_SLOT0 * 64,
+            fsamp,
+            dp.table,
+        );
         let pr = [
             [r!(draw_vertex_count), self.vertex_count],
             [r!(draw_instance_count), dp.instance_count],
@@ -737,7 +869,12 @@ impl Builder {
         let (res, only) = self.resolve;
         let load = if res != [0; 4] { load & !8 } else { load };
         if res != [0; 4] {
-            let regs = [r!(att_resolve0), r!(att_resolve1), r!(att_resolve2), r!(att_resolve3)];
+            let regs = [
+                r!(att_resolve0),
+                r!(att_resolve1),
+                r!(att_resolve2),
+                r!(att_resolve3),
+            ];
             for (o, v) in regs.into_iter().zip(res) {
                 g.reg(o, v);
             }
@@ -745,13 +882,26 @@ impl Builder {
         }
         let cc_lo = (self.clear[2] as u32) << 16 | FP16_MAX_DEPTH;
         let cc_hi = (self.clear[0] as u32) << 16 | self.clear[1] as u32;
-        g.reg(r!(seq_fb_base),
-            if self.place[0] != 0 { self.place[0] } else { DRAM_SPI_BASE + DRAM_OUT_OFFSET });
+        g.reg(
+            r!(seq_fb_base),
+            if self.place[0] != 0 {
+                self.place[0]
+            } else {
+                DRAM_SPI_BASE + DRAM_OUT_OFFSET
+            },
+        );
         let fb_tiles = self.fb_w >> 2;
         let (tw, th) = self.window();
         g.reg(r!(seq_tiles_per_row), tw);
         g.reg(r!(seq_tile_rows), th);
-        g.reg(r!(fb_pitch), if self.pitch != 0 { self.pitch } else { fb_tiles });
+        g.reg(
+            r!(fb_pitch),
+            if self.pitch != 0 {
+                self.pitch
+            } else {
+                fb_tiles
+            },
+        );
         g.reg(r!(seq_clear_lo), cc_lo);
         g.reg(r!(seq_clear_hi), cc_hi);
         g.reg(r!(seq_bin_base), self.bin_base);
@@ -773,12 +923,38 @@ impl Builder {
         g.reg(r!(render_list), list);
         // Attachments 1-3 load unless cleared.
         let cleared = tc.map_or(0, |t| t.extras);
-        g.reg(r!(att_cfg), if self.natt > 1 { (self.natt - 1) | (7 & !cleared) << 2 } else { 0 });
+        g.reg(
+            r!(att_cfg),
+            if self.natt > 1 {
+                (self.natt - 1) | (7 & !cleared) << 2
+            } else {
+                0
+            },
+        );
         if let Some(t) = tc {
-            let regs = [[r!(att_clear_rg1), r!(att_clear_ba1), r!(att_clear_ext1),
-                r!(att_clear_w2_1), r!(att_clear_w3_1)], [r!(att_clear_rg2), r!(att_clear_ba2),
-                r!(att_clear_ext2), r!(att_clear_w2_2), r!(att_clear_w3_2)], [r!(att_clear_rg3),
-                r!(att_clear_ba3), r!(att_clear_ext3), r!(att_clear_w2_3), r!(att_clear_w3_3)]];
+            let regs = [
+                [
+                    r!(att_clear_rg1),
+                    r!(att_clear_ba1),
+                    r!(att_clear_ext1),
+                    r!(att_clear_w2_1),
+                    r!(att_clear_w3_1),
+                ],
+                [
+                    r!(att_clear_rg2),
+                    r!(att_clear_ba2),
+                    r!(att_clear_ext2),
+                    r!(att_clear_w2_2),
+                    r!(att_clear_w3_2),
+                ],
+                [
+                    r!(att_clear_rg3),
+                    r!(att_clear_ba3),
+                    r!(att_clear_ext3),
+                    r!(att_clear_w2_3),
+                    r!(att_clear_w3_3),
+                ],
+            ];
             for k in (0..3).filter(|k| t.extras >> k & 1 != 0) {
                 for (o, v) in regs[k].into_iter().zip(t.extra[k]) {
                     g.reg(o, v);
@@ -787,27 +963,48 @@ impl Builder {
         }
         if self.natt > 1 {
             g.reg(r!(att_format), self.att_fmt);
-            for (k, reg) in [r!(att_base1), r!(att_base2), r!(att_base3)].into_iter().enumerate() {
-                let a = if self.place[3 + k] != 0 { self.place[3 + k] }
-                    else { BORG_ATT_SPI + k as u32 * BORG_ATT_STRIDE };
+            for (k, reg) in [r!(att_base1), r!(att_base2), r!(att_base3)]
+                .into_iter()
+                .enumerate()
+            {
+                let a = if self.place[3 + k] != 0 {
+                    self.place[3 + k]
+                } else {
+                    BORG_ATT_SPI + k as u32 * BORG_ATT_STRIDE
+                };
                 g.reg(reg, a);
             }
         }
         // With KEEP (bit 3) a tile no draw can change is left alone: only the scissors' tiles
         // render.
         let rows = self.fb_h >> 2;
-        let b = match (tc, self.list.area.filter(|_| load & 8 != 0 && !self.list.full)) {
-            (Some(t), _) => {
-                [t.tiles[0], t.tiles[1], t.tiles[2].min(fb_tiles), t.tiles[3].min(rows)]
-            }
-            (_, Some(a)) => [a[0] >> 2, a[1] >> 2, ((a[2] + 3) >> 2).min(fb_tiles),
-                ((a[3] + 3) >> 2).min(rows)],
+        let b = match (
+            tc,
+            self.list.area.filter(|_| load & 8 != 0 && !self.list.full),
+        ) {
+            (Some(t), _) => [
+                t.tiles[0],
+                t.tiles[1],
+                t.tiles[2].min(fb_tiles),
+                t.tiles[3].min(rows),
+            ],
+            (_, Some(a)) => [
+                a[0] >> 2,
+                a[1] >> 2,
+                ((a[2] + 3) >> 2).min(fb_tiles),
+                ((a[3] + 3) >> 2).min(rows),
+            ],
             _ => [0, 0, fb_tiles, rows],
         };
         g.op(&[TILES, fb_tiles, rows, tw, th, b[0], b[1], b[2], b[3]]);
         g.reg(r!(render_list), 0);
         if res != [0; 4] {
-            for o in [r!(att_resolve0), r!(att_resolve1), r!(att_resolve2), r!(att_resolve3)] {
+            for o in [
+                r!(att_resolve0),
+                r!(att_resolve1),
+                r!(att_resolve2),
+                r!(att_resolve3),
+            ] {
                 g.reg(o, 0);
             }
             g.reg(r!(attach_ms), self.ms);
@@ -841,12 +1038,19 @@ impl Builder {
     fn write_blocks(&mut self, g: &mut Out) -> u32 {
         let blocks = std::mem::take(&mut self.list.blocks);
         let keep = |&[o, _]: &[u32; 2]| o == r!(desc_flush) || o == r!(root);
-        let shared: Vec<[u32; 2]> = blocks[0].iter().copied()
-            .filter(|p| !keep(p) && blocks.iter().all(|b| b.contains(p))).collect();
-        let addrs: Vec<u32> = blocks.iter().map(|b| {
-            let own: Vec<[u32; 2]> = b.iter().copied().filter(|p| !shared.contains(p)).collect();
-            self.block(g, &own)
-        }).collect();
+        let shared: Vec<[u32; 2]> = blocks[0]
+            .iter()
+            .copied()
+            .filter(|p| !keep(p) && blocks.iter().all(|b| b.contains(p)))
+            .collect();
+        let addrs: Vec<u32> = blocks
+            .iter()
+            .map(|b| {
+                let own: Vec<[u32; 2]> =
+                    b.iter().copied().filter(|p| !shared.contains(p)).collect();
+                self.block(g, &own)
+            })
+            .collect();
         let list = g.alloc(self.list.n * 8 + 8, 4);
         for (k, (&b, &p)) in self.list.block_of.iter().zip(&self.list.params).enumerate() {
             g.mem(list + k as u32 * 8, addrs[b as usize]);
@@ -872,8 +1076,16 @@ impl Builder {
 
     /// One command; false when it is malformed.
     pub fn apply(&mut self, g: &mut Out, c: &Cmd) -> bool {
-        if matches!(c, Cmd::TexChunk(..) | Cmd::Target(..) | Cmd::Pass(..)
-            | Cmd::Att(..) | Cmd::Occ(..) | Cmd::Place(..) | Cmd::Clear(..)) {
+        if matches!(
+            c,
+            Cmd::TexChunk(..)
+                | Cmd::Target(..)
+                | Cmd::Pass(..)
+                | Cmd::Att(..)
+                | Cmd::Occ(..)
+                | Cmd::Place(..)
+                | Cmd::Clear(..)
+        ) {
             self.flush(g);
         }
         match c {
@@ -885,8 +1097,11 @@ impl Builder {
             }
             Cmd::Push(off, words) => {
                 let (off, nw) = (*off, words.len() as u32);
-                if nw < 1 || nw > PUSH_MAX_WORDS || off >= PUSH_MAX_WORDS
-                    || nw > PUSH_MAX_WORDS - off {
+                if nw < 1
+                    || nw > PUSH_MAX_WORDS
+                    || off >= PUSH_MAX_WORDS
+                    || nw > PUSH_MAX_WORDS - off
+                {
                     return false;
                 }
                 let nw = nw.min(BORG_PUSH_CONST_MAX_WORDS - off);
@@ -901,15 +1116,29 @@ impl Builder {
                 self.raster_valid = true;
             }
             Cmd::Viewport(f, sc) => {
-                let v = [f[2] / 2.0, f[3] / 2.0, f[0] + f[2] / 2.0,
-                    f[1] + f[3] / 2.0, f[5] - f[4], f[4]];
+                let v = [
+                    f[2] / 2.0,
+                    f[3] / 2.0,
+                    f[0] + f[2] / 2.0,
+                    f[1] + f[3] / 2.0,
+                    f[5] - f[4],
+                    f[4],
+                ];
                 let [x0, y0, x1, y1] = *sc;
                 if x0 > x1 || y0 > y1 || x1 > 4096 || y1 > 4096 {
                     return false;
                 }
                 let b = v.map(f32::to_bits);
-                self.vp = Some([b[0], b[1], b[2], b[3], b[4], b[5],
-                    x0 | x1 << 13, y0 | y1 << 13 | 1 << 26]);
+                self.vp = Some([
+                    b[0],
+                    b[1],
+                    b[2],
+                    b[3],
+                    b[4],
+                    b[5],
+                    x0 | x1 << 13,
+                    y0 | y1 << 13 | 1 << 26,
+                ]);
             }
             &Cmd::Occ(on, off) => {
                 self.occ = (on, off);
@@ -920,7 +1149,9 @@ impl Builder {
             }
             &Cmd::Bias(k, s) => self.bias = [k, s],
             Cmd::Target(f, clear) => {
-                let Some((fmt, srgb)) = wire_format(*f) else { return false };
+                let Some((fmt, srgb)) = wire_format(*f) else {
+                    return false;
+                };
                 if fmt != self.flush_format || srgb != self.srgb {
                     (self.flush_format, self.srgb) = (fmt, srgb);
                     self.apply_layout(g);
@@ -933,7 +1164,9 @@ impl Builder {
                 }
                 let mut att = 0;
                 for k in 0..3 {
-                    let Some((fmt, srgb)) = wire_format(f[k]) else { return false };
+                    let Some((fmt, srgb)) = wire_format(f[k]) else {
+                        return false;
+                    };
                     att |= fmt << (3 * k) | srgb << (9 + k);
                 }
                 (self.natt, self.att_fmt) = (*n as u32, att);
@@ -953,27 +1186,56 @@ impl Builder {
                 }
             }
             &Cmd::Pass(f, flags) => {
-                let Some((fmt, srgb)) = wire_format(f) else { return false };
+                let Some((fmt, srgb)) = wire_format(f) else {
+                    return false;
+                };
                 if flags > 63 {
                     return false;
                 }
                 let (nocolor, ms) = ((flags >> 3 & 1) as u32, (flags >> 4 & 1) as u32);
-                if fmt != self.flush_format || srgb != self.srgb || nocolor != self.nocolor
-                    || ms != self.ms {
+                if fmt != self.flush_format
+                    || srgb != self.srgb
+                    || nocolor != self.nocolor
+                    || ms != self.ms
+                {
                     (self.flush_format, self.srgb, self.nocolor, self.ms) =
                         (fmt, srgb, nocolor, ms);
                     self.apply_layout(g);
                 }
-                let pl = |k: usize, fixed: u32, b: &Self| if b.place[k] != 0 { b.place[k] }
-                    else { fixed };
-                g.reg(r!(flush_zb_base), if flags & 1 != 0 { pl(1, BORG_ZB_SPI, self) } else { 0 });
-                g.reg(r!(flush_sb_base), if flags & 2 != 0 { pl(2, BORG_SB_SPI, self) } else { 0 });
-                g.reg(r!(depth_format), (flags >> 2 & 1) as u32 | ((flags >> 5 & 1) as u32) << 1);
+                let pl = |k: usize, fixed: u32, b: &Self| {
+                    if b.place[k] != 0 { b.place[k] } else { fixed }
+                };
+                g.reg(
+                    r!(flush_zb_base),
+                    if flags & 1 != 0 {
+                        pl(1, BORG_ZB_SPI, self)
+                    } else {
+                        0
+                    },
+                );
+                g.reg(
+                    r!(flush_sb_base),
+                    if flags & 2 != 0 {
+                        pl(2, BORG_SB_SPI, self)
+                    } else {
+                        0
+                    },
+                );
+                g.reg(
+                    r!(depth_format),
+                    (flags >> 2 & 1) as u32 | ((flags >> 5 & 1) as u32) << 1,
+                );
                 g.reg(r!(attach_ms), self.ms);
             }
             &Cmd::Vattr([slot, fmt, base, count, stride, swz]) => {
-                if slot >= BORG_MAX_VATTRS || fmt == 0 || fmt > 51
-                    || count < 1 || count > 4096 * 4096 || stride == 0 || stride > 16 {
+                if slot >= BORG_MAX_VATTRS
+                    || fmt == 0
+                    || fmt > 51
+                    || count < 1
+                    || count > 4096 * 4096
+                    || stride == 0
+                    || stride > 16
+                {
                     return false;
                 }
                 let rows = count.div_ceil(4096);
@@ -1023,16 +1285,19 @@ impl Builder {
                 g.reg(r!(clear_depth), 65504f32.to_bits());
             }
             &Cmd::TexSlot(t, s, base) => {
-                if t as u32 >= TEX_SLOTS || s as u32 >= TEX_SLOTS
-                    || base & 255 != 0 || base >= TEXEL_BYTES {
+                if t as u32 >= TEX_SLOTS
+                    || s as u32 >= TEX_SLOTS
+                    || base & 255 != 0
+                    || base >= TEXEL_BYTES
+                {
                     return false;
                 }
                 (self.tex_slot, self.samp_slot, self.tex_base) = (t as u32, s as u32, base);
             }
             Cmd::TexChunk(off, data, d3, samp) => {
                 let (off, nb) = (*off, data.len() as u32);
-                if nb > BORGVK_TEXG_CHUNK || off & 3 != 0
-                    || self.tex_base + off + nb > TEXEL_BYTES {
+                if nb > BORGVK_TEXG_CHUNK || off & 3 != 0 || self.tex_base + off + nb > TEXEL_BYTES
+                {
                     return false;
                 }
                 if (d3[1] >> 10) & 15 == 0 {
@@ -1137,8 +1402,9 @@ impl Out<'_> {
 
 impl Prog {
     fn put(&mut self, w: &[u32]) {
-        self.ok &= self.buf.extend(unsafe { std::slice::from_raw_parts(w.as_ptr().cast(),
-            w.len() * 4) });
+        self.ok &= self
+            .buf
+            .extend(unsafe { std::slice::from_raw_parts(w.as_ptr().cast(), w.len() * 4) });
     }
 
     fn end_mem(&mut self) {
@@ -1189,8 +1455,12 @@ impl Prog {
                 }
                 TILES => {
                     out.regs(&std::mem::take(&mut regs));
-                    out.run_pass(list, w(i + 3).max(1), w(i + 4).max(1),
-                        [w(i + 5), w(i + 6), w(i + 7), w(i + 8)]);
+                    out.run_pass(
+                        list,
+                        w(i + 3).max(1),
+                        w(i + 4).max(1),
+                        [w(i + 5), w(i + 6), w(i + 7), w(i + 8)],
+                    );
                     i += 9;
                 }
                 OCC_BEGIN => i += 2,
@@ -1254,8 +1524,9 @@ impl Prog {
                     let (x0, y0, x1, rows) = (w(i + 5), w(i + 6), w(i + 7), w(i + 8));
                     // More than one window: the first writes the box cache, the others skip what
                     // misses them.
-                    let many = rows.saturating_sub(y0).div_ceil(th) * x1.saturating_sub(x0)
-                        .div_ceil(tw) > 1;
+                    let many = rows.saturating_sub(y0).div_ceil(th)
+                        * x1.saturating_sub(x0).div_ceil(tw)
+                        > 1;
                     let mut box_mode = if many { 1 } else { 0 };
                     for wy in (y0..rows).step_by(th as usize) {
                         for wx in (x0..x1).step_by(tw as usize) {
@@ -1273,9 +1544,13 @@ impl Prog {
                             if crate::hw::env_set("BORGVK_PERF") {
                                 let _s = crate::stats::Span::new(crate::stats::Kind::Perf);
                                 // total, frag, flush, stall, dma (32 bits: the time covers a wrap)
-                                let ops: Vec<_> = (0..5).map(|j| (None, r!(perf_total) + 4 * j))
-                                    .chain((0..25).map(|j| (Some([r!(perf_issue), j]),
-                                        r!(perf_issue)))).collect();
+                                let ops: Vec<_> = (0..5)
+                                    .map(|j| (None, r!(perf_total) + 4 * j))
+                                    .chain(
+                                        (0..25)
+                                            .map(|j| (Some([r!(perf_issue), j]), r!(perf_issue))),
+                                    )
+                                    .collect();
                                 let v = g.reads(&ops);
                                 let (p, q) = v.split_at(5);
                                 // issued, waits (reg, branch, drain, empty, unit), drains, then
@@ -1283,8 +1558,13 @@ impl Prog {
                                 // raster; FSM states; sampler requests and cycles per phase:
                                 // descriptors, LOD, lane setup, level offset, tap address, fetch,
                                 // filter, answer
-                                eprintln!("[perf] win {win} at {wx},{wy} mode {mode} \
-                                    {:?} ms {} issue {:?}", p, t0.elapsed().as_millis(), q);
+                                eprintln!(
+                                    "[perf] win {win} at {wx},{wy} mode {mode} \
+                                    {:?} ms {} issue {:?}",
+                                    p,
+                                    t0.elapsed().as_millis(),
+                                    q
+                                );
                             }
                         }
                     }
@@ -1319,23 +1599,47 @@ pub struct Batch {
 
 impl Batch {
     pub fn new() -> Box<Self> {
-        Box::new(Batch { lists: None, pending: Vec::new(), sent: Vec::new(),
-            key: BORGVK_CORPUS_SEED as u64, stages: Vec::new() })
+        Box::new(Batch {
+            lists: None,
+            pending: Vec::new(),
+            sent: Vec::new(),
+            key: BORGVK_CORPUS_SEED as u64,
+            stages: Vec::new(),
+        })
     }
 
     /// The pending commands into the lists of a `w` x `h` pass, in a buffer from `alloc` and
     /// device memory from `arena`; without a size the pass is not rendered.
-    pub fn build(&mut self, size: Option<(u32, u32)>, alloc: *const VkAllocationCallbacks,
-        arena: &mut Arena) {
+    pub fn build(
+        &mut self,
+        size: Option<(u32, u32)>,
+        alloc: *const VkAllocationCallbacks,
+        arena: &mut Arena,
+    ) {
         if crate::corpus::borgvk_corpus_on() {
-            self.key = self.pending.iter().fold(self.key,
-                |h, c| crate::corpus::hash(h, format!("{c:?}").as_bytes()));
+            self.key = self.pending.iter().fold(self.key, |h, c| {
+                crate::corpus::hash(h, format!("{c:?}").as_bytes())
+            });
         }
         if let (None, Some((w, h))) = (&self.lists, size) {
-            let (mut b, mut g) = (Builder::new(),
-                Prog { buf: unsafe { VkBuf::new(alloc) }, at: 0, run: Vec::new(), ok: true,
-                    prepare: Vec::new() });
-            b.init(&mut Out { prog: &mut g, arena: &mut *arena }, w, h);
+            let (mut b, mut g) = (
+                Builder::new(),
+                Prog {
+                    buf: unsafe { VkBuf::new(alloc) },
+                    at: 0,
+                    run: Vec::new(),
+                    ok: true,
+                    prepare: Vec::new(),
+                },
+            );
+            b.init(
+                &mut Out {
+                    prog: &mut g,
+                    arena: &mut *arena,
+                },
+                w,
+                h,
+            );
             self.lists = Some((b, g));
         }
         if let Some((b, prog)) = self.lists.as_mut() {
@@ -1351,7 +1655,10 @@ impl Batch {
 
     pub fn end(self, arena: &mut Arena) -> (Option<Prog>, u64) {
         let prog = self.lists.map(|(mut b, mut prog)| {
-            let g = &mut Out { prog: &mut prog, arena };
+            let g = &mut Out {
+                prog: &mut prog,
+                arena,
+            };
             b.flush(g);
             b.clear_only(g);
             prog.end_mem();
@@ -1386,11 +1693,19 @@ mod tests {
         // SrgbCodec.encode rounds the sRGB value of the FP16 to the nearest code.
         let f64_of = |h: u16| {
             let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f64);
-            if e == 0 { m * 2f64.powi(-24) } else { (1024.0 + m) * 2f64.powi(e - 25) }
+            if e == 0 {
+                m * 2f64.powi(-24)
+            } else {
+                (1024.0 + m) * 2f64.powi(e - 25)
+            }
         };
         for v in 0..=255u8 {
             let l = f64_of(fp16_of_srgb(v));
-            let s = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            let s = if l <= 0.0031308 {
+                12.92 * l
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
             assert_eq!((s * 255.0).round() as u8, v);
         }
     }
@@ -1412,8 +1727,13 @@ mod tests {
 
     #[test]
     fn a_program_as_command_processor_words() {
-        let mut p = Prog { buf: unsafe { VkBuf::new(std::ptr::null()) }, at: 0, run: Vec::new(),
-            ok: true, prepare: Vec::new() };
+        let mut p = Prog {
+            buf: unsafe { VkBuf::new(std::ptr::null()) },
+            at: 0,
+            run: Vec::new(),
+            ok: true,
+            prepare: Vec::new(),
+        };
         p.mem(0x100, 7);
         p.reg(r!(seq_fb_base), 5);
         p.reg(r!(render_list), 0x2000);
@@ -1423,10 +1743,27 @@ mod tests {
         p.op(&[OCC, 0x3000]);
         p.end_mem();
         let (regs, pass, add) = (crate::cp::REGS, crate::cp::RUN_PASS, crate::cp::WRITE_MEM);
-        assert_eq!(p.stream(), [regs | 3 << 16, 1, r!(seq_fb_base), 5,
-            pass | 4 << 16, 0x2000, 4 | 1 << 16, 0, 16 | 8 << 16,
-            add | 6 << 8 | 2 << 16, 0x3000, r!(occ_count),
-            regs | 3 << 16, 1, r!(occ_ctrl), 3]);
+        assert_eq!(
+            p.stream(),
+            [
+                regs | 3 << 16,
+                1,
+                r!(seq_fb_base),
+                5,
+                pass | 4 << 16,
+                0x2000,
+                4 | 1 << 16,
+                0,
+                16 | 8 << 16,
+                add | 6 << 8 | 2 << 16,
+                0x3000,
+                r!(occ_count),
+                regs | 3 << 16,
+                1,
+                r!(occ_ctrl),
+                3
+            ]
+        );
         assert!(p.write_mem(None));
     }
 

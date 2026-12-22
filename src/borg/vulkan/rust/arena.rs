@@ -22,14 +22,26 @@ impl Block {
             use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
             static NEXT: AtomicU32 = AtomicU32::new(0x1000_0000);
             let map = unsafe { crate::ffi::malloc(size as _) }.cast::<u8>();
-            return Some(Block { fd, map, gpu: NEXT.fetch_add(size, Relaxed), size, gem: 0 });
+            return Some(Block {
+                fd,
+                map,
+                gpu: NEXT.fetch_add(size, Relaxed),
+                size,
+                gem: 0,
+            });
         }
         let (map, gem, gpu) = back(fd, size as usize, false).ok()?;
         if gpu == 0 {
             unback(fd, map, size as usize, gem, gpu);
             return None;
         }
-        Some(Block { fd, map: map.cast(), gpu, size, gem })
+        Some(Block {
+            fd,
+            map: map.cast(),
+            gpu,
+            size,
+            gem,
+        })
     }
 
     fn host(&self, gpu: u32) -> Option<*mut u8> {
@@ -40,7 +52,13 @@ impl Block {
 
 impl Drop for Block {
     fn drop(&mut self) {
-        unback(self.fd, self.map.cast(), self.size as usize, self.gem, self.gpu);
+        unback(
+            self.fd,
+            self.map.cast(),
+            self.size as usize,
+            self.gem,
+            self.gpu,
+        );
     }
 }
 
@@ -71,7 +89,13 @@ unsafe impl Send for Arena {}
 impl Arena {
     /// `fd`: the DRM device to allocate from without the device heap, or -1.
     pub fn new(fd: i32) -> Self {
-        Arena { fd, blocks: Vec::new(), cur: 0, top: 0, last: Vec::new() }
+        Arena {
+            fd,
+            blocks: Vec::new(),
+            cur: 0,
+            top: 0,
+            last: Vec::new(),
+        }
     }
 
     pub fn reset(&mut self) {
@@ -100,7 +124,10 @@ impl Arena {
             }
             (self.cur, self.top) = (self.cur + 1, 0);
         }
-        let grow = FIRST.checked_shl(self.blocks.len() as u32).unwrap_or(MOST).min(MOST);
+        let grow = FIRST
+            .checked_shl(self.blocks.len() as u32)
+            .unwrap_or(MOST)
+            .min(MOST);
         let size = grow.max(bytes.checked_add(align)?).next_multiple_of(4096);
         self.blocks.push(Block::new(self.fd, size)?);
         self.alloc(bytes, align)
@@ -114,11 +141,17 @@ impl Arena {
 
     /// The address when `data` equals one of the two last entries.
     pub fn same(&self, data: &[u8]) -> Option<u32> {
-        self.last.iter().rev().find(|(d, _)| d[..] == *data).map(|&(_, at)| at)
+        self.last
+            .iter()
+            .rev()
+            .find(|(d, _)| d[..] == *data)
+            .map(|&(_, at)| at)
     }
 
     pub fn remember(&mut self, data: &[u8], at: u32) {
-        if self.last.len() == 2 { self.last.remove(0); }
+        if self.last.len() == 2 {
+            self.last.remove(0);
+        }
         self.last.push((data.to_vec(), at))
     }
 
@@ -149,7 +182,10 @@ impl Pool {
     /// `bytes`, 16-byte aligned: the GPU address, its mapping and its block's address.
     pub fn alloc(&mut self, fd: i32, bytes: u32) -> Option<(u32, *mut u8, u32)> {
         let n = bytes.max(1).next_multiple_of(16);
-        let fits = self.blocks.iter().position(|(_, f)| f.iter().any(|&(_, len)| len >= n));
+        let fits = self
+            .blocks
+            .iter()
+            .position(|(_, f)| f.iter().any(|&(_, len)| len >= n));
         let i = match fits {
             Some(i) => i,
             None => {
@@ -174,8 +210,9 @@ impl Pool {
 
     pub fn free(&mut self, gpu: u32, bytes: u32) {
         let n = bytes.max(1).next_multiple_of(16);
-        let Some((b, free)) = self.blocks.iter_mut().find(|(b, _)| b.host(gpu).is_some())
-            else { return };
+        let Some((b, free)) = self.blocks.iter_mut().find(|(b, _)| b.host(gpu).is_some()) else {
+            return;
+        };
         let off = gpu - b.gpu;
         let i = free.partition_point(|&(o, _)| o < off);
         free.insert(i, (off, n));
@@ -205,7 +242,10 @@ mod tests {
         a.reset();
         let again: Vec<u32> = sizes.iter().map(|&n| a.alloc(n, 64).unwrap()).collect();
         assert_eq!(first, again);
-        assert_eq!(unsafe { a.host(again[3]).unwrap().cast::<u32>().read_unaligned() }, 7);
+        assert_eq!(
+            unsafe { a.host(again[3]).unwrap().cast::<u32>().read_unaligned() },
+            7
+        );
     }
 
     #[test]

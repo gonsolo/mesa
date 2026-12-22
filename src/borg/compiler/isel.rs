@@ -2,18 +2,14 @@
 // SPDX-License-Identifier: MIT
 //! The NIR ALU ops that map to one Borg opcode, and following vec_map's copies to a value.
 
-use crate::{Comp, CompMap};
-use crate::opcodes::Op;
 use crate::Mnem;
+use crate::opcodes::Op;
+use crate::{Comp, CompMap};
 use compiler::bindings::*;
 
 /// The value component c of d stands for, following vec_map's copies to their end. A chain is
 /// at most as long as the map; a cycle is a compiler bug.
-pub(crate) fn resolve_vm(
-    vec_map: &CompMap,
-    d0: u32,
-    c0: u8,
-) -> Comp {
+pub(crate) fn resolve_vm(vec_map: &CompMap, d0: u32, c0: u8) -> Comp {
     let (mut d, mut c) = (d0, c0);
     for _ in 0..=vec_map.len() {
         match vec_map.get(&d) {
@@ -69,6 +65,9 @@ mod tests {
     #[test]
     fn a_self_copy_ends_the_chain() {
         let m: CompMap = [(5, vec![(5, 0), (7, 2)])].into_iter().collect();
-        assert_eq!((resolve_vm(&m, 5, 0), resolve_vm(&m, 5, 1)), ((5, 0), (7, 2)));
+        assert_eq!(
+            (resolve_vm(&m, 5, 0), resolve_vm(&m, 5, 1)),
+            ((5, 0), (7, 2))
+        );
     }
 }

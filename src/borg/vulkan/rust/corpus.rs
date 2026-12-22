@@ -16,13 +16,20 @@ fn file() -> Option<&'static File> {
         let dir = std::env::var_os("BORGVK_CORPUS_DIR")?;
         let mut path = std::path::PathBuf::from(dir);
         path.push(format!("{}.log", std::process::id()));
-        OpenOptions::new().create(true).append(true).mode(0o644).open(path).ok()
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o644)
+            .open(path)
+            .ok()
     })
     .as_ref()
 }
 
 pub fn hash(h: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(h, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    bytes
+        .iter()
+        .fold(h, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 pub fn borgvk_corpus_on() -> bool {
@@ -35,13 +42,15 @@ pub fn hash_image(h: u64, img: Option<&Image>) -> u64 {
     if let Some(lin) = crate::texels::linear_copy(img) {
         return hash(h, &lin);
     }
-    img.host().and_then(|m| m.with_bytes(0, img.size as usize, |b| hash(h, b))).unwrap_or(h)
+    img.host()
+        .and_then(|m| m.with_bytes(0, img.size as usize, |b| hash(h, b)))
+        .unwrap_or(h)
 }
 
 pub fn borgvk_corpus_log(kind: std::ffi::c_char, key: u64, content: u64) {
     if let Some(mut f) = file() {
-        let _ = f.write_all(format!("{} {key:016x} {content:016x}\n",
-            kind as u8 as char).as_bytes());
+        let _ =
+            f.write_all(format!("{} {key:016x} {content:016x}\n", kind as u8 as char).as_bytes());
     }
 }
 

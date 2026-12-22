@@ -6,11 +6,11 @@
 
 use crate::ffi::*;
 use crate::fmt;
-use crate::memory::ViewBuffer;
-use crate::image::Image;
 use crate::format::{src_len, tex_convert, tex_format};
-use crate::wire::*;
+use crate::image::Image;
+use crate::memory::ViewBuffer;
 use crate::state_upload::DEFAULT_SAMPLER;
+use crate::wire::*;
 use borg_layout::descriptor::{TexDesc, TexType};
 use borg_layout::tex_format::TexFormat;
 use borg_layout::tile::texture_index;
@@ -20,12 +20,16 @@ const CHUNK: u32 = BORGVK_TEXG_CHUNK;
 fn send(data: &[u8], desc: &TexDesc, sampler: &[u32; 4]) {
     let d = desc.pack();
     if data.is_empty() {
-        send_texture_chunk(0, data, d[..3].try_into().unwrap(), sampler);   // the descriptor alone
+        send_texture_chunk(0, data, d[..3].try_into().unwrap(), sampler); // the descriptor alone
     }
     for off in (0..data.len() as u32).step_by(CHUNK as usize) {
         let n = (data.len() as u32 - off).min(CHUNK);
-        send_texture_chunk(off, &data[off as usize..(off + n) as usize],
-            d[..3].try_into().unwrap(), sampler);
+        send_texture_chunk(
+            off,
+            &data[off as usize..(off + n) as usize],
+            d[..3].try_into().unwrap(),
+            sampler,
+        );
     }
 }
 
@@ -80,8 +84,11 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
     let (format, tc) = tex_format(view.format, stencil)?;
     let (obpp, sbpp) = (tc.obpp, if tc.zstride != 0 { tc.zstride } else { tc.bpp });
     let base = view.base_mip_level;
-    let levels =
-        if base < img.vk.mip_levels { view.level_count.min(img.vk.mip_levels - base) } else { 0 };
+    let levels = if base < img.vk.mip_levels {
+        view.level_count.min(img.vk.mip_levels - base)
+    } else {
+        0
+    };
     if levels == 0 || levels > 13 {
         return None;
     }
@@ -91,8 +98,16 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
     let shr = |e: u32, l: u32| e.checked_shr(l).unwrap_or(0).max(1);
     for l in 0..img.vk.mip_levels {
         let cw = shr(img.vk.extent.width, l);
-        let ch = if ty == TexType::D1 { 1 } else { shr(img.vk.extent.height, l) };
-        let cd = if ty == TexType::D3 { shr(img.vk.extent.depth, l) } else { 1 };
+        let ch = if ty == TexType::D1 {
+            1
+        } else {
+            shr(img.vk.extent.height, l)
+        };
+        let cd = if ty == TexType::D3 {
+            shr(img.vk.extent.depth, l)
+        } else {
+            1
+        };
         if l >= base && l < base + levels {
             let i = (l - base) as usize;
             (lw[i], lh[i], ld[i], soff[i]) = (cw, ch, cd, sum);
@@ -103,11 +118,14 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
     if ty == TexType::D3 {
         depth = ld[0];
     }
-    let layer_src = |layer: u32, l: usize|
+    let layer_src = |layer: u32, l: usize| {
         (view.base_array_layer as u64 * samples as u64 + layer as u64) as usize * sum as usize
-            + soff[l] as usize;
+            + soff[l] as usize
+    };
     let convert = |out: &mut [u8], from: usize, n: u32| {
-        host.with_bytes(from, src_len(&tc, n as usize), |s| tex_convert(&tc, out, s, n as usize));
+        host.with_bytes(from, src_len(&tc, n as usize), |s| {
+            tex_convert(&tc, out, s, n as usize)
+        });
     };
     let tiled = levels > 1 || layers > 1 || depth > 1 || ty == TexType::Cube;
     let mut offs = [0u32; 12];
@@ -121,7 +139,8 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
             if l > 0 {
                 offs[l - 1] = ltotal;
             }
-            let size = (lw[l].div_ceil(4) * lh[l].div_ceil(4)).wrapping_mul(16 * obpp)
+            let size = (lw[l].div_ceil(4) * lh[l].div_ceil(4))
+                .wrapping_mul(16 * obpp)
                 .wrapping_mul(ld[l]);
             ltotal = ltotal.wrapping_add(size);
         }
@@ -130,8 +149,10 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
         // still answer; its texels read whatever is there.
         let fits = total <= crate::list::TEXEL_BYTES;
         if !fits {
-            crate::util::log(crate::util::MESA_LOG_WARN,
-                format!("borgvk: a {total}-byte texture exceeds the texture region"));
+            crate::util::log(
+                crate::util::MESA_LOG_WARN,
+                format!("borgvk: a {total}-byte texture exceeds the texture region"),
+            );
         }
         let mut out = vec![0u8; if fits { total as usize } else { 0 }];
         let mut lin = vec![0u8; w as usize * h as usize * depth as usize * obpp as usize];
@@ -143,12 +164,14 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
                     layer as usize * ltotal as usize + if l > 0 { offs[l - 1] as usize } else { 0 };
                 convert(&mut lin, layer_src(layer, l), lw[l] * lh[l] * ld[l]);
                 for z in 0..ld[l] {
-                    let slice = lev
-                        + z as usize * tw as usize * lh[l].div_ceil(4) as usize * 16 * ob;
+                    let slice =
+                        lev + z as usize * tw as usize * lh[l].div_ceil(4) as usize * 16 * ob;
                     for y in 0..lh[l] {
                         for x in 0..lw[l] {
                             let t = &lin[((z as usize * lh[l] as usize + y as usize)
-                                * lw[l] as usize + x as usize) * ob..][..ob];
+                                * lw[l] as usize
+                                + x as usize)
+                                * ob..][..ob];
                             let (tile, ti) = texture_index(lw[l], x, y);
                             if ob == 16 {
                                 // 16-byte texels: bytes 0-7 of the tile's texels, then 8-15.
@@ -166,11 +189,19 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
         }
         (out, ltotal)
     };
-    let mut sw = [view.swizzle.r, view.swizzle.g, view.swizzle.b, view.swizzle.a];
+    let mut sw = [
+        view.swizzle.r,
+        view.swizzle.g,
+        view.swizzle.b,
+        view.swizzle.a,
+    ];
     if tc.sch != 0 && !fmt::has_alpha(fmt::pipe(view.format)) {
         for (i, s) in sw.iter_mut().enumerate() {
-            let from = if *s == VK_COMPONENT_SWIZZLE_IDENTITY { VK_COMPONENT_SWIZZLE_R + i as u32 }
-                else { *s };
+            let from = if *s == VK_COMPONENT_SWIZZLE_IDENTITY {
+                VK_COMPONENT_SWIZZLE_R + i as u32
+            } else {
+                *s
+            };
             if from == VK_COMPONENT_SWIZZLE_A {
                 *s = VK_COMPONENT_SWIZZLE_ONE;
             }
@@ -187,7 +218,11 @@ fn build(view: &vk_image_view, img: &Image) -> Option<Texture> {
         swizzle: sw,
         pitch,
     };
-    Some(Texture { data: out, desc, offs })
+    Some(Texture {
+        data: out,
+        desc,
+        offs,
+    })
 }
 
 /// A sampled view the texture unit does not read in place, converted; never a compressed one.
@@ -199,10 +234,18 @@ pub fn generic_texture(view: &vk_image_view, img: &Image) -> Option<Texture> {
 
 /// The view's swizzle after `fsw`, the hardware channel of each of the format's.
 fn swizzle(view: &vk_image_view, fsw: [u32; 4]) -> [u32; 4] {
-    let sw = [view.swizzle.r, view.swizzle.g, view.swizzle.b, view.swizzle.a];
+    let sw = [
+        view.swizzle.r,
+        view.swizzle.g,
+        view.swizzle.b,
+        view.swizzle.a,
+    ];
     std::array::from_fn(|i| {
-        let c = if sw[i] == VK_COMPONENT_SWIZZLE_IDENTITY { VK_COMPONENT_SWIZZLE_R + i as u32 }
-            else { sw[i] };
+        let c = if sw[i] == VK_COMPONENT_SWIZZLE_IDENTITY {
+            VK_COMPONENT_SWIZZLE_R + i as u32
+        } else {
+            sw[i]
+        };
         if (VK_COMPONENT_SWIZZLE_R..=VK_COMPONENT_SWIZZLE_A).contains(&c) {
             VK_COMPONENT_SWIZZLE_R + fsw[(c - VK_COMPONENT_SWIZZLE_R) as usize]
         } else {
@@ -223,11 +266,16 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
             _ => d.vk.format,
         };
         // RGB ETC2 has no alpha; its decoded copy's alpha reads one, border texels too.
-        if matches!(view.format, VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK
-            | VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK) {
+        if matches!(
+            view.format,
+            VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK | VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK
+        ) {
             let one = |c: &mut VkComponentSwizzle, i: u32| {
-                let r = if *c == VK_COMPONENT_SWIZZLE_IDENTITY { VK_COMPONENT_SWIZZLE_R + i }
-                    else { *c };
+                let r = if *c == VK_COMPONENT_SWIZZLE_IDENTITY {
+                    VK_COMPONENT_SWIZZLE_R + i
+                } else {
+                    *c
+                };
                 if r == VK_COMPONENT_SWIZZLE_A {
                     *c = VK_COMPONENT_SWIZZLE_ONE;
                 }
@@ -243,10 +291,13 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
     if gpu == 0 || img.vk.samples > 1 || !img.backed() {
         return None;
     }
-    let unconverted = || crate::format::in_place_format(view.format)
-        .filter(|(f, _)| f.bytes() == crate::image::blocks(img.vk.format).bs);
-    let Some((t, planes)) = crate::texels::tiled_of(img)
-        else { return linear_in_place(view, img, gpu, unconverted()?) };
+    let unconverted = || {
+        crate::format::in_place_format(view.format)
+            .filter(|(f, _)| f.bytes() == crate::image::blocks(img.vk.format).bs)
+    };
+    let Some((t, planes)) = crate::texels::tiled_of(img) else {
+        return linear_in_place(view, img, gpu, unconverted()?);
+    };
     let mut fsw = [0, 1, 2, 3];
     // Depth planes hold D16 or FP32 texels.
     let stencil = view.aspects & VK_IMAGE_ASPECT_STENCIL_BIT != 0;
@@ -279,13 +330,26 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
         return None;
     }
     let base = view.base_mip_level;
-    let levels =
-        if base < img.vk.mip_levels { view.level_count.min(img.vk.mip_levels - base) } else { 0 };
+    let levels = if base < img.vk.mip_levels {
+        view.level_count.min(img.vk.mip_levels - base)
+    } else {
+        0
+    };
     let levels = if slices { levels.min(1) } else { levels };
     let shr = |e: u32, l: u32| e.checked_shr(l).unwrap_or(0).max(1);
-    let (w, h) = (shr(img.vk.extent.width, base),
-        if ty == TexType::D1 { 1 } else { shr(img.vk.extent.height, base) });
-    let depth = if is3d && !slices { shr(img.vk.extent.depth, base) } else { layers };
+    let (w, h) = (
+        shr(img.vk.extent.width, base),
+        if ty == TexType::D1 {
+            1
+        } else {
+            shr(img.vk.extent.height, base)
+        },
+    );
+    let depth = if is3d && !slices {
+        shr(img.vk.extent.depth, base)
+    } else {
+        layers
+    };
     if levels == 0 || levels > 13 || w > 4096 || h > 4096 || depth == 0 || depth > 1024 {
         return None;
     }
@@ -293,11 +357,23 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
     let (first, pitch) = match (slices, is3d) {
         (true, _) => (slice(view.base_array_layer), slice(1) - slice(0)),
         (_, true) => (t.level_base(p, base, 0), t.layer_size(p)),
-        _ => (t.level_base(p, base, view.base_array_layer), t.layer_size(p)),
+        _ => (
+            t.level_base(p, base, view.base_array_layer),
+            t.layer_size(p),
+        ),
     };
     let sw = swizzle(view, fsw);
-    let desc = TexDesc { width: w, height: h, ty, linear: false, depth_or_layers: depth,
-        levels, format, swizzle: sw, pitch: pitch as u32 };
+    let desc = TexDesc {
+        width: w,
+        height: h,
+        ty,
+        linear: false,
+        depth_or_layers: depth,
+        levels,
+        format,
+        swizzle: sw,
+        pitch: pitch as u32,
+    };
     let mut d = [0u32; 16];
     d[0] = gpu + (img.offset + first) as u32;
     d[1..4].copy_from_slice(&desc.pack());
@@ -308,8 +384,12 @@ pub fn in_place(view: &vk_image_view, img: &Image) -> Option<[u32; 16]> {
 }
 
 /// A linear image's view of one level and layer, read where it is with its row pitch.
-fn linear_in_place(view: &vk_image_view, img: &Image, gpu: u32,
-    (format, fsw): (TexFormat, [u32; 4])) -> Option<[u32; 16]> {
+fn linear_in_place(
+    view: &vk_image_view,
+    img: &Image,
+    gpu: u32,
+    (format, fsw): (TexFormat, [u32; 4]),
+) -> Option<[u32; 16]> {
     let base = view.base_mip_level;
     let one = base < img.vk.mip_levels && view.level_count.min(img.vk.mip_levels - base) == 1;
     let ty = match view.view_type {
@@ -323,15 +403,30 @@ fn linear_in_place(view: &vk_image_view, img: &Image, gpu: u32,
     let blk = crate::image::blocks(img.vk.format);
     let (off, stride) = crate::image::shape(img).level_offset(base, view.base_array_layer, blk);
     let shr = |e: u32| e.checked_shr(base).unwrap_or(0).max(1);
-    let (w, h) = (shr(img.vk.extent.width),
-        if ty == TexType::D1 { 1 } else { shr(img.vk.extent.height) });
+    let (w, h) = (
+        shr(img.vk.extent.width),
+        if ty == TexType::D1 {
+            1
+        } else {
+            shr(img.vk.extent.height)
+        },
+    );
     let addr = gpu + (img.offset + off) as u32;
     if w > 4096 || h > 4096 || blk.bs >= 4 && addr & 3 != 0 {
         return None;
     }
     let sw = swizzle(view, fsw);
-    let desc = TexDesc { width: w, height: h, ty, linear: true, depth_or_layers: 1,
-        levels: 1, format, swizzle: sw, pitch: stride * blk.bs };
+    let desc = TexDesc {
+        width: w,
+        height: h,
+        ty,
+        linear: true,
+        depth_or_layers: 1,
+        levels: 1,
+        format,
+        swizzle: sw,
+        pitch: stride * blk.bs,
+    };
     let mut d = [0u32; 16];
     d[0] = addr;
     d[1..4].copy_from_slice(&desc.pack());
@@ -340,8 +435,11 @@ fn linear_in_place(view: &vk_image_view, img: &Image, gpu: u32,
 
 /// Sends the view's texels and descriptor, or only the descriptor of a texture in place; returns
 /// the texel bytes sent.
-pub fn send_generic_texture(view: &vk_image_view, img: Option<&Image>,
-    sampler: &[u32; 4]) -> Option<u32> {
+pub fn send_generic_texture(
+    view: &vk_image_view,
+    img: Option<&Image>,
+    sampler: &[u32; 4],
+) -> Option<u32> {
     if let Some(d) = img.and_then(|i| in_place(view, i)) {
         send_texture_desc(&d, sampler);
         return Some(0);
@@ -360,12 +458,27 @@ pub fn buffer_in_place(bv: &vk_buffer_view) -> Option<[u32; 16]> {
     let bs = fmt::blocksize(fmt::pipe(bv.format)) as u64;
     let w = if bs == 0 { 0 } else { (bv.range / bs) as u32 };
     let gpu = bv.buffer().and_then(|b| b.memory()).map_or(0, |m| m.gpu);
-    if w == 0 || w > 65536 || gpu == 0 || tc.sch != 0 || tc.pack16 != 0 || tc.zstride != 0
-        || tc.obpp as u64 != bs {
+    if w == 0
+        || w > 65536
+        || gpu == 0
+        || tc.sch != 0
+        || tc.pack16 != 0
+        || tc.zstride != 0
+        || tc.obpp as u64 != bs
+    {
         return None;
     }
-    let desc = TexDesc { width: w, height: 1, ty: TexType::D1, linear: true,
-        depth_or_layers: 1, levels: 1, format, swizzle: [0; 4], pitch: w * tc.obpp };
+    let desc = TexDesc {
+        width: w,
+        height: 1,
+        ty: TexType::D1,
+        linear: true,
+        depth_or_layers: 1,
+        levels: 1,
+        format,
+        swizzle: [0; 4],
+        pitch: w * tc.obpp,
+    };
     let mut d = [0u32; 16];
     d[0] = gpu + (bv.buffer()?.offset + bv.offset) as u32;
     d[1..4].copy_from_slice(&desc.pack());

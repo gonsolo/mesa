@@ -70,7 +70,11 @@ pub fn vertex_fetch(f: VkFormat) -> Option<Fetch> {
         VK_FORMAT_A2B10G10R10_UINT_PACK32 => (43, 0, 4),
         _ => return None,
     };
-    Some(Fetch { code, swz, read_bytes })
+    Some(Fetch {
+        code,
+        swz,
+        read_bytes,
+    })
 }
 
 pub fn bytes_packed(f: VkFormat) -> bool {
@@ -110,8 +114,14 @@ const UNEVEN: [(VkFormat, u32, u32, bool); 14] = [
 /// The fragment shader's packing option word for a raw attachment format, and its bytes per
 /// pixel; None for the natively flushed formats and those not packed.
 pub fn packed_info(f: VkFormat) -> Option<(u32, u32)> {
-    if f == VK_FORMAT_R8_UNORM || f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM
-        || srgb8888(f).is_some() || bytes_packed(f) || half1(f) || half2(f) || raw32(f)
+    if f == VK_FORMAT_R8_UNORM
+        || f == VK_FORMAT_R8G8B8A8_UNORM
+        || f == VK_FORMAT_B8G8R8A8_UNORM
+        || srgb8888(f).is_some()
+        || bytes_packed(f)
+        || half1(f)
+        || half2(f)
+        || raw32(f)
     {
         return None;
     }
@@ -152,7 +162,11 @@ pub fn packed_info(f: VkFormat) -> Option<(u32, u32)> {
     } else if ch[0].pure_integer() != 0 || is_float {
         3
     } else if bits < 32 && ch[0].normalized() != 0 {
-        if ch[0].type_() == UTIL_FORMAT_TYPE_SIGNED { 1 } else { 0 }
+        if ch[0].type_() == UTIL_FORMAT_TYPE_SIGNED {
+            1
+        } else {
+            0
+        }
     } else {
         return None;
     };
@@ -217,10 +231,38 @@ pub fn depth_is_d32(f: VkFormat) -> bool {
 /// texels; the stencil aspect samples as R8_UINT.
 pub fn tex_format(f: VkFormat, stencil: bool) -> Option<(TexFormat, TexConv)> {
     use TexFormat as T;
-    let raw = |t: T| (t, TexConv { bpp: t.bytes(), ..Default::default() });
-    let ch = |t, cs, sch, swap_rb, alpha| (t,
-        TexConv { bpp: cs * sch, cs, sch, alpha, swap_rb, ..Default::default() });
-    let p16 = |t: T, pack16| (t, TexConv { bpp: t.bytes(), pack16, ..Default::default() });
+    let raw = |t: T| {
+        (
+            t,
+            TexConv {
+                bpp: t.bytes(),
+                ..Default::default()
+            },
+        )
+    };
+    let ch = |t, cs, sch, swap_rb, alpha| {
+        (
+            t,
+            TexConv {
+                bpp: cs * sch,
+                cs,
+                sch,
+                alpha,
+                swap_rb,
+                ..Default::default()
+            },
+        )
+    };
+    let p16 = |t: T, pack16| {
+        (
+            t,
+            TexConv {
+                bpp: t.bytes(),
+                pack16,
+                ..Default::default()
+            },
+        )
+    };
     let (mut t, mut c) = match f {
         VK_FORMAT_R8_UNORM => raw(T::R8_UNORM),
         VK_FORMAT_R8_SNORM => raw(T::R8_SNORM),
@@ -299,15 +341,33 @@ pub fn tex_format(f: VkFormat, stencil: bool) -> Option<(TexFormat, TexConv)> {
         VK_FORMAT_A4B4G4R4_UNORM_PACK16 => p16(T::B4G4R4A4_UNORM_PACK16, 8),
         VK_FORMAT_A2R10G10B10_UNORM_PACK32 => p16(T::A2B10G10R10_UNORM_PACK32, 6),
         VK_FORMAT_A2R10G10B10_UINT_PACK32 => p16(T::A2B10G10R10_UINT_PACK32, 6),
-        VK_FORMAT_R4G4_UNORM_PACK8 =>
-            (T::R8G8_UNORM, TexConv { bpp: 1, pack16: 5, ..Default::default() }),
+        VK_FORMAT_R4G4_UNORM_PACK8 => (
+            T::R8G8_UNORM,
+            TexConv {
+                bpp: 1,
+                pack16: 5,
+                ..Default::default()
+            },
+        ),
         VK_FORMAT_D16_UNORM => raw(T::D16_UNORM),
         VK_FORMAT_X8_D24_UNORM_PACK32 | VK_FORMAT_D24_UNORM_S8_UINT => raw(T::X8_D24_UNORM_PACK32),
         VK_FORMAT_D32_SFLOAT => raw(T::D32_SFLOAT),
-        VK_FORMAT_D16_UNORM_S8_UINT =>
-            (T::D16_UNORM, TexConv { bpp: 2, zstride: 3, ..Default::default() }),
-        VK_FORMAT_D32_SFLOAT_S8_UINT =>
-            (T::D32_SFLOAT, TexConv { bpp: 4, zstride: 8, ..Default::default() }),
+        VK_FORMAT_D16_UNORM_S8_UINT => (
+            T::D16_UNORM,
+            TexConv {
+                bpp: 2,
+                zstride: 3,
+                ..Default::default()
+            },
+        ),
+        VK_FORMAT_D32_SFLOAT_S8_UINT => (
+            T::D32_SFLOAT,
+            TexConv {
+                bpp: 4,
+                zstride: 8,
+                ..Default::default()
+            },
+        ),
         _ => return None,
     };
     if stencil {
@@ -320,7 +380,13 @@ pub fn tex_format(f: VkFormat, stencil: bool) -> Option<(TexFormat, TexConv)> {
         };
         (t, c.bpp) = (T::R8_UINT, 1);
     }
-    c.obpp = if c.sch != 0 { c.cs * 4 } else if c.pack16 == 5 { 2 } else { c.bpp };
+    c.obpp = if c.sch != 0 {
+        c.cs * 4
+    } else if c.pack16 == 5 {
+        2
+    } else {
+        c.bpp
+    };
     Some((t, c))
 }
 
@@ -365,8 +431,11 @@ pub fn tex_convert(c: &TexConv, dst: &mut [u8], src: &[u8], n: usize) {
             d[..cs].copy_from_slice(&p[r..][..cs]);
             d[cs..2 * cs].copy_from_slice(&p[cs..2 * cs]);
             d[2 * cs..3 * cs].copy_from_slice(&p[b..][..cs]);
-            d[3 * cs..4 * cs]
-                .copy_from_slice(if c.sch == 4 { &p[3 * cs..4 * cs] } else { &alpha[..cs] });
+            d[3 * cs..4 * cs].copy_from_slice(if c.sch == 4 {
+                &p[3 * cs..4 * cs]
+            } else {
+                &alpha[..cs]
+            });
         }
     }
     if c.pack16 != 0 {
@@ -391,8 +460,11 @@ pub fn tex_convert(c: &TexConv, dst: &mut [u8], src: &[u8], n: usize) {
 
 /// The source bytes `n` texels take.
 pub fn src_len(c: &TexConv, n: usize) -> usize {
-    let mut len = n * if c.sch == 0 && c.pack16 == 0
-        && c.zstride == 0 { c.obpp } else { c.bpp } as usize;
+    let mut len = n * if c.sch == 0 && c.pack16 == 0 && c.zstride == 0 {
+        c.obpp
+    } else {
+        c.bpp
+    } as usize;
     if c.zstride != 0 && n > 0 {
         len = len.max((n - 1) * c.zstride as usize + c.soff as usize + c.obpp as usize);
     }
@@ -406,32 +478,63 @@ mod tests {
     #[test]
     fn tex_formats_and_their_conversions() {
         let (t, c) = tex_format(VK_FORMAT_B8G8R8_UNORM, false).unwrap();
-        assert_eq!((t, c.bpp, c.obpp, c.cs, c.sch, c.alpha, c.swap_rb),
-            (TexFormat::R8G8B8A8_UNORM, 3, 4, 1, 3, 255, true));
+        assert_eq!(
+            (t, c.bpp, c.obpp, c.cs, c.sch, c.alpha, c.swap_rb),
+            (TexFormat::R8G8B8A8_UNORM, 3, 4, 1, 3, 255, true)
+        );
         let (t, c) = tex_format(VK_FORMAT_D24_UNORM_S8_UINT, true).unwrap();
-        assert_eq!((t, c.bpp, c.obpp, c.zstride, c.soff), (TexFormat::R8_UINT, 1, 1, 4, 3));
-        assert_eq!(tex_format(VK_FORMAT_D24_UNORM_S8_UINT, false).unwrap().0,
-            TexFormat::X8_D24_UNORM_PACK32);
-        assert_eq!(tex_format(VK_FORMAT_R4G4_UNORM_PACK8, false).unwrap().1.obpp, 2);
+        assert_eq!(
+            (t, c.bpp, c.obpp, c.zstride, c.soff),
+            (TexFormat::R8_UINT, 1, 1, 4, 3)
+        );
+        assert_eq!(
+            tex_format(VK_FORMAT_D24_UNORM_S8_UINT, false).unwrap().0,
+            TexFormat::X8_D24_UNORM_PACK32
+        );
+        assert_eq!(
+            tex_format(VK_FORMAT_R4G4_UNORM_PACK8, false)
+                .unwrap()
+                .1
+                .obpp,
+            2
+        );
         assert!(tex_format(VK_FORMAT_R8_UNORM, true).is_none());
         assert!(tex_format(VK_FORMAT_BC1_RGB_UNORM_BLOCK, false).is_none());
     }
 
     fn conv(bpp: u32, obpp: u32, cs: u32, sch: u32, alpha: u32, swap_rb: bool) -> TexConv {
-        TexConv { bpp, obpp, cs, sch, alpha, swap_rb, ..Default::default() }
+        TexConv {
+            bpp,
+            obpp,
+            cs,
+            sch,
+            alpha,
+            swap_rb,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn tex_convert_swaps_red_and_blue() {
         let mut out = [0u8; 8];
-        tex_convert(&conv(4, 4, 1, 4, 0, true), &mut out, &[1, 2, 3, 4, 5, 6, 7, 8], 2);
+        tex_convert(
+            &conv(4, 4, 1, 4, 0, true),
+            &mut out,
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+            2,
+        );
         assert_eq!(out, [3, 2, 1, 4, 7, 6, 5, 8]);
     }
 
     #[test]
     fn tex_convert_plain_copy() {
         let mut out = [0u8; 8];
-        tex_convert(&conv(4, 4, 0, 0, 0, false), &mut out, &[1, 2, 3, 4, 5, 6, 7, 8], 2);
+        tex_convert(
+            &conv(4, 4, 0, 0, 0, false),
+            &mut out,
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+            2,
+        );
         assert_eq!(out, [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
@@ -444,20 +547,38 @@ mod tests {
 
     #[test]
     fn rgba32f() {
-        assert_eq!(vertex_fetch(VK_FORMAT_R32G32B32A32_SFLOAT),
-            Some(Fetch { code: 41, swz: 0, read_bytes: 16 }));
+        assert_eq!(
+            vertex_fetch(VK_FORMAT_R32G32B32A32_SFLOAT),
+            Some(Fetch {
+                code: 41,
+                swz: 0,
+                read_bytes: 16
+            })
+        );
     }
 
     #[test]
     fn rgb32f_forces_alpha_one() {
-        assert_eq!(vertex_fetch(VK_FORMAT_R32G32B32_SFLOAT),
-            Some(Fetch { code: 41, swz: A_ONE, read_bytes: 16 }));
+        assert_eq!(
+            vertex_fetch(VK_FORMAT_R32G32B32_SFLOAT),
+            Some(Fetch {
+                code: 41,
+                swz: A_ONE,
+                read_bytes: 16
+            })
+        );
     }
 
     #[test]
     fn r8_unorm() {
-        assert_eq!(vertex_fetch(VK_FORMAT_R8_UNORM),
-            Some(Fetch { code: 1, swz: 0, read_bytes: 1 }));
+        assert_eq!(
+            vertex_fetch(VK_FORMAT_R8_UNORM),
+            Some(Fetch {
+                code: 1,
+                swz: 0,
+                read_bytes: 1
+            })
+        );
     }
 
     #[test]
@@ -466,8 +587,10 @@ mod tests {
         assert_eq!(flush_format(VK_FORMAT_B8G8R8A8_UNORM), 2);
         assert_eq!(flush_format(VK_FORMAT_B8G8R8A8_SRGB), 2 | FLUSH_SRGB);
         assert_eq!(flush_format(VK_FORMAT_R8G8B8A8_SRGB), 1 | FLUSH_SRGB);
-        assert!(packed_info(VK_FORMAT_R8G8B8A8_SRGB).is_none()
-            && packed_info(VK_FORMAT_R8_SRGB).is_none());
+        assert!(
+            packed_info(VK_FORMAT_R8G8B8A8_SRGB).is_none()
+                && packed_info(VK_FORMAT_R8_SRGB).is_none()
+        );
         assert_eq!(flush_format(VK_FORMAT_R32_SFLOAT), 3);
         assert_eq!(flush_format(VK_FORMAT_R16_SFLOAT), 4);
         assert_eq!(flush_format(VK_FORMAT_R8_UNORM), 5);
@@ -479,9 +602,14 @@ mod tests {
     fn uneven_formats_pack_by_number() {
         let (opt, bytes) = packed_info(VK_FORMAT_A2B10G10R10_UINT_PACK32).unwrap();
         assert_eq!(bytes, 4);
-        assert_eq!(opt, BORGC_FS_PACKED | 3 << BORGC_FS_PACKED_SIZE_SHIFT
-            | 4 << BORGC_FS_PACKED_KIND_SHIFT | 1 << BORGC_FS_PACKED_N_SHIFT
-            | BORGC_FS_ALPHA_OUTPUT);
+        assert_eq!(
+            opt,
+            BORGC_FS_PACKED
+                | 3 << BORGC_FS_PACKED_SIZE_SHIFT
+                | 4 << BORGC_FS_PACKED_KIND_SHIFT
+                | 1 << BORGC_FS_PACKED_N_SHIFT
+                | BORGC_FS_ALPHA_OUTPUT
+        );
         assert_eq!(packed_info(VK_FORMAT_R8G8B8A8_UNORM), None);
     }
 

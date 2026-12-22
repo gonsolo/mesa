@@ -73,8 +73,10 @@ macro_rules! handle {
             type Raw = $h;
             unsafe fn ptr(raw: $h) -> *mut $obj {
                 let o: *mut $obj = raw.cast();
-                debug_assert!(o.is_null()
-                    || unsafe { (*o.cast::<$crate::ffi::vk_object_base>()).type_ } == $t);
+                debug_assert!(
+                    o.is_null()
+                        || unsafe { (*o.cast::<$crate::ffi::vk_object_base>()).type_ } == $t
+                );
                 o
             }
         }
@@ -89,7 +91,6 @@ macro_rules! handle {
     };
 }
 pub(crate) use handle;
-
 
 /// What a parameter of a safe entry point is converted from at the boundary: a handle, or a
 /// pointer to a Vulkan struct or an out value.
@@ -155,8 +156,11 @@ impl<T> Param for &[T] {
 impl<T> Param for &mut [T] {
     type Raw = *mut T;
     unsafe fn from_raw(raw: *mut T, len: &mut u32) -> Self {
-        if *len == 0 { &mut [] }
-            else { unsafe { std::slice::from_raw_parts_mut(raw, *len as usize) } }
+        if *len == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(raw, *len as usize) }
+        }
     }
 }
 
@@ -268,16 +272,26 @@ pub(crate) use entrypoint;
 /// # Safety
 /// For `n` > 0, `p` points at `n` valid elements.
 pub unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
-    if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n as usize) } }
+    if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n as usize) }
+    }
 }
 
 /// The output struct of type `stype` in a `pNext` chain.
 ///
 /// # Safety
 /// `p` is null or the head of a valid chain, and the struct of type `stype` is a `T`.
-pub unsafe fn find_out<'a, T>(p: *mut std::ffi::c_void,
-    stype: VkStructureType) -> Option<&'a mut T> {
-    unsafe { chain(p).find(|&s| (*s).sType == stype).map(|s| &mut *s.cast::<T>()) }
+pub unsafe fn find_out<'a, T>(
+    p: *mut std::ffi::c_void,
+    stype: VkStructureType,
+) -> Option<&'a mut T> {
+    unsafe {
+        chain(p)
+            .find(|&s| (*s).sType == stype)
+            .map(|s| &mut *s.cast::<T>())
+    }
 }
 
 /// The structs chained to an output struct by `pNext`.

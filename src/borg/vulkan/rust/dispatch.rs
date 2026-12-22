@@ -7,13 +7,13 @@
 
 use crate::cmd_buffer::CommandBuffer;
 use crate::corpus::{borgvk_corpus_log, borgvk_corpus_on, hash};
+use crate::descriptor_set::{DescriptorSet, MAX_SETS, NO_SET, find_flat};
 use crate::entrypoint::entrypoint;
 use crate::ffi::*;
 use crate::fmt;
 use crate::list::Gpu;
 use crate::memory::Buffer;
 use crate::pipeline::Pipeline;
-use crate::descriptor_set::{find_flat, DescriptorSet, MAX_SETS, NO_SET};
 use crate::state_upload::DEFAULT_SAMPLER;
 use crate::texture_upload::{buffer_in_place, generic_texture, in_place};
 
@@ -44,8 +44,8 @@ enum Tex {
 struct Gathered {
     block: Vec<u32>,
     descs: Vec<(usize, [u32; 8])>, // slot, storage image or texel buffer descriptor
-    texs: Vec<(Tex, [u32; 4])>,     // texture and sampler of each pair
-    bufs: Vec<(*const u8, u32)>,    // the bound buffers, for the corpus
+    texs: Vec<(Tex, [u32; 4])>,    // texture and sampler of each pair
+    bufs: Vec<(*const u8, u32)>,   // the bound buffers, for the corpus
 }
 
 fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Gathered> {
@@ -54,29 +54,37 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Gathered> {
     push.copy_from_slice(&c.pc);
     let (mut descs, mut bufs) = (Vec::new(), Vec::new());
     for si in 0..MAX_SETS {
-        let Some(set) = c.cs_set(si).filter(|_| pl.set_base[si] != NO_SET) else { continue };
+        let Some(set) = c.cs_set(si).filter(|_| pl.set_base[si] != NO_SET) else {
+            continue;
+        };
         let dyn_off = &c.cs_dyn_offs[si];
         let base = pl.set_base[si] as u32;
         for b in 0..BORGVK_MAX_BINDINGS as usize {
             let flat = base + b as u32;
             let window = if pl.cs_compact {
-                pl.cs_windows[..pl.cs_nwindows as usize].iter().position(|&f| f as u32 == flat)
+                pl.cs_windows[..pl.cs_nwindows as usize]
+                    .iter()
+                    .position(|&f| f as u32 == flat)
             } else {
                 Some(flat as usize)
             };
-            let Some(window) = window.filter(|&w| w < WINDOWS) else { continue };
+            let Some(window) = window.filter(|&w| w < WINDOWS) else {
+                continue;
+            };
             let (buf, bv, img) = (set.buffer(b), set.buffer_view(b), set.image(b));
             // A storage texel buffer or image: its descriptor words; uniform texel buffers and
             // sampled images are textures.
             if buf.is_none() && (bv.is_some() || img.is_some()) {
                 let words = match (bv, img) {
-                    (Some(bv), _) if set.storage_mask >> b & 1 != 0 =>
-                        crate::texels::texel_words(bv),
+                    (Some(bv), _) if set.storage_mask >> b & 1 != 0 => {
+                        crate::texels::texel_words(bv)
+                    }
                     (None, Some(img)) if set.sampled_mask >> b & 1 == 0 => {
                         let view = set.view(b);
                         let vf = fmt::pipe(view.map_or(img.vk.format, |v| v.format));
                         unsafe { borg_lower_image_in_place(vf) }
-                            .then(|| crate::texels::storage_words(img, view)).flatten()
+                            .then(|| crate::texels::storage_words(img, view))
+                            .flatten()
                     }
                     _ => None,
                 };
@@ -89,10 +97,16 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Gathered> {
             let off = set.offsets[b] + dyn_off[b];
             let avail = b_.vk.size.saturating_sub(off);
             let r = set.ranges[b];
-            let whole = if r == VK_WHOLE_SIZE as u64 || r > avail { avail } else { r };
+            let whole = if r == VK_WHOLE_SIZE as u64 || r > avail {
+                avail
+            } else {
+                r
+            };
             let gpu = b_.memory().map(|m| m.gpu).filter(|&g| g != 0)?;
-            let (addr, size) = (gpu + (b_.offset + off) as u32,
-                whole.min(u32::MAX as u64 - 3) as u32);
+            let (addr, size) = (
+                gpu + (b_.offset + off) as u32,
+                whole.min(u32::MAX as u64 - 3) as u32,
+            );
             block[SIZES_OFF / 4 + window] = size;
             block[TABLE_OFF / 4 + 2 * window..][..2]
                 .copy_from_slice(&[addr, (size.max(1) - 1) & !3]);
@@ -102,32 +116,42 @@ fn gather(c: &CommandBuffer, pl: &Pipeline) -> Option<Gathered> {
             }
         }
     }
-    Some(Gathered { block, descs, texs: textures(c, pl), bufs })
+    Some(Gathered {
+        block,
+        descs,
+        texs: textures(c, pl),
+        bufs,
+    })
 }
 
 /// Each texture pair's texture and sampler.
 fn textures(c: &CommandBuffer, pl: &Pipeline) -> Vec<(Tex, [u32; 4])> {
     let sets: [Option<&DescriptorSet>; MAX_SETS] = std::array::from_fn(|i| c.cs_set(i));
-    pl.tex_pairs[..pl.tex_npairs as usize].iter().map(|&[ft, fs]| {
-        let sampler = *find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER,
-            |(s, b)| s.sampler(b));
-        let at = find_flat(&sets, &pl.set_base, ft);
-        let tex = at.and_then(|(s, b)| s.view(b).zip(s.image(b)));
-        let texels = at.and_then(|(s, b)| s.buffer_view(b)).and_then(buffer_in_place);
-        if let Some(d) = tex.and_then(|(v, i)| in_place(v, i)).or(texels) {
-            return (Tex::Desc(d), sampler);
-        }
-        // Not where the sampler reads it: converted, as for a draw (texture_upload.rs).
-        let Some(t) = tex.and_then(|(v, i)| generic_texture(v, i)) else {
-            return (Tex::None, sampler);
-        };
-        let offs = if t.desc.levels > 1 { t.offs } else { [0; 12] };
-        let d = t.desc.pack();
-        let mut words = [0u32; 16];
-        words[1..4].copy_from_slice(&d);
-        words[4..].copy_from_slice(&offs);
-        (Tex::Texels(words, t.data), sampler)
-    }).collect()
+    pl.tex_pairs[..pl.tex_npairs as usize]
+        .iter()
+        .map(|&[ft, fs]| {
+            let sampler =
+                *find_flat(&sets, &pl.set_base, fs).map_or(&DEFAULT_SAMPLER, |(s, b)| s.sampler(b));
+            let at = find_flat(&sets, &pl.set_base, ft);
+            let tex = at.and_then(|(s, b)| s.view(b).zip(s.image(b)));
+            let texels = at
+                .and_then(|(s, b)| s.buffer_view(b))
+                .and_then(buffer_in_place);
+            if let Some(d) = tex.and_then(|(v, i)| in_place(v, i)).or(texels) {
+                return (Tex::Desc(d), sampler);
+            }
+            // Not where the sampler reads it: converted, as for a draw (texture_upload.rs).
+            let Some(t) = tex.and_then(|(v, i)| generic_texture(v, i)) else {
+                return (Tex::None, sampler);
+            };
+            let offs = if t.desc.levels > 1 { t.offs } else { [0; 12] };
+            let d = t.desc.pack();
+            let mut words = [0u32; 16];
+            words[1..4].copy_from_slice(&d);
+            words[4..].copy_from_slice(&offs);
+            (Tex::Texels(words, t.data), sampler)
+        })
+        .collect()
 }
 
 fn bytes(w: &[u32]) -> Vec<u8> {
@@ -181,10 +205,17 @@ fn place(c: &mut CommandBuffer, mut g: Gathered) -> Option<u32> {
 
 /// The register writes of one run: the program, its presets, the block, the grid of `groups`
 /// groups of `local` for a dispatch of `g` workgroups.
-fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3])
-    -> Vec<[u32; 2]> {
-    let mut r = vec![[r!(code_base), pl.cs_code], [r!(root), root], [r!(desc_flush), 0]];
-    let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
+fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3]) -> Vec<[u32; 2]> {
+    let mut r = vec![
+        [r!(code_base), pl.cs_code],
+        [r!(root), root],
+        [r!(desc_flush), 0],
+    ];
+    let nwg = if pl.cs_flags & 2 != 0 {
+        (pl.cs_flags >> 8) & 31
+    } else {
+        0
+    };
     for i in 0..pl.cs_nregs as usize {
         let (reg, mut v) = (pl.cs_regs[2 * i], pl.cs_regs[2 * i + 1]);
         if nwg != 0 && reg <= nwg && reg + 2 >= nwg {
@@ -195,16 +226,26 @@ fn regs(pl: &Pipeline, g: [u32; 3], root: u32, groups: [u32; 3], local: [u32; 3]
     let [lx, ly, lz] = local;
     // Bit 24: the workgroups may overlap (borgc: no shared memory, BARRIER or spill slots).
     let independent = (pl.cs_flags >> 3 & 1) << 24;
-    r.extend([[r!(compute_pc), 0], [r!(compute_groups_xy), groups[0] | groups[1] << 16],
-        [r!(compute_groups_z), groups[2]], [r!(compute_local),
-            lx | ly << 8 | lx.wrapping_mul(ly).wrapping_mul(lz) << 16 | independent]]);
+    r.extend([
+        [r!(compute_pc), 0],
+        [r!(compute_groups_xy), groups[0] | groups[1] << 16],
+        [r!(compute_groups_z), groups[2]],
+        [
+            r!(compute_local),
+            lx | ly << 8 | lx.wrapping_mul(ly).wrapping_mul(lz) << 16 | independent,
+        ],
+    ]);
     r
 }
 
 /// The runs of a dispatch: a packed program runs four one-invocation workgroups along x in a
 /// quad, so ceil(gx / 4) groups, and its invocations past gx do nothing (borgc).
 fn runs(pl: &Pipeline, g: [u32; 3], root: u32) -> Vec<Vec<[u32; 2]>> {
-    let groups = if pl.cs_flags & 4 == 0 { g } else { [g[0].div_ceil(4), g[1], g[2]] };
+    let groups = if pl.cs_flags & 4 == 0 {
+        g
+    } else {
+        [g[0].div_ceil(4), g[1], g[2]]
+    };
     vec![regs(pl, g, root, groups, pl.cs_local)]
 }
 
@@ -257,9 +298,15 @@ fn push(pl: &Pipeline, runs: &[Vec<[u32; 2]>], indirect: Option<u32>) -> bool {
     for r in runs {
         w.regs(r);
         if let Some(a) = indirect {
-            let nwg = if pl.cs_flags & 2 != 0 { (pl.cs_flags >> 8) & 31 } else { 0 };
-            for reg in (0..pl.cs_nregs as usize).map(|i| pl.cs_regs[2 * i])
-                .filter(|&r| nwg != 0 && r <= nwg && r + 2 >= nwg) {
+            let nwg = if pl.cs_flags & 2 != 0 {
+                (pl.cs_flags >> 8) & 31
+            } else {
+                0
+            };
+            for reg in (0..pl.cs_nregs as usize)
+                .map(|i| pl.cs_regs[2 * i])
+                .filter(|&r| nwg != 0 && r <= nwg && r + 2 >= nwg)
+            {
                 w.mem_to_regs(a + 4 * (nwg - reg), 4 * reg, 1);
             }
         }
@@ -271,11 +318,15 @@ fn push(pl: &Pipeline, runs: &[Vec<[u32; 2]>], indirect: Option<u32>) -> bool {
 /// A dispatch of `g` groups, or of the counts at `indirect` in device memory.
 fn run_on(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
     let [gx, gy, gz] = g;
-    let Some(pl) = c.cs_pipeline().filter(|p| p.cs_ok && p.cs_code != 0) else { return };
+    let Some(pl) = c.cs_pipeline().filter(|p| p.cs_ok && p.cs_code != 0) else {
+        return;
+    };
     let pl: *const Pipeline = pl;
     // The pipeline stays alive while the command buffer runs.
     let pl = unsafe { &*pl };
-    let Some(gathered) = gather(c, pl) else { return };
+    let Some(gathered) = gather(c, pl) else {
+        return;
+    };
     let bufs = gathered.bufs.clone();
     let Some(root) = place(c, gathered) else {
         if !crate::sim::recording() {
@@ -301,11 +352,16 @@ fn run_on(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
         None => return,
     }
     if borgvk_corpus_on() {
-        let out = bufs.iter().fold(hash(BORGVK_CORPUS_SEED as u64, &[ran.is_some() as u8]),
-            |h, &(p, n)| hash(h, unsafe { std::slice::from_raw_parts(p, n as usize) }));
+        let out = bufs.iter().fold(
+            hash(BORGVK_CORPUS_SEED as u64, &[ran.is_some() as u8]),
+            |h, &(p, n)| hash(h, unsafe { std::slice::from_raw_parts(p, n as usize) }),
+        );
         // The program by its words, not where it is.
         let words: Vec<u8> = bytes(&pl.cs_words[..pl.cs_nwords as usize]);
-        let key = hash(hash(BORGVK_CORPUS_SEED as u64, &words), &bytes(&[gx, gy, gz]));
+        let key = hash(
+            hash(BORGVK_CORPUS_SEED as u64, &words),
+            &bytes(&[gx, gy, gz]),
+        );
         borgvk_corpus_log(b'D' as _, hash(key, &bytes(&c.pc)), out);
     }
 }

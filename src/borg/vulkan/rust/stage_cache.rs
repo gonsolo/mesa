@@ -55,8 +55,12 @@ fn layout(_sc: &Scratch, _k: &mut Vec<u8>) {}
 
 /// The key: the stages' SPIR-V, entry points and specialization, the compile options, the blend
 /// and vertex-pull lowering and the layout's descriptor maps. None compiles without the cache.
-pub fn key(sc: &Scratch, stages: &[VkPipelineShaderStageCreateInfo],
-    opts: &[u32], pull: Option<&borg_vertex_pull>) -> Option<Vec<u8>> {
+pub fn key(
+    sc: &Scratch,
+    stages: &[VkPipelineShaderStageCreateInfo],
+    opts: &[u32],
+    pull: Option<&borg_vertex_pull>,
+) -> Option<Vec<u8>> {
     if !cfg!(borgc) || shader_cache::active() {
         return None;
     }
@@ -68,8 +72,19 @@ pub fn key(sc: &Scratch, stages: &[VkPipelineShaderStageCreateInfo],
         None => k.push(0),
     }
     match pull {
-        Some(p) => p.attr.iter().for_each(|a| put(&mut k,
-            &[a.format as u32, a.offset, a.stride, a.binding, a.instance as u32, p.prim])),
+        Some(p) => p.attr.iter().for_each(|a| {
+            put(
+                &mut k,
+                &[
+                    a.format as u32,
+                    a.offset,
+                    a.stride,
+                    a.binding,
+                    a.instance as u32,
+                    p.prim,
+                ],
+            )
+        }),
         None => k.push(0),
     }
     layout(sc, &mut k);

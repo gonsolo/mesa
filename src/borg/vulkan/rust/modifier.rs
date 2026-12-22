@@ -11,8 +11,13 @@ pub const LINEAR: u64 = 0;
 pub const TILED: u64 = 0x7f << 56 | 1;
 
 fn scanned_out(f: VkFormat) -> bool {
-    matches!(f, VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB
-        | VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB)
+    matches!(
+        f,
+        VK_FORMAT_B8G8R8A8_UNORM
+            | VK_FORMAT_B8G8R8A8_SRGB
+            | VK_FORMAT_R8G8B8A8_UNORM
+            | VK_FORMAT_R8G8B8A8_SRGB
+    )
 }
 
 /// The modifiers of `f` and their features, from its tilings' features.
@@ -34,8 +39,11 @@ pub fn tiling(m: u64) -> Option<VkImageTiling> {
 
 /// The tiling an image is laid out in: a modifier's.
 pub fn effective(tiling: VkImageTiling, m: u64) -> VkImageTiling {
-    if tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT { self::tiling(m)
-        .unwrap_or(VK_IMAGE_TILING_LINEAR) } else { tiling }
+    if tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
+        self::tiling(m).unwrap_or(VK_IMAGE_TILING_LINEAR)
+    } else {
+        tiling
+    }
 }
 
 /// What a tiled image cannot be: storage images are linear, the scan-out reads one level, one

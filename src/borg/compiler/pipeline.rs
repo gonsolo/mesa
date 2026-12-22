@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: MIT
 //! The compile steps in order (start, outputs, optimise, assemble) and the passes between them.
 use crate::Comp;
+use crate::HashMap;
 use crate::block::block_starts;
-use crate::emit::{build_blob, encode_program, Encoded};
+use crate::emit::{Encoded, build_blob, encode_program};
 use crate::fixed::{allocate, fixed_regs};
+use crate::opcodes::CSR_ROOT;
 use crate::opt::{dce, fuse_fmadd, schedule_for_latency, schedule_for_pressure};
 use crate::state::{Selection, Selector, ShaderState, Stage};
-use crate::survey::{survey, Survey};
-use crate::opcodes::CSR_ROOT;
+use crate::survey::{Survey, survey};
 use crate::{BorgInstr, Flags, Loc, Mnem, NO_DST};
-use crate::HashMap;
 use compiler::bindings::*;
 
 /// A draw shader's slot (borg_layout.h DRAW_VERT/FRAG_SHADER_MAX_WORDS).
@@ -34,7 +34,10 @@ impl Selection<'_> {
     /// Borg instruction, so no wrong shader is emitted.
     pub fn check_selected(&mut self) -> Result<(), String> {
         self.refusal()?;
-        debug!("borgc: selected {} Borg instruction(s) (virtual regs)", self.prog.instrs.len());
+        debug!(
+            "borgc: selected {} Borg instruction(s) (virtual regs)",
+            self.prog.instrs.len()
+        );
         if crate::config::env().dump_isa {
             for i in &self.prog.instrs {
                 let s: Vec<String> = i.srcs.iter().map(|v| format!("v{v}")).collect();
@@ -49,8 +52,11 @@ impl Selection<'_> {
 }
 
 impl ShaderState {
-    pub unsafe fn start(nir: *mut nir_shader, flags: Flags, targets: Vec<Flags>)
-        -> (ShaderState, Selector, *mut nir_function_impl, u32) {
+    pub unsafe fn start(
+        nir: *mut nir_shader,
+        flags: Flags,
+        targets: Vec<Flags>,
+    ) -> (ShaderState, Selector, *mut nir_function_impl, u32) {
         let mesa_stage = (*nir).info.stage();
         let stage = Stage::of(mesa_stage);
         if crate::config::env().dump_nir {
@@ -59,7 +65,9 @@ impl ShaderState {
             }
         }
         let entry = nir_shader_get_entrypoint(nir);
-        let Survey { total, push_window, .. } = survey(entry, mesa_stage);
+        let Survey {
+            total, push_window, ..
+        } = survey(entry, mesa_stage);
         // Compute's preset registers, from the top; r30/r31 are the invocation IDs, r12-r14 the
         // grid base. The other stages build their constants in code.
         let regs: &'static [u8] = match stage {
@@ -69,8 +77,10 @@ impl ShaderState {
         let mut st = ShaderState::new(regs, stage, flags);
         let mut sel = Selector::default();
         if stage != Stage::Compute && !(*nir).constant_data.is_null() {
-            sel.cdata = crate::words(std::slice::from_raw_parts((*nir).constant_data as *const u8,
-                (*nir).constant_data_size as usize));
+            sel.cdata = crate::words(std::slice::from_raw_parts(
+                (*nir).constant_data as *const u8,
+                (*nir).constant_data_size as usize,
+            ));
         }
         // Private arrays a run-time index reaches take the first spill slots, a word each.
         if stage != Stage::Compute && (*nir).scratch_size > 0 {
@@ -83,8 +93,10 @@ impl ShaderState {
         if stage == Stage::Vertex {
             for var in (*nir).iter_variables() {
                 let d = &var.data;
-                if d.mode() == nir_var_shader_out && d.location >= VARYING_SLOT_VAR0 as i32
-                    && d.interpolation() == INTERP_MODE_FLAT {
+                if d.mode() == nir_var_shader_out
+                    && d.location >= VARYING_SLOT_VAR0 as i32
+                    && d.interpolation() == INTERP_MODE_FLAT
+                {
                     let first = d.location as u32 - VARYING_SLOT_VAR0;
                     for k in 0..glsl_count_attribute_slots(var.type_, false) {
                         st.vert.flat_out |= 1u64.checked_shl(first + k).unwrap_or(0);
@@ -121,8 +133,11 @@ impl ShaderState {
     /// Final pass over the outputs: runs the epilogues the option word asks for (point quads,
     /// multiple targets, packed, half or byte formats) and records the output registers.
     pub unsafe fn lower_outputs(&mut self) {
-        let (is_vertex, is_fragment, flags) = (self.stage == Stage::Vertex,
-            self.stage == Stage::Fragment, self.flags);
+        let (is_vertex, is_fragment, flags) = (
+            self.stage == Stage::Vertex,
+            self.stage == Stage::Fragment,
+            self.flags,
+        );
         if is_vertex && flags.point_quads() {
             self.epilogue_point_quads();
         }
@@ -130,8 +145,9 @@ impl ShaderState {
             self.epilogue_point_discard();
         }
         // Alpha to coverage reads r24 whatever the target's format packs.
-        let alpha = self.outs.frag[3].filter(|_| is_fragment && self.frag.alpha
-            && !flags.bytes_packed() && !flags.multi_target());
+        let alpha = self.outs.frag[3].filter(|_| {
+            is_fragment && self.frag.alpha && !flags.bytes_packed() && !flags.multi_target()
+        });
         if is_fragment && flags.multi_target() {
             self.epilogue_multi_target();
         }
@@ -169,8 +185,13 @@ impl ShaderState {
     pub unsafe fn optimise(&mut self) {
         self.sys_reads();
         self.address_and_immediates();
-        if self.stage != Stage::Compute && self.prog.instrs.iter()
-            .any(|i| i.srcs.iter().any(|s| self.consts.kval.contains_key(s))) {
+        if self.stage != Stage::Compute
+            && self
+                .prog
+                .instrs
+                .iter()
+                .any(|i| i.srcs.iter().any(|s| self.consts.kval.contains_key(s)))
+        {
             self.refuse("a constant operand not built in code");
         }
         self.schedule_and_legalize();
@@ -191,7 +212,11 @@ impl ShaderState {
 
     /// FMA fusion, scheduling for pressure, legalization, then scheduling for latency.
     fn schedule_and_legalize(&mut self) {
-        fuse_fmadd(&mut self.prog.instrs, &self.prog.out_roots, &self.prog.no_contract);
+        fuse_fmadd(
+            &mut self.prog.instrs,
+            &self.prog.out_roots,
+            &self.prog.no_contract,
+        );
         schedule_for_pressure(&mut self.prog.instrs, &self.prog.out_roots);
         self.legalize();
         schedule_for_latency(&mut self.prog.instrs, &self.prog.out_roots);
@@ -200,17 +225,30 @@ impl ShaderState {
     /// `bits` in a register: ADDI, LUI, or LUI and ADDI.
     pub(crate) fn materialize(&mut self, out: &mut Vec<BorgInstr>, bits: u32) -> u32 {
         let (hi, lo) = (bits.wrapping_add(0x800) >> 12 & 0xF_FFFF, bits & 0xFFF);
-        let u = if hi == 0 { self.x0().0 } else {
+        let u = if hi == 0 {
+            self.x0().0
+        } else {
             let u = self.prog.fresh();
-            out.push(BorgInstr { mnem: Op::Lui.into(), dst: u, srcs: vec![], swz: vec![],
-                imm: hi });
+            out.push(BorgInstr {
+                mnem: Op::Lui.into(),
+                dst: u,
+                srcs: vec![],
+                swz: vec![],
+                imm: hi,
+            });
             u
         };
         if lo == 0 && hi != 0 {
             return u;
         }
         let d = self.prog.fresh();
-        out.push(BorgInstr { mnem: Op::Addi.into(), dst: d, srcs: vec![u], swz: vec![0], imm: lo });
+        out.push(BorgInstr {
+            mnem: Op::Addi.into(),
+            dst: d,
+            srcs: vec![u],
+            swz: vec![0],
+            imm: lo,
+        });
         d
     }
 
@@ -228,11 +266,16 @@ impl ShaderState {
                 near.clear();
             }
             // A copy of a constant builds it in place.
-            if i.mnem == Op::Or && i.srcs.len() == 2 && i.srcs[0] == i.srcs[1]
-                && i.swz[0] == i.swz[1] {
+            if i.mnem == Op::Or
+                && i.srcs.len() == 2
+                && i.srcs[0] == i.srcs[1]
+                && i.swz[0] == i.swz[1]
+            {
                 if let Some(bits) = self.bits_of(i.srcs[0]) {
                     let v = self.materialize(&mut out, bits);
-                    let last = out.pop().filter(|l| l.dst == v)
+                    let last = out
+                        .pop()
+                        .filter(|l| l.dst == v)
                         .expect("materialize ends with its result");
                     (i.mnem, i.srcs, i.swz, i.imm) = (last.mnem, last.srcs, last.swz, last.imm);
                     built += 1;
@@ -248,7 +291,9 @@ impl ShaderState {
                 if k == 2 && i.mnem == Op::Tex {
                     continue;
                 }
-                let Some(bits) = self.bits_of(i.srcs[k]) else { continue };
+                let Some(bits) = self.bits_of(i.srcs[k]) else {
+                    continue;
+                };
                 let v = match near.get(&bits) {
                     Some(&(v, last)) if n - last <= 16 => v,
                     _ => {
@@ -274,8 +319,11 @@ impl ShaderState {
             return None;
         }
         let small = |b: u32| ((b as i32) >= -2048 && (b as i32) < 2048).then_some(b & 0xFFF);
-        let reg = |k: usize| self.bits_of(i.srcs[k]).is_none()
-            .then_some((i.srcs[k], i.swz[k]));
+        let reg = |k: usize| {
+            self.bits_of(i.srcs[k])
+                .is_none()
+                .then_some((i.srcs[k], i.swz[k]))
+        };
         let (kb, ka) = (self.bits_of(i.srcs[1]), self.bits_of(i.srcs[0]));
         let either = |imm: Op| match (ka, kb) {
             (None, Some(b)) => Some((imm, reg(0)?, small(b)?)),
@@ -305,13 +353,23 @@ impl ShaderState {
         }
         let d = self.prog.fresh();
         if k < 2048 {
-            out.push(BorgInstr { mnem: Op::Addi.into(), dst: d, srcs: vec![rs], swz: vec![0],
-                imm: k });
+            out.push(BorgInstr {
+                mnem: Op::Addi.into(),
+                dst: d,
+                srcs: vec![rs],
+                swz: vec![0],
+                imm: k,
+            });
             return d;
         }
         let v = self.materialize(out, k);
-        out.push(BorgInstr { mnem: Op::Add.into(), dst: d, srcs: vec![rs, v], swz: vec![0, 0],
-            imm: 0 });
+        out.push(BorgInstr {
+            mnem: Op::Add.into(),
+            dst: d,
+            srcs: vec![rs, v],
+            swz: vec![0, 0],
+            imm: 0,
+        });
         d
     }
 
@@ -321,7 +379,12 @@ impl ShaderState {
     /// address and the rest of the word, TEX the texture's address. Per block: compute loses its
     /// registers at a barrier.
     fn tex_addresses(&mut self) {
-        if !self.prog.instrs.iter().any(|i| matches!(i.mnem, Mnem::Op(Op::Tex | Op::Texa))) {
+        if !self
+            .prog
+            .instrs
+            .iter()
+            .any(|i| matches!(i.mnem, Mnem::Op(Op::Tex | Op::Texa)))
+        {
             return;
         }
         let mut st = TexAddrs::default();
@@ -359,8 +422,13 @@ impl ShaderState {
             None => self.dynamic_tex_addrs(out, &mut st.cache, (i.srcs[2], i.swz[2])),
         };
         if st.texs != Some((sa, rest)) {
-            out.push(BorgInstr { mnem: Op::Texs.into(), dst: NO_DST, srcs: vec![sa, rest],
-                swz: vec![0, 0], imm: 0 });
+            out.push(BorgInstr {
+                mnem: Op::Texs.into(),
+                dst: NO_DST,
+                srcs: vec![sa, rest],
+                swz: vec![0, 0],
+                imm: 0,
+            });
             st.texs = Some((sa, rest));
         }
         (i.srcs[2], i.swz[2]) = (ta, 0);
@@ -368,8 +436,12 @@ impl ShaderState {
     }
 
     /// Word `w` of the root table, loaded once per block.
-    fn root_word(&mut self, out: &mut Vec<BorgInstr>, cache: &mut HashMap<u32, u32>,
-                 w: u32) -> u32 {
+    fn root_word(
+        &mut self,
+        out: &mut Vec<BorgInstr>,
+        cache: &mut HashMap<u32, u32>,
+        w: u32,
+    ) -> u32 {
         if let Some(&v) = cache.get(&w) {
             return v;
         }
@@ -377,22 +449,36 @@ impl ShaderState {
             Some(&t) => t,
             None => {
                 let t = self.prog.fresh();
-                out.push(BorgInstr { mnem: Op::Csrrs.into(), dst: t, srcs: vec![], swz: vec![],
-                    imm: CSR_ROOT });
+                out.push(BorgInstr {
+                    mnem: Op::Csrrs.into(),
+                    dst: t,
+                    srcs: vec![],
+                    swz: vec![],
+                    imm: CSR_ROOT,
+                });
                 cache.insert(0, t);
                 t
             }
         };
         let v = self.prog.fresh();
-        out.push(BorgInstr { mnem: Op::Lw.into(), dst: v, srcs: vec![t], swz: vec![0],
-            imm: 4 * w });
+        out.push(BorgInstr {
+            mnem: Op::Lw.into(),
+            dst: v,
+            srcs: vec![t],
+            swz: vec![0],
+            imm: 4 * w,
+        });
         cache.insert(w, v);
         v
     }
 
     /// The texture address, sampler address and rest of a constant control word.
-    fn const_tex_addrs(&mut self, out: &mut Vec<BorgInstr>, cache: &mut HashMap<u32, u32>,
-                       bits: u32) -> (u32, u32, u32) {
+    fn const_tex_addrs(
+        &mut self,
+        out: &mut Vec<BorgInstr>,
+        cache: &mut HashMap<u32, u32>,
+        bits: u32,
+    ) -> (u32, u32, u32) {
         let (tb, sb) = (self.root_word(out, cache, 1), self.root_word(out, cache, 2));
         let ta = self.add_const(out, tb, 64 * (bits & 0xFF));
         let sa = self.add_const(out, sb, 16 * ((bits >> 8) & 0xFF));
@@ -401,21 +487,36 @@ impl ShaderState {
             self.materialize(out, 0)
         } else {
             let r = self.prog.fresh();
-            out.push(BorgInstr { mnem: Op::Lui.into(), dst: r, srcs: vec![], swz: vec![],
-                imm: bits >> 12 & 0xF_FFF0 });
+            out.push(BorgInstr {
+                mnem: Op::Lui.into(),
+                dst: r,
+                srcs: vec![],
+                swz: vec![],
+                imm: bits >> 12 & 0xF_FFF0,
+            });
             r
         };
         (ta, sa, rest)
     }
 
     /// The same for a control word computed at run time.
-    fn dynamic_tex_addrs(&mut self, out: &mut Vec<BorgInstr>, cache: &mut HashMap<u32, u32>,
-                         ctl: Comp) -> (u32, u32, u32) {
+    fn dynamic_tex_addrs(
+        &mut self,
+        out: &mut Vec<BorgInstr>,
+        cache: &mut HashMap<u32, u32>,
+        ctl: Comp,
+    ) -> (u32, u32, u32) {
         let (tb, sb) = (self.root_word(out, cache, 1), self.root_word(out, cache, 2));
         let mut op = |s: &mut Self, m: Op, srcs: Vec<Comp>, imm: u32| {
             let d = s.prog.fresh();
             let (srcs, swz) = srcs.into_iter().unzip();
-            out.push(BorgInstr { mnem: m.into(), dst: d, srcs, swz, imm });
+            out.push(BorgInstr {
+                mnem: m.into(),
+                dst: d,
+                srcs,
+                swz,
+                imm,
+            });
             (d, 0u8)
         };
         let t1 = op(self, Op::Andi, vec![ctl], 0xFF);
@@ -447,13 +548,20 @@ impl ShaderState {
                 cache.clear();
             }
             for k in 0..i.srcs.len() {
-                let Some(csr) = self.sys_csr(i.srcs[k]) else { continue };
+                let Some(csr) = self.sys_csr(i.srcs[k]) else {
+                    continue;
+                };
                 let v = match cache.get(&csr) {
                     Some(&v) => v,
                     None => {
                         let v = self.prog.fresh();
-                        out.push(BorgInstr { mnem: Op::Csrrs.into(), dst: v, srcs: vec![],
-                            swz: vec![], imm: csr });
+                        out.push(BorgInstr {
+                            mnem: Op::Csrrs.into(),
+                            dst: v,
+                            srcs: vec![],
+                            swz: vec![],
+                            imm: csr,
+                        });
                         cache.insert(csr, v);
                         v
                     }
@@ -470,29 +578,54 @@ impl ShaderState {
     /// become LW and SW at base + 4a, the base the root table's first word. A constant word, or a
     /// constant step from an address already formed in this block, goes into the immediate.
     fn root_accesses(&mut self) {
-        if !self.prog.instrs.iter().any(|i| matches!(i.mnem, Mnem::Op(Op::Load | Op::Store))) {
+        if !self
+            .prog
+            .instrs
+            .iter()
+            .any(|i| matches!(i.mnem, Mnem::Op(Op::Load | Op::Store)))
+        {
             return;
         }
         let mut out = Vec::new();
-        let table = self.prog.instrs.iter().find(|i| i.mnem == Op::Csrrs && i.imm == CSR_ROOT)
+        let table = self
+            .prog
+            .instrs
+            .iter()
+            .find(|i| i.mnem == Op::Csrrs && i.imm == CSR_ROOT)
             .map(|i| i.dst);
-        let loaded = table.and_then(|t| self.prog.instrs.iter()
-            .find(|i| i.mnem == Op::Lw && i.srcs == [t] && i.imm == 0)).map(|i| i.dst);
+        let loaded = table
+            .and_then(|t| {
+                self.prog
+                    .instrs
+                    .iter()
+                    .find(|i| i.mnem == Op::Lw && i.srcs == [t] && i.imm == 0)
+            })
+            .map(|i| i.dst);
         let root = match loaded {
             Some(base) => base,
             None => {
                 let (table, base) = (self.prog.fresh(), self.prog.fresh());
-                out.push(BorgInstr { mnem: Op::Csrrs.into(), dst: table, srcs: vec![], swz: vec![],
-                    imm: CSR_ROOT });
-                out.push(BorgInstr { mnem: Op::Lw.into(), dst: base, srcs: vec![table],
-                    swz: vec![0], imm: 0 });
+                out.push(BorgInstr {
+                    mnem: Op::Csrrs.into(),
+                    dst: table,
+                    srcs: vec![],
+                    swz: vec![],
+                    imm: CSR_ROOT,
+                });
+                out.push(BorgInstr {
+                    mnem: Op::Lw.into(),
+                    dst: base,
+                    srcs: vec![table],
+                    swz: vec![0],
+                    imm: 0,
+                });
                 base
             }
         };
         let mut byte: HashMap<u32, (u32, u32)> = HashMap::default();
         let mut plus: HashMap<u32, (u32, u32)> = HashMap::default();
-        let mut far: HashMap<u32, u32> = HashMap::default();   // root + a 2 KB step, for
-                                                               // constant words out of reach
+        let mut far: HashMap<u32, u32> = HashMap::default(); // root + a 2 KB step, for
+        // constant words out of reach
         for (start, mut i) in block_starts(std::mem::take(&mut self.prog.instrs)) {
             if start {
                 byte.clear();
@@ -514,10 +647,14 @@ impl ShaderState {
                 }
                 Mnem::Op(op @ (Op::Load | Op::Store)) => {
                     let (a, c) = (i.srcs[0], i.swz[0]);
-                    let near = |b: (u32, u32), k: u32|
-                        Some((b.0, b.1.wrapping_add(k.wrapping_mul(4)))).filter(|&(_, o)| o < 2048);
-                    let at = match (self.bits_of(a),
-                        plus.get(&a).and_then(|&(x, k)| byte.get(&x).map(|&b| (b, k)))) {
+                    let near = |b: (u32, u32), k: u32| {
+                        Some((b.0, b.1.wrapping_add(k.wrapping_mul(4)))).filter(|&(_, o)| o < 2048)
+                    };
+                    let at = match (
+                        self.bits_of(a),
+                        plus.get(&a)
+                            .and_then(|&(x, k)| byte.get(&x).map(|&b| (b, k))),
+                    ) {
                         (Some(k), _) if c == 0 => near((root, 0), k).or_else(|| {
                             let (b, o) = (k.wrapping_mul(4) & !0x7FF, k.wrapping_mul(4) & 0x7FF);
                             let u = match far.get(&b) {
@@ -538,10 +675,20 @@ impl ShaderState {
                     };
                     let (b, o) = at.unwrap_or_else(|| {
                         let (t, u) = (self.prog.fresh(), self.prog.fresh());
-                        out.push(BorgInstr { mnem: Op::Slli.into(), dst: t, srcs: vec![x],
-                            swz: vec![xc], imm: 2 });
-                        out.push(BorgInstr { mnem: Op::Add.into(), dst: u, srcs: vec![t, root],
-                            swz: vec![0, 0], imm: 0 });
+                        out.push(BorgInstr {
+                            mnem: Op::Slli.into(),
+                            dst: t,
+                            srcs: vec![x],
+                            swz: vec![xc],
+                            imm: 2,
+                        });
+                        out.push(BorgInstr {
+                            mnem: Op::Add.into(),
+                            dst: u,
+                            srcs: vec![t, root],
+                            swz: vec![0, 0],
+                            imm: 0,
+                        });
                         if xc == 0 {
                             byte.insert(x, (u, 0));
                         }
@@ -550,7 +697,11 @@ impl ShaderState {
                     i.srcs[0] = b;
                     i.swz[0] = 0;
                     i.imm = o;
-                    i.mnem = if op == Op::Load { Op::Lw.into() } else { Op::Sw.into() };
+                    i.mnem = if op == Op::Load {
+                        Op::Lw.into()
+                    } else {
+                        Op::Sw.into()
+                    };
                 }
                 _ => {}
             }
@@ -561,10 +712,21 @@ impl ShaderState {
 
     pub fn assemble(&mut self) -> Option<Vec<u8>> {
         // Spilling only adds code: a program over the limit already is refused before it.
-        let n = self.prog.instrs.iter().filter(|i| crate::emit::emits(i.mnem)).count();
-        let max = if self.stage == Stage::Fragment { MAX_FRAG_WORDS } else { MAX_VERT_WORDS };
+        let n = self
+            .prog
+            .instrs
+            .iter()
+            .filter(|i| crate::emit::emits(i.mnem))
+            .count();
+        let max = if self.stage == Stage::Fragment {
+            MAX_FRAG_WORDS
+        } else {
+            MAX_VERT_WORDS
+        };
         if n > max {
-            self.refuse(format!("{n} instructions exceed the {max}-word draw shader limit"));
+            self.refuse(format!(
+                "{n} instructions exceed the {max}-word draw shader limit"
+            ));
             return None;
         }
         let (forced, mut extra_reserved) = fixed_regs(self);
@@ -575,7 +737,10 @@ impl ShaderState {
             if alloc.is_some() {
                 break;
             }
-            if self.spill_to_fit(&forced, &mut extra_reserved, &[20, 21, 22, 23], margin).is_err() {
+            if self
+                .spill_to_fit(&forced, &mut extra_reserved, &[20, 21, 22, 23], margin)
+                .is_err()
+            {
                 break;
             }
             let (forced, mut extra_reserved) = fixed_regs(self);
@@ -586,7 +751,11 @@ impl ShaderState {
             self.refuse(e);
             return None;
         }
-        let Encoded { mut words, n_body, bad } = encode_program(self, &alloc);
+        let Encoded {
+            mut words,
+            n_body,
+            bad,
+        } = encode_program(self, &alloc);
         if bad > 0 {
             self.refuse(format!("{bad} instruction(s) without an encoding"));
             return None;
@@ -605,14 +774,29 @@ mod tests {
 
     fn op(op: Op, dst: u32, srcs: Vec<u32>) -> BorgInstr {
         let swz = vec![0; srcs.len()];
-        BorgInstr { mnem: op.into(), dst, srcs, swz, imm: 0 }
+        BorgInstr {
+            mnem: op.into(),
+            dst,
+            srcs,
+            swz,
+            imm: 0,
+        }
     }
 
     /// The register the last LW's address is shifted from,
     /// and its offset (the first LW reads the root table).
     fn lw_base(c: &ShaderState) -> (u32, u32) {
-        let lw = c.prog.instrs.iter().rposition(|i| i.mnem == Op::Lw).unwrap();
-        let slli = c.prog.instrs[..lw].iter().rev().find(|i| i.mnem == Op::Slli).unwrap();
+        let lw = c
+            .prog
+            .instrs
+            .iter()
+            .rposition(|i| i.mnem == Op::Lw)
+            .unwrap();
+        let slli = c.prog.instrs[..lw]
+            .iter()
+            .rev()
+            .find(|i| i.mnem == Op::Slli)
+            .unwrap();
         (slli.srcs[0], c.prog.instrs[lw].imm)
     }
 
@@ -623,10 +807,22 @@ mod tests {
         let (k, one) = (c.konst(3), c.konst(1));
         c.prog.instrs = vec![
             op(Op::Add, v, vec![x, k]),
-            BorgInstr { mnem: Mnem::Label, dst: NO_DST, srcs: vec![], swz: vec![], imm: 1 },
+            BorgInstr {
+                mnem: Mnem::Label,
+                dst: NO_DST,
+                srcs: vec![],
+                swz: vec![],
+                imm: 1,
+            },
             op(Op::Load, y, vec![v]),
             op(Op::Add, x, vec![x, one]),
-            BorgInstr { mnem: Op::Brnz.into(), dst: NO_DST, srcs: vec![x], swz: vec![0], imm: 1 },
+            BorgInstr {
+                mnem: Op::Brnz.into(),
+                dst: NO_DST,
+                srcs: vec![x],
+                swz: vec![0],
+                imm: 1,
+            },
         ];
         c.root_accesses();
         assert_eq!(lw_base(&c), (v, 0));

@@ -6,11 +6,11 @@
 
 use crate::dev::Dev;
 use crate::ffi::*;
-use crate::texels::Planes;
 use crate::fmt;
 use crate::image::Image;
 use crate::list::Prog;
-use crate::util::{ftruncate, log, mmap, MESA_LOG_INFO, MESA_LOG_WARN};
+use crate::texels::Planes;
+use crate::util::{MESA_LOG_INFO, MESA_LOG_WARN, ftruncate, log, mmap};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -78,8 +78,16 @@ impl Server {
             if fd < 0 || unsafe { ftruncate(fd, MEM_BYTES as _) } < 0 {
                 return false;
             }
-            let m = unsafe { mmap(std::ptr::null_mut(), MEM_BYTES as _,
-                prot, MAP_SHARED as i32, fd, 0) };
+            let m = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    MEM_BYTES as _,
+                    prot,
+                    MAP_SHARED as i32,
+                    fd,
+                    0,
+                )
+            };
             if m as usize == usize::MAX {
                 unsafe { close(fd) };
                 return false;
@@ -87,7 +95,12 @@ impl Server {
             (self.mem, self.memfd) = (m.cast(), fd);
         }
         // SIG_IGN
-        unsafe { signal(SIGPIPE as i32, std::mem::transmute::<usize, __sighandler_t>(1)) };
+        unsafe {
+            signal(
+                SIGPIPE as i32,
+                std::mem::transmute::<usize, __sighandler_t>(1),
+            )
+        };
         let mut cmd = Command::new(bin);
         cmd.arg(self.memfd.to_string());
         if let Some(h) = crate::heap::get() {
@@ -168,7 +181,12 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
         s.stop();
         return None;
     }
-    let mut g = Raw { s: &mut s, regs: Vec::new(), n: 0, ok: true };
+    let mut g = Raw {
+        s: &mut s,
+        regs: Vec::new(),
+        n: 0,
+        ok: true,
+    };
     let r = f(&mut g);
     g.send();
     if !g.ok {
@@ -178,8 +196,6 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
     }
     Some(r)
 }
-
-
 
 fn blocksize(f: VkFormat) -> u32 {
     fmt::blocksize(fmt::pipe(f))
@@ -207,8 +223,12 @@ pub fn flush_bytes(fmt: u8) -> u32 {
 }
 
 /// A pass's size; depth only: no colour attachment, nothing of it goes in or comes back.
-pub fn extent(color: Option<&Image>, zimg: Option<&Image>, simg: Option<&Image>,
-    area: [u32; 2]) -> Option<(u32, u32)> {
+pub fn extent(
+    color: Option<&Image>,
+    zimg: Option<&Image>,
+    simg: Option<&Image>,
+    area: [u32; 2],
+) -> Option<(u32, u32)> {
     match color.or(zimg).or(simg) {
         _ if area[0] != 0 => Some((area[0], area[1])),
         Some(size) => Some((size.vk.extent.width, size.vk.extent.height)),
@@ -227,8 +247,13 @@ struct Plane {
 
 /// The pass's planes, colour, depth, stencil and attachments 1-3, when they are tiled images in
 /// device memory that hold what the GPU stores; every 4x attachment keeps its samples.
-fn planes(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
-    simg: Option<&Image>, area: [u32; 2]) -> Option<[Option<Plane>; 6]> {
+fn planes(
+    color: Option<&Image>,
+    extra: &[&Image],
+    zimg: Option<&Image>,
+    simg: Option<&Image>,
+    area: [u32; 2],
+) -> Option<[Option<Plane>; 6]> {
     let (w, h) = extent(color, zimg, simg, area)?;
     let fmt = color.map_or(0, |c| att_format(c));
     let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);
@@ -239,23 +264,36 @@ fn planes(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
             return None;
         }
         let Some((t, _)) = crate::texels::tiled_of(img) else {
-            let (side, bs) = crate::engine::image_side(img, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
-                [0, 0]).filter(|(_, bs)| bs.is_power_of_two() && *bs <= 16)?;
-            return Some(Plane { at: 0, tiles: 0, tile: 16 * bs, linear: Some((side, bs)) });
+            let (side, bs) =
+                crate::engine::image_side(img, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, [0, 0])
+                    .filter(|(_, bs)| bs.is_power_of_two() && *bs <= 16)?;
+            return Some(Plane {
+                at: 0,
+                tiles: 0,
+                tile: 16 * bs,
+                linear: Some((side, bs)),
+            });
         };
-        Some(Plane { at: gpu + (img.offset + t.texel(p, 0, 0, [0, 0, 0], 0)) as u32,
-            tiles: img.vk.extent.width.div_ceil(4), tile: t.tile_bytes(p) as u32, linear: None })
+        Some(Plane {
+            at: gpu + (img.offset + t.texel(p, 0, 0, [0, 0, 0], 0)) as u32,
+            tiles: img.vk.extent.width.div_ceil(4),
+            tile: t.tile_bytes(p) as u32,
+            linear: None,
+        })
     };
     let mut at: [Option<Plane>; 6] = Default::default();
     if let Some(c) = color {
-        let same = if fmt == 0 { c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16 }
-            else { blocksize(c.vk.format) == flush_bytes(fmt) };
+        let same = if fmt == 0 {
+            c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16
+        } else {
+            blocksize(c.vk.format) == flush_bytes(fmt)
+        };
         at[0] = Some(plane(c, 0).filter(|_| same)?);
     }
     for (k, e) in extra.iter().enumerate() {
         let f = att_format(e);
-        at[3 + k] = Some(plane(e, 0).filter(|_| f != 0
-            && blocksize(e.vk.format) == flush_bytes(f))?);
+        at[3 + k] =
+            Some(plane(e, 0).filter(|_| f != 0 && blocksize(e.vk.format) == flush_bytes(f))?);
     }
     if let Some(z) = zimg {
         at[1] = Some(plane(z, 0)?);
@@ -272,19 +310,31 @@ fn planes(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
 }
 
 /// Whether a pass renders at its attachments, in place or staged.
-pub fn placeable(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
-    simg: Option<&Image>, area: [u32; 2]) -> bool {
+pub fn placeable(
+    color: Option<&Image>,
+    extra: &[&Image],
+    zimg: Option<&Image>,
+    simg: Option<&Image>,
+    area: [u32; 2],
+) -> bool {
     planes(color, extra, zimg, simg, area).is_some()
 }
 
 /// Where a pass renders in place, when its attachments' planes share one pitch: the addresses of
 /// colour, depth, stencil and attachments 1-3, and the pitch in tiles.
-pub fn placement(color: Option<&Image>, extra: &[&Image], zimg: Option<&Image>,
-    simg: Option<&Image>, area: [u32; 2]) -> Option<([u32; 6], u32)> {
+pub fn placement(
+    color: Option<&Image>,
+    extra: &[&Image],
+    zimg: Option<&Image>,
+    simg: Option<&Image>,
+    area: [u32; 2],
+) -> Option<([u32; 6], u32)> {
     let p = planes(color, extra, zimg, simg, area)?;
     let pitch = p.iter().flatten().next()?.tiles;
-    p.iter().flatten().all(|q| q.tiles == pitch && q.linear.is_none()).then(|| (p.each_ref().map(|q|
-        q.as_ref().map_or(0, |q| q.at)), pitch))
+    p.iter()
+        .flatten()
+        .all(|q| q.tiles == pitch && q.linear.is_none())
+        .then(|| (p.each_ref().map(|q| q.as_ref().map_or(0, |q| q.at)), pitch))
 }
 
 /// A plane of another pitch than the pass's, or a linear one, in a tiled copy at the pass's
@@ -294,21 +344,39 @@ pub struct Stage(crate::engine::Copy);
 impl Stage {
     /// The copies before (or after) the pass, on the copy engine.
     pub fn run(stages: &[Stage], out: bool) -> bool {
-        let c = |s: &Stage| if out { crate::engine::Copy { src: s.0.dst, dst: s.0.src, ..s.0 } }
-            else { s.0 };
+        let c = |s: &Stage| {
+            if out {
+                crate::engine::Copy {
+                    src: s.0.dst,
+                    dst: s.0.src,
+                    ..s.0
+                }
+            } else {
+                s.0
+            }
+        };
         stages.is_empty() || crate::engine::run(&stages.iter().map(c).collect::<Vec<_>>(), &[])
     }
 }
 
 /// Where a pass renders: in place, its planes of another pitch than the pass's staged in `a`,
 /// which the pass's lists live in too.
-pub fn staged(a: &mut crate::arena::Arena, color: Option<&Image>, extra: &[&Image],
-    zimg: Option<&Image>, simg: Option<&Image>, area: [u32; 2])
-    -> Option<([u32; 6], u32, Vec<Stage>)> {
+pub fn staged(
+    a: &mut crate::arena::Arena,
+    color: Option<&Image>,
+    extra: &[&Image],
+    zimg: Option<&Image>,
+    simg: Option<&Image>,
+    area: [u32; 2],
+) -> Option<([u32; 6], u32, Vec<Stage>)> {
     let p = planes(color, extra, zimg, simg, area)?;
     let (w, h) = extent(color, zimg, simg, area)?;
     // The pass's pitch: the first tiled plane's, each plane of another one staged.
-    let pitch = p.iter().flatten().find(|q| q.linear.is_none()).map_or(w.div_ceil(4), |q| q.tiles);
+    let pitch = p
+        .iter()
+        .flatten()
+        .find(|q| q.linear.is_none())
+        .map_or(w.div_ceil(4), |q| q.tiles);
     let (cols, rows) = (w.div_ceil(4), h.div_ceil(4));
     let mut stages = Vec::new();
     let mut at = [0; 6];
@@ -320,15 +388,30 @@ pub fn staged(a: &mut crate::arena::Arena, color: Option<&Image>, extra: &[&Imag
         }
         use crate::engine::{Copy, Side};
         let temp = a.alloc(pitch * rows * q.tile, 256)?;
-        let tiled = Side { base: temp as u64, pitch: (pitch * q.tile) as u64, slice: 0,
-            tiled: true, x0: 0, y0: 0 };
+        let tiled = Side {
+            base: temp as u64,
+            pitch: (pitch * q.tile) as u64,
+            slice: 0,
+            tiled: true,
+            x0: 0,
+            y0: 0,
+        };
         // Rows of whole tiles, every sample, or a linear image's texels.
         let copy = match q.linear {
-            Some((side, bs)) => Copy { lbs: bs.trailing_zeros(), src: side, dst: tiled,
-                extent: [w, h, 1], fill: None },
-            None => Copy { lbs: 4, src: Side::linear(q.at as u64, (q.tiles * q.tile) as u64, 0),
+            Some((side, bs)) => Copy {
+                lbs: bs.trailing_zeros(),
+                src: side,
+                dst: tiled,
+                extent: [w, h, 1],
+                fill: None,
+            },
+            None => Copy {
+                lbs: 4,
+                src: Side::linear(q.at as u64, (q.tiles * q.tile) as u64, 0),
                 dst: Side::linear(temp as u64, (pitch * q.tile) as u64, 0),
-                extent: [cols * q.tile / 16, rows, 1], fill: None },
+                extent: [cols * q.tile / 16, rows, 1],
+                fill: None,
+            },
         };
         stages.push(Stage(copy));
         at[k] = temp;
@@ -353,14 +436,22 @@ impl Raw<'_> {
         b.extend_from_slice(&self.n.to_le_bytes());
         b.append(&mut self.regs);
         self.n = 0;
-        self.ok &= self.s.to.as_mut().is_some_and(|to| to.write_all(&b).is_ok());
+        self.ok &= self
+            .s
+            .to
+            .as_mut()
+            .is_some_and(|to| to.write_all(&b).is_ok());
     }
 
     fn ask(&mut self, q: &[u8]) -> u32 {
         self.send();
         let mut r = [0u8; 4];
         self.ok &= self.s.to.as_mut().is_some_and(|to| to.write_all(q).is_ok())
-            && self.s.from.as_mut().is_some_and(|f| f.read_exact(&mut r).is_ok());
+            && self
+                .s
+                .from
+                .as_mut()
+                .is_some_and(|f| f.read_exact(&mut r).is_ok());
         u32::from_le_bytes(r)
     }
 }
@@ -419,7 +510,12 @@ fn ring(s: &mut Server) -> Option<&mut crate::cp::Ring> {
         let r = if s.hw {
             crate::dev::with(|d| crate::cp::Ring::new(d.drm_fd(), d))
         } else {
-            let mut g = Raw { s: &mut *s, regs: Vec::new(), n: 0, ok: true };
+            let mut g = Raw {
+                s: &mut *s,
+                regs: Vec::new(),
+                n: 0,
+                ok: true,
+            };
             let r = crate::cp::Ring::new(-1, &mut g);
             g.send();
             Some(r).filter(|_| g.ok)
@@ -431,7 +527,9 @@ fn ring(s: &mut Server) -> Option<&mut crate::cp::Ring> {
 
 /// Runs what the ring holds and waits for it: false when the GPU failed.
 fn finish(s: &mut Server) -> bool {
-    let Some(mut r) = s.ring.take() else { return true };
+    let Some(mut r) = s.ring.take() else {
+        return true;
+    };
     let ok = if r.idle() {
         true
     } else if s.hw {
@@ -451,9 +549,15 @@ fn finish(s: &mut Server) -> bool {
         crate::dev::with(|d| {
             heap.inspect(|h| h.from_board(d));
             ok && d.ok
-        }).unwrap_or(false)
+        })
+        .unwrap_or(false)
     } else {
-        let mut g = Raw { s: &mut *s, regs: Vec::new(), n: 0, ok: true };
+        let mut g = Raw {
+            s: &mut *s,
+            regs: Vec::new(),
+            n: 0,
+            ok: true,
+        };
         let ok = r.finish(&mut g);
         g.send();
         ok && g.ok
@@ -486,7 +590,9 @@ fn hw_wait(r: &mut crate::cp::Ring) -> bool {
             let lo = std::mem::offset_of!(borg_gpu_t, timestamp_lo) as u32;
             let t = crate::list::Gpu::reads(d, &[(None, lo), (None, lo + 4)]);
             (t[1] as u64) << 32 | t[0] as u64
-        }) else { continue };
+        }) else {
+            continue;
+        };
         let c = now - *t0.get_or_insert(now);
         if c < next {
             continue;
@@ -496,13 +602,21 @@ fn hw_wait(r: &mut crate::cp::Ring) -> bool {
             let total = std::mem::offset_of!(borg_gpu_t, perf_total) as u32;
             let frag = std::mem::offset_of!(borg_gpu_t, perf_frag) as u32;
             crate::list::Gpu::reads(d, &[(None, head), (None, total), (None, frag)])
-        }) else { continue };
+        }) else {
+            continue;
+        };
         let stuck = last.as_ref() == Some(&progress);
         last = Some(progress);
         next = c + (1 << 32);
         crate::dev::with(|d| {
-            log(MESA_LOG_WARN, format!("borgvk: the ring waits for {}M cycles: {}", c >> 20,
-                r.snapshot(d)));
+            log(
+                MESA_LOG_WARN,
+                format!(
+                    "borgvk: the ring waits for {}M cycles: {}",
+                    c >> 20,
+                    r.snapshot(d)
+                ),
+            );
             if stuck {
                 r.abandon(d);
             }
@@ -529,7 +643,13 @@ thread_local! {
 /// None when it needs the host at submit.
 pub fn record(arena: &mut crate::arena::Arena, f: impl FnOnce()) -> Option<Vec<u32>> {
     let arena: *mut _ = arena;
-    REC.with(|r| *r.borrow_mut() = Some(Rec { words: Vec::new(), arena, failed: false }));
+    REC.with(|r| {
+        *r.borrow_mut() = Some(Rec {
+            words: Vec::new(),
+            arena,
+            failed: false,
+        })
+    });
     f();
     let r = REC.with(|r| r.borrow_mut().take())?;
     (!r.failed).then_some(r.words)
@@ -567,7 +687,11 @@ pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
     if let Some(a) = unsafe { OUTER.get().as_mut() } {
         return f(a);
     }
-    let a = SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem.take();
+    let a = SERVER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .ring_mem
+        .take();
     let mut a = a.unwrap_or_else(|| crate::arena::Arena::new(ring_fd()));
     OUTER.set(&mut a);
     let r = f(&mut a);
@@ -578,7 +702,12 @@ pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
 
 /// The DRM device the ring is on, or -1 for the device heap.
 pub fn ring_fd() -> i32 {
-    SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring.as_ref().map_or(-1, |r| r.fd())
+    SERVER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .ring
+        .as_ref()
+        .map_or(-1, |r| r.fd())
 }
 
 /// The end of a submit, or a host step that reads or writes what the GPU may still be
@@ -604,10 +733,12 @@ fn host_now() -> bool {
 pub fn cp_push(w: &[u32]) -> bool {
     if recording() {
         let on = cp_on();
-        REC.with(|r| r.borrow_mut().as_mut().map(|r| match on {
-            true => r.words.extend_from_slice(w),
-            false => r.failed = true,
-        }));
+        REC.with(|r| {
+            r.borrow_mut().as_mut().map(|r| match on {
+                true => r.words.extend_from_slice(w),
+                false => r.failed = true,
+            })
+        });
         return on;
     }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
@@ -640,12 +771,22 @@ pub fn cp_on() -> bool {
 
 /// The simulator renders the lists: the occlusion counts, None when it stopped answering.
 fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
-    let mut g = Raw { s, regs: Vec::new(), n: 0, ok: true };
+    let mut g = Raw {
+        s,
+        regs: Vec::new(),
+        n: 0,
+        ok: true,
+    };
     let counts = prog.run(&mut g);
     g.send();
     let mut sync = [0u8];
-    (g.ok && g.s.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
-        && g.s.from.as_mut().is_some_and(|f| f.read_exact(&mut sync).is_ok())).then_some(counts)
+    (g.ok
+        && g.s.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
+        && g.s
+            .from
+            .as_mut()
+            .is_some_and(|f| f.read_exact(&mut sync).is_ok()))
+    .then_some(counts)
 }
 
 /// The device: the heap's changes up, the lists run, what Borg wrote back; the occlusion counts.
@@ -678,7 +819,9 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
         }
         None => prog.stream(),
     };
-    let Some(mut r) = s.ring.take() else { return false };
+    let Some(mut r) = s.ring.take() else {
+        return false;
+    };
     if !r.fits(words.len()) && !r.idle() {
         s.ring = Some(r);
         if !finish(s) {
@@ -703,7 +846,8 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
             heap.inspect(|h| h.to_board(d));
             prog.write_mem(Some(d));
             r.kick(d)
-        }).is_some_and(|k| {
+        })
+        .is_some_and(|k| {
             let sp = Span::new(Kind::Run);
             let ok = !k || hw_wait(&mut r);
             drop(sp);
@@ -711,10 +855,16 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
             crate::dev::with(|d| {
                 crate::heap::get().inspect(|h| h.from_board(d));
                 ok && d.ok
-            }).unwrap_or(false)
+            })
+            .unwrap_or(false)
         })
     } else {
-        let mut g = Raw { s: &mut *s, regs: Vec::new(), n: 0, ok: true };
+        let mut g = Raw {
+            s: &mut *s,
+            regs: Vec::new(),
+            n: 0,
+            ok: true,
+        };
         prog.write_mem(Some(&mut g));
         let ok = r.finish(&mut g);
         g.send();
@@ -740,10 +890,14 @@ pub fn render(
     placed: bool,
 ) -> Option<Vec<u64>> {
     let none = Some(vec![0; occ.len()]);
-    let Some((w, h)) = extent(color, zimg, simg, area) else { return none };
+    let Some((w, h)) = extent(color, zimg, simg, area) else {
+        return none;
+    };
     let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
-    if !placed || color.is_some_and(|c| !image_backed(c, w, h))
-        || extra.iter().any(|e| !image_backed(e, w, h)) {
+    if !placed
+        || color.is_some_and(|c| !image_backed(c, w, h))
+        || extra.iter().any(|e| !image_backed(e, w, h))
+    {
         return none;
     }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
@@ -781,8 +935,17 @@ pub fn render(
         s.stop();
         return none;
     };
-    counts.map(|counts| occ.iter()
-        .map(|&o| counts.iter().rev().find(|c| c.0 == o).map_or(0, |c| c.1 as u64)).collect())
+    counts.map(|counts| {
+        occ.iter()
+            .map(|&o| {
+                counts
+                    .iter()
+                    .rev()
+                    .find(|c| c.0 == o)
+                    .map_or(0, |c| c.1 as u64)
+            })
+            .collect()
+    })
 }
 
 /// BORGVK_SHADOW=<seconds>[:<passes>]: after that long on the board, the next passes (default 3)
@@ -804,7 +967,9 @@ fn shadow_due() -> Option<u32> {
 }
 
 fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
-    let Some(bin) = std::env::var_os("BORGVK_SHADOW_SIM") else { return };
+    let Some(bin) = std::env::var_os("BORGVK_SHADOW_SIM") else {
+        return;
+    };
     let out = std::env::var("BORGVK_SHADOW_OUT").unwrap_or_else(|_| "/tmp/borg-shadow".into());
     let heap = crate::heap::get().and_then(|h| Some((h.fd(), h.host(BORG_DEVICE_BASE)?)));
     let Some((_, heap_base)) = heap else { return };
@@ -815,17 +980,31 @@ fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
         if fd < 0 || unsafe { ftruncate(fd, bytes as _) } < 0 {
             return None;
         }
-        let m = unsafe { mmap(std::ptr::null_mut(), bytes as _, prot, MAP_SHARED as i32, fd, 0) };
+        let m = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                bytes as _,
+                prot,
+                MAP_SHARED as i32,
+                fd,
+                0,
+            )
+        };
         (m as usize != usize::MAX).then_some((fd, m.cast()))
     };
     let heap_bytes = BORG_DEVICE_BYTES as usize;
-    let (Some((lfd, low)), Some((hfd, hmem))) =
-        (share(c"borg-shadow", MEM_BYTES), share(c"borg-shadow-heap", heap_bytes)) else {
+    let (Some((lfd, low)), Some((hfd, hmem))) = (
+        share(c"borg-shadow", MEM_BYTES),
+        share(c"borg-shadow-heap", heap_bytes),
+    ) else {
         return;
     };
     let lowm = unsafe { std::slice::from_raw_parts_mut(low, MEM_BYTES) };
-    crate::dev::with(|d| lowm.chunks_mut(1 << 20).enumerate()
-        .for_each(|(k, c)| d.mem_read((k << 20) as u32, c)));
+    crate::dev::with(|d| {
+        lowm.chunks_mut(1 << 20)
+            .enumerate()
+            .for_each(|(k, c)| d.mem_read((k << 20) as u32, c))
+    });
     unsafe { std::ptr::copy_nonoverlapping(heap_base, hmem, heap_bytes) };
     let read_s = t0.elapsed().as_secs_f32();
     let child = Command::new(&bin)
@@ -836,8 +1015,13 @@ fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
         .spawn();
     let mut ok = false;
     if let Ok(mut child) = child {
-        let mut sh = Server { to: child.stdin.take(), from: child.stdout.take(),
-            mem: low, memfd: lfd, ..Server::new() };
+        let mut sh = Server {
+            to: child.stdin.take(),
+            from: child.stdout.take(),
+            mem: low,
+            memfd: lfd,
+            ..Server::new()
+        };
         sh.child = Some(child);
         if sh.set_size(wp, hp) {
             ok = run_sim(&mut sh, prog).is_some();
@@ -850,7 +1034,13 @@ fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
         close(lfd);
         close(hfd);
     }
-    log(MESA_LOG_INFO, format!(
-        "borgvk: shadow pass {i} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
-        bin.to_string_lossy(), if ok { "done" } else { "failed" }, t0.elapsed().as_secs_f32()));
+    log(
+        MESA_LOG_INFO,
+        format!(
+            "borgvk: shadow pass {i} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
+            bin.to_string_lossy(),
+            if ok { "done" } else { "failed" },
+            t0.elapsed().as_secs_f32()
+        ),
+    );
 }

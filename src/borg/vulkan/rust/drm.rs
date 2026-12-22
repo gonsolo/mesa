@@ -28,7 +28,14 @@ pub fn ioctl<T>(fd: i32, request: u64, arg: &mut T) -> bool {
 }
 
 pub fn gem_close(fd: i32, handle: u32) {
-    ioctl(fd, GEM_CLOSE, &mut drm_gem_close { handle, ..Default::default() });
+    ioctl(
+        fd,
+        GEM_CLOSE,
+        &mut drm_gem_close {
+            handle,
+            ..Default::default()
+        },
+    );
 }
 
 #[cfg(test)]

@@ -41,30 +41,70 @@ pub struct Flags(pub u32);
 
 impl Flags {
     // Vertex stage.
-    pub fn point_quads(self) -> bool { self.0 & BORGC_VS_POINT_QUADS != 0 }
-    pub fn pntc_varyings(self) -> bool { self.0 & BORGC_VS_PNTC_VARYINGS != 0 }
+    pub fn point_quads(self) -> bool {
+        self.0 & BORGC_VS_POINT_QUADS != 0
+    }
+    pub fn pntc_varyings(self) -> bool {
+        self.0 & BORGC_VS_PNTC_VARYINGS != 0
+    }
     // Fragment stage.
-    pub fn bytes_packed(self) -> bool { self.0 & BORGC_FS_BYTES_PACKED != 0 }
-    pub fn r8_unorm(self) -> bool { self.0 & BORGC_FS_R8_UNORM != 0 }
-    pub fn alpha_output(self) -> bool { self.0 & BORGC_FS_ALPHA_OUTPUT != 0 }
-    pub fn half(self) -> bool { self.0 & BORGC_FS_HALF != 0 }
-    pub fn dst_half(self) -> bool { !self.multi_target() && self.0 & BORGC_FS_DST_HALF4 != 0 }
-    pub fn packed(self) -> bool { self.0 & BORGC_FS_PACKED != 0 }
-    pub fn multi_target(self) -> bool { self.0 & BORGC_FS_MULTI_TARGET != 0 }
+    pub fn bytes_packed(self) -> bool {
+        self.0 & BORGC_FS_BYTES_PACKED != 0
+    }
+    pub fn r8_unorm(self) -> bool {
+        self.0 & BORGC_FS_R8_UNORM != 0
+    }
+    pub fn alpha_output(self) -> bool {
+        self.0 & BORGC_FS_ALPHA_OUTPUT != 0
+    }
+    pub fn half(self) -> bool {
+        self.0 & BORGC_FS_HALF != 0
+    }
+    pub fn dst_half(self) -> bool {
+        !self.multi_target() && self.0 & BORGC_FS_DST_HALF4 != 0
+    }
+    pub fn packed(self) -> bool {
+        self.0 & BORGC_FS_PACKED != 0
+    }
+    pub fn multi_target(self) -> bool {
+        self.0 & BORGC_FS_MULTI_TARGET != 0
+    }
     /// No packing epilogue: the target's word is stored as written (R32 formats).
     pub fn raw_word(self) -> bool {
-        self.0 & (BORGC_FS_BYTES_PACKED | BORGC_FS_R8_UNORM | BORGC_FS_ALPHA_OUTPUT | BORGC_FS_HALF
-            | BORGC_FS_PACKED | BORGC_FS_DST_HALF4 | BORGC_FS_MULTI_TARGET) == 0
+        self.0
+            & (BORGC_FS_BYTES_PACKED
+                | BORGC_FS_R8_UNORM
+                | BORGC_FS_ALPHA_OUTPUT
+                | BORGC_FS_HALF
+                | BORGC_FS_PACKED
+                | BORGC_FS_DST_HALF4
+                | BORGC_FS_MULTI_TARGET)
+            == 0
     }
-    pub fn target_count(self) -> usize { ((self.0 >> BORGC_FS_TARGETS_SHIFT) & 7) as usize + 1 }
-    pub fn target_unused(self) -> bool { self.0 & BORGC_FS_TARGET_UNUSED != 0 }
+    pub fn target_count(self) -> usize {
+        ((self.0 >> BORGC_FS_TARGETS_SHIFT) & 7) as usize + 1
+    }
+    pub fn target_unused(self) -> bool {
+        self.0 & BORGC_FS_TARGET_UNUSED != 0
+    }
     pub fn half_channels(self) -> usize {
-        if self.0 & BORGC_FS_HALF1 != 0 { 1 } else if self.0 & BORGC_FS_HALF3 != 0 { 3 }
-            else if self.0 & BORGC_FS_HALF4 != 0 || self.dst_half() { 4 } else { 2 }
+        if self.0 & BORGC_FS_HALF1 != 0 {
+            1
+        } else if self.0 & BORGC_FS_HALF3 != 0 {
+            3
+        } else if self.0 & BORGC_FS_HALF4 != 0 || self.dst_half() {
+            4
+        } else {
+            2
+        }
     }
     /// A point pipeline's fragment shader: gl_PointCoord's varying, stored plus one.
-    pub fn points(self) -> bool { self.0 >> BORGC_FS_PNTC_BASE_SHIFT != 0 }
-    pub fn pntc_base(self) -> u32 { (self.0 >> BORGC_FS_PNTC_BASE_SHIFT).wrapping_sub(1) }
+    pub fn points(self) -> bool {
+        self.0 >> BORGC_FS_PNTC_BASE_SHIFT != 0
+    }
+    pub fn pntc_base(self) -> u32 {
+        (self.0 >> BORGC_FS_PNTC_BASE_SHIFT).wrapping_sub(1)
+    }
 }
 
 #[cfg(test)]
@@ -84,7 +124,11 @@ mod tests {
         assert!(Flags(8).half() && Flags(0x10).packed() && Flags(0x100).multi_target());
         assert!(!Flags(0).half() && !Flags(0).multi_target());
         assert!(Flags(0).raw_word() && Flags(7 << 24).raw_word());
-        assert!(![1, 2, 4, 8, 0x10, 0x100, 0x8000].iter().any(|&w| Flags(w).raw_word()));
+        assert!(
+            ![1, 2, 4, 8, 0x10, 0x100, 0x8000]
+                .iter()
+                .any(|&w| Flags(w).raw_word())
+        );
     }
 
     #[test]

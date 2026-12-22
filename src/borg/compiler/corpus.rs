@@ -11,7 +11,9 @@ pub fn key(nir_text: &str, vfetch: u32) -> u64 {
 }
 
 pub fn record(key: u64, ret: u32, blob: &[u8]) {
-    let Some(dir) = &crate::config::env().corpus_dir else { return };
+    let Some(dir) = &crate::config::env().corpus_dir else {
+        return;
+    };
     let mut out = ret.to_le_bytes().to_vec();
     out.extend_from_slice(blob);
     let _ = std::fs::write(format!("{dir}/{key:016x}.out"), out);

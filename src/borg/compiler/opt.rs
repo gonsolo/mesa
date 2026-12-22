@@ -3,9 +3,9 @@
 //! Dead-code removal, FMA fusion, and scheduling for register pressure and for latency.
 
 use crate::BorgInstr;
-use crate::{HashMap, HashSet};
-use crate::opcodes::Op;
 use crate::Mnem;
+use crate::opcodes::Op;
+use crate::{HashMap, HashSet};
 
 pub(crate) fn dce(prog: &mut Vec<BorgInstr>, out_roots: &[u32]) {
     let pre_dce = prog.len();
@@ -53,7 +53,8 @@ pub(crate) fn schedule_for_pressure(prog: &mut Vec<BorgInstr>, out_roots: &[u32]
         let mut cur: Vec<BorgInstr> = Vec::new();
         for instr in prog.drain(..) {
             if crate::has_effect(&instr)
-                || matches!(instr.mnem, Mnem::Op(Op::Tex | Op::Texd | Op::Fattr)) {
+                || matches!(instr.mnem, Mnem::Op(Op::Tex | Op::Texd | Op::Fattr))
+            {
                 runs.push((std::mem::take(&mut cur), Some(instr)));
             } else {
                 cur.push(instr);
@@ -83,8 +84,11 @@ fn schedule_run(run: Vec<BorgInstr>, out_roots: &HashSet<u32>) -> Vec<BorgInstr>
     // here (a NIR register, a loop counter) keeps the run as it is.
     let mut seen = HashSet::default();
     for i in &run {
-        if i.srcs.iter().any(|s| defined_here.contains(s) && !seen.contains(s))
-            || !seen.insert(i.dst) {
+        if i.srcs
+            .iter()
+            .any(|s| defined_here.contains(s) && !seen.contains(s))
+            || !seen.insert(i.dst)
+        {
             return run;
         }
     }
@@ -175,7 +179,10 @@ fn schedule_run(run: Vec<BorgInstr>, out_roots: &HashSet<u32>) -> Vec<BorgInstr>
         }
     }
 
-    order.into_iter().map(|i| slots[i].take().unwrap()).collect()
+    order
+        .into_iter()
+        .map(|i| slots[i].take().unwrap())
+        .collect()
 }
 
 /// Issue slots from an instruction to one that reads its result (B9 pipeline, with the bypass).
@@ -188,12 +195,42 @@ const LATENCY_REGS: usize = 24;
 fn barrier(i: &BorgInstr) -> bool {
     crate::has_effect(i)
         || !matches!(i.mnem, Mnem::Op(_) | Mnem::Mov | Mnem::Tld1)
-        || matches!(i.mnem, Mnem::Op(Op::Tex | Op::Texa | Op::Texd | Op::Texad | Op::Texs
-            | Op::Fattr | Op::Sout | Op::Fexp2 | Op::Flog2 | Op::Load | Op::Store
-            | Op::Lb | Op::Lh | Op::Lw | Op::Lbu | Op::Lhu | Op::Sw | Op::Jal | Op::Brnz
-            | Op::Beq | Op::Bne | Op::Blt | Op::Bge | Op::Bltu | Op::Bgeu | Op::Expush | Op::Exelse
-            | Op::Expop | Op::Exany | Op::Barrier
-            | Op::Csrrw))
+        || matches!(
+            i.mnem,
+            Mnem::Op(
+                Op::Tex
+                    | Op::Texa
+                    | Op::Texd
+                    | Op::Texad
+                    | Op::Texs
+                    | Op::Fattr
+                    | Op::Sout
+                    | Op::Fexp2
+                    | Op::Flog2
+                    | Op::Load
+                    | Op::Store
+                    | Op::Lb
+                    | Op::Lh
+                    | Op::Lw
+                    | Op::Lbu
+                    | Op::Lhu
+                    | Op::Sw
+                    | Op::Jal
+                    | Op::Brnz
+                    | Op::Beq
+                    | Op::Bne
+                    | Op::Blt
+                    | Op::Bge
+                    | Op::Bltu
+                    | Op::Bgeu
+                    | Op::Expush
+                    | Op::Exelse
+                    | Op::Expop
+                    | Op::Exany
+                    | Op::Barrier
+                    | Op::Csrrw
+            )
+        )
 }
 
 /// Reorders each run between barriers so that an instruction issues LATENCY slots after the ones
@@ -217,9 +254,21 @@ pub(crate) fn schedule_for_latency(prog: &mut Vec<BorgInstr>, out_roots: &[u32])
     }
     live_before.push(live);
     // A run may fill up to the registers there are, never above its own peak beyond that.
-    let cap = live_before.iter().copied().max().unwrap_or(0).min(LATENCY_REGS);
-    let room = |start: usize, end: usize|
-        live_before[start..=end].iter().copied().max().unwrap().max(cap) - live_before[start];
+    let cap = live_before
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .min(LATENCY_REGS);
+    let room = |start: usize, end: usize| {
+        live_before[start..=end]
+            .iter()
+            .copied()
+            .max()
+            .unwrap()
+            .max(cap)
+            - live_before[start]
+    };
 
     let mut out = Vec::with_capacity(prog.len());
     let mut run = Vec::new();
@@ -228,8 +277,13 @@ pub(crate) fn schedule_for_latency(prog: &mut Vec<BorgInstr>, out_roots: &[u32])
     let n = prog.len();
     for (k, i) in std::mem::take(prog).into_iter().enumerate() {
         if barrier(&i) {
-            out.extend(latency_run(std::mem::take(&mut run), &mut left, &uses, &defined,
-                room(start, k)));
+            out.extend(latency_run(
+                std::mem::take(&mut run),
+                &mut left,
+                &uses,
+                &defined,
+                room(start, k),
+            ));
             for s in &i.srcs {
                 *left.get_mut(s).unwrap() -= 1;
             }
@@ -239,27 +293,44 @@ pub(crate) fn schedule_for_latency(prog: &mut Vec<BorgInstr>, out_roots: &[u32])
             run.push(i);
         }
     }
-    out.extend(latency_run(run, &mut left, &uses, &defined, room(start.min(n), n)));
+    out.extend(latency_run(
+        run,
+        &mut left,
+        &uses,
+        &defined,
+        room(start.min(n), n),
+    ));
     *prog = out;
 }
 
 /// The change in live values when `i` issues: its result if anything reads it, less the sources
 /// it reads last.
-fn live_delta(i: &BorgInstr, left: &HashMap<u32, usize>, uses: &HashMap<u32, usize>,
-              defined: &HashSet<u32>) -> isize {
+fn live_delta(
+    i: &BorgInstr,
+    left: &HashMap<u32, usize>,
+    uses: &HashMap<u32, usize>,
+    defined: &HashSet<u32>,
+) -> isize {
     let mut d = isize::from(uses.get(&i.dst).is_some_and(|&n| n > 0));
     let mut seen = HashSet::default();
     for s in &i.srcs {
-        if defined.contains(s) && seen.insert(*s)
-            && left[s] == i.srcs.iter().filter(|&x| x == s).count() {
+        if defined.contains(s)
+            && seen.insert(*s)
+            && left[s] == i.srcs.iter().filter(|&x| x == s).count()
+        {
             d -= 1;
         }
     }
     d
 }
 
-fn latency_run(run: Vec<BorgInstr>, left: &mut HashMap<u32, usize>, uses: &HashMap<u32, usize>,
-               defined: &HashSet<u32>, room: usize) -> Vec<BorgInstr> {
+fn latency_run(
+    run: Vec<BorgInstr>,
+    left: &mut HashMap<u32, usize>,
+    uses: &HashMap<u32, usize>,
+    defined: &HashSet<u32>,
+    room: usize,
+) -> Vec<BorgInstr> {
     let n = run.len();
     let take = |left: &mut HashMap<u32, usize>, run: &[BorgInstr]| {
         for s in run.iter().flat_map(|i| i.srcs.iter()) {
@@ -268,14 +339,22 @@ fn latency_run(run: Vec<BorgInstr>, left: &mut HashMap<u32, usize>, uses: &HashM
     };
     let here: HashMap<u32, usize> = run.iter().enumerate().map(|(k, i)| (i.dst, k)).collect();
     let mut seen = HashSet::default();
-    if n <= 2 || here.len() != n
-        || run.iter().any(|i| i.srcs.iter().any(|s| here.contains_key(s) && !seen.contains(s))
-            || !seen.insert(i.dst)) {
+    if n <= 2
+        || here.len() != n
+        || run.iter().any(|i| {
+            i.srcs
+                .iter()
+                .any(|s| here.contains_key(s) && !seen.contains(s))
+                || !seen.insert(i.dst)
+        })
+    {
         take(left, &run);
         return run;
     }
-    let preds: Vec<Vec<usize>> = run.iter()
-        .map(|i| i.srcs.iter().filter_map(|s| here.get(s).copied()).collect()).collect();
+    let preds: Vec<Vec<usize>> = run
+        .iter()
+        .map(|i| i.srcs.iter().filter_map(|s| here.get(s).copied()).collect())
+        .collect();
     let mut height = vec![1usize; n];
     for k in (0..n).rev() {
         for &p in &preds[k] {
@@ -287,7 +366,12 @@ fn latency_run(run: Vec<BorgInstr>, left: &mut HashMap<u32, usize>, uses: &HashM
         let mut at = vec![0usize; n];
         let mut next = 0;
         for &k in order {
-            at[k] = preds[k].iter().map(|&p| at[p] + LATENCY).max().unwrap_or(0).max(next);
+            at[k] = preds[k]
+                .iter()
+                .map(|&p| at[p] + LATENCY)
+                .max()
+                .unwrap_or(0)
+                .max(next);
             next = at[k] + 1;
         }
         next
@@ -301,8 +385,19 @@ fn latency_run(run: Vec<BorgInstr>, left: &mut HashMap<u32, usize>, uses: &HashM
         let best = ready
             .map(|k| {
                 let d = live_delta(&run[k], &l, uses, defined);
-                let issue = preds[k].iter().map(|&p| at[p] + LATENCY).max().unwrap_or(0).max(next);
-                (live + d > room as isize, issue, std::cmp::Reverse(height[k]), k, d)
+                let issue = preds[k]
+                    .iter()
+                    .map(|&p| at[p] + LATENCY)
+                    .max()
+                    .unwrap_or(0)
+                    .max(next);
+                (
+                    live + d > room as isize,
+                    issue,
+                    std::cmp::Reverse(height[k]),
+                    k,
+                    d,
+                )
             })
             .min()
             .expect("an SSA run always has a ready instruction");
@@ -322,7 +417,10 @@ fn latency_run(run: Vec<BorgInstr>, left: &mut HashMap<u32, usize>, uses: &HashM
         return run;
     }
     let mut slots_of: Vec<Option<BorgInstr>> = run.into_iter().map(Some).collect();
-    order.into_iter().map(|k| slots_of[k].take().unwrap()).collect()
+    order
+        .into_iter()
+        .map(|k| slots_of[k].take().unwrap())
+        .collect()
 }
 
 pub(crate) fn fuse_fmadd(
@@ -347,8 +445,10 @@ pub(crate) fn fuse_fmadd(
         }
         let mut remove = vec![false; prog.len()];
         for i in 0..prog.len() {
-            if prog[i].mnem != Op::FaddS || prog[i].srcs.len() != 2
-                || no_contract.contains(&prog[i].dst) {
+            if prog[i].mnem != Op::FaddS
+                || prog[i].srcs.len() != 2
+                || no_contract.contains(&prog[i].dst)
+            {
                 continue;
             }
             for k in 0..2 {
@@ -363,8 +463,9 @@ pub(crate) fn fuse_fmadd(
                 {
                     let (a, b) = (prog[mi].srcs[0], prog[mi].srcs[1]);
                     // The fused multiply reads its operands at the add.
-                    if prog[mi + 1..i].iter().any(|x| x.dst == a || x.dst == b
-                        || x.mnem == Mnem::Label || x.mnem == Op::Brnz) {
+                    if prog[mi + 1..i].iter().any(|x| {
+                        x.dst == a || x.dst == b || x.mnem == Mnem::Label || x.mnem == Op::Brnz
+                    }) {
                         continue;
                     }
                     let (sa, sb) = (prog[mi].swz[0], prog[mi].swz[1]);
@@ -411,7 +512,13 @@ mod tests {
     use super::*;
 
     fn op(m: Op, dst: u32, srcs: &[u32]) -> BorgInstr {
-        BorgInstr { mnem: m.into(), dst, srcs: srcs.to_vec(), swz: vec![0; srcs.len()], imm: 0 }
+        BorgInstr {
+            mnem: m.into(),
+            dst,
+            srcs: srcs.to_vec(),
+            swz: vec![0; srcs.len()],
+            imm: 0,
+        }
     }
     fn dsts(p: &[BorgInstr]) -> Vec<u32> {
         p.iter().map(|i| i.dst).collect()
@@ -421,8 +528,13 @@ mod tests {
     fn interleaves_two_dependent_chains() {
         // 10 -> 11 -> 12 and 20 -> 21 -> 22, from inputs 1 and 2.
         let mut p = vec![
-            op(Op::FaddS, 10, &[1, 1]), op(Op::FaddS, 11, &[10, 1]), op(Op::FaddS, 12, &[11, 1]),
-            op(Op::FaddS, 20, &[2, 2]), op(Op::FaddS, 21, &[20, 2]), op(Op::FaddS, 22, &[21, 2])];
+            op(Op::FaddS, 10, &[1, 1]),
+            op(Op::FaddS, 11, &[10, 1]),
+            op(Op::FaddS, 12, &[11, 1]),
+            op(Op::FaddS, 20, &[2, 2]),
+            op(Op::FaddS, 21, &[20, 2]),
+            op(Op::FaddS, 22, &[21, 2]),
+        ];
         schedule_for_latency(&mut p, &[12, 22]);
         assert_eq!(dsts(&p), [10, 20, 11, 21, 12, 22]);
     }
@@ -430,8 +542,13 @@ mod tests {
     #[test]
     fn nothing_moves_across_a_barrier() {
         let mut p = vec![
-            op(Op::FaddS, 10, &[1, 1]), op(Op::FaddS, 11, &[10, 1]), op(Op::Tex, 30, &[11, 11, 11]),
-            op(Op::FaddS, 20, &[2, 2]), op(Op::FaddS, 21, &[20, 2]), op(Op::FaddS, 22, &[1, 2])];
+            op(Op::FaddS, 10, &[1, 1]),
+            op(Op::FaddS, 11, &[10, 1]),
+            op(Op::Tex, 30, &[11, 11, 11]),
+            op(Op::FaddS, 20, &[2, 2]),
+            op(Op::FaddS, 21, &[20, 2]),
+            op(Op::FaddS, 22, &[1, 2]),
+        ];
         schedule_for_latency(&mut p, &[21, 22, 30]);
         assert_eq!(dsts(&p)[..3], [10, 11, 30]);
     }
@@ -440,8 +557,13 @@ mod tests {
     fn keeps_the_order_when_it_would_need_more_registers() {
         // One value live at a time as given; interleaving the chains would hold two.
         let mut p = vec![
-            op(Op::FaddS, 10, &[1, 1]), op(Op::FaddS, 11, &[10, 1]), op(Op::FaddS, 12, &[11, 1]),
-            op(Op::FaddS, 20, &[2, 2]), op(Op::FaddS, 21, &[20, 2]), op(Op::FaddS, 22, &[21, 2])];
+            op(Op::FaddS, 10, &[1, 1]),
+            op(Op::FaddS, 11, &[10, 1]),
+            op(Op::FaddS, 12, &[11, 1]),
+            op(Op::FaddS, 20, &[2, 2]),
+            op(Op::FaddS, 21, &[20, 2]),
+            op(Op::FaddS, 22, &[21, 2]),
+        ];
         let before = dsts(&p);
         schedule_for_latency(&mut p, &[]);
         assert_eq!(dsts(&p), before);

@@ -4,20 +4,32 @@
 //! Descriptor set layouts, pools and sets. A layout maps its (binding, array element) pairs to
 //! flat slots, at most BORGVK_MAX_BINDINGS of them; a set holds one descriptor per slot.
 
-use crate::entrypoint::{entrypoint, handle, pointee, vk_error, Handle};
+use crate::device::Device;
+use crate::entrypoint::{Handle, entrypoint, handle, pointee, vk_error};
 use crate::ffi::*;
-use crate::vk::*;
+use crate::image::Image;
 use crate::memory::Buffer;
+use crate::object::{Owned, Zeroed, allocate};
 use crate::sampler::Sampler;
 use crate::state_upload::DEFAULT_SAMPLER;
-use crate::image::Image;
-use crate::device::Device;
-use crate::object::{allocate, Owned, Zeroed};
+use crate::vk::*;
 use std::ptr::null;
 
-handle!(VkDescriptorSetLayout, DescriptorSetLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT);
-handle!(VkDescriptorPool, DescriptorPool, VK_OBJECT_TYPE_DESCRIPTOR_POOL);
-handle!(VkDescriptorSet, DescriptorSet, VK_OBJECT_TYPE_DESCRIPTOR_SET);
+handle!(
+    VkDescriptorSetLayout,
+    DescriptorSetLayout,
+    VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT
+);
+handle!(
+    VkDescriptorPool,
+    DescriptorPool,
+    VK_OBJECT_TYPE_DESCRIPTOR_POOL
+);
+handle!(
+    VkDescriptorSet,
+    DescriptorSet,
+    VK_OBJECT_TYPE_DESCRIPTOR_SET
+);
 
 #[repr(C)]
 pub struct DescriptorSetLayout {
@@ -50,10 +62,10 @@ pub struct DescriptorSet {
     pub views: [*mut vk_image_view; BINDINGS],
     pub sampler_hw: [[u32; 4]; BINDINGS], // sampler descriptors
     pub buffer_views: [*mut vk_buffer_view; BINDINGS], // texel buffers
-    pub dyn_mask: u64,      // from the layout: dynamic-offset slots
-    pub storage_mask: u64,  // slots whose buffer is a storage buffer
-    pub sampled_mask: u64,  // slots whose image is sampled (not storage)
-    pub immutable_mask: u64, // slots whose sampler is the layout's
+    pub dyn_mask: u64,                    // from the layout: dynamic-offset slots
+    pub storage_mask: u64,                // slots whose buffer is a storage buffer
+    pub sampled_mask: u64,                // slots whose image is sampled (not storage)
+    pub immutable_mask: u64,              // slots whose sampler is the layout's
     pub map: DescMap,
 }
 
@@ -96,11 +108,17 @@ fn bit(slot: u32) -> u64 {
 /// The slot map of a layout's bindings and the slots of its dynamic buffers: bindings in
 /// order, each array taking as many slots as it has elements.
 pub fn layout_map(bindings: &[VkDescriptorSetLayoutBinding]) -> (DescMap, u64) {
-    let mut sorted: Vec<_> = bindings.iter().map(|b| {
-        let dynamic = matches!(b.descriptorType,
-            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
-        (b.binding, b.descriptorCount.max(1).min(MAX as u32), dynamic)
-    }).collect();
+    let mut sorted: Vec<_> = bindings
+        .iter()
+        .map(|b| {
+            let dynamic = matches!(
+                b.descriptorType,
+                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+                    | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC
+            );
+            (b.binding, b.descriptorCount.max(1).min(MAX as u32), dynamic)
+        })
+        .collect();
     sorted.sort_by_key(|b| b.0);
     let (mut m, mut dyn_mask) = (DescMap::default(), 0u64);
     for (b, count, dynamic) in sorted {
@@ -126,14 +144,19 @@ pub const NO_SET: u8 = u8::MAX;
 pub const MAX_SETS: usize = 8;
 
 /// The bound sets the pipeline's layout has; one left bound from another layout is not.
-pub fn in_layout<'a>(sets: [Option<&'a DescriptorSet>; MAX_SETS],
-    base: &[u8; MAX_SETS]) -> [Option<&'a DescriptorSet>; MAX_SETS] {
+pub fn in_layout<'a>(
+    sets: [Option<&'a DescriptorSet>; MAX_SETS],
+    base: &[u8; MAX_SETS],
+) -> [Option<&'a DescriptorSet>; MAX_SETS] {
     std::array::from_fn(|i| sets[i].filter(|_| base[i] != NO_SET))
 }
 
 /// The bound set holding flat slot `flat` and the slot within it.
-pub fn find_flat<'a>(sets: &[Option<&'a DescriptorSet>; MAX_SETS],
-    base: &[u8; MAX_SETS], flat: u8) -> Option<(&'a DescriptorSet, usize)> {
+pub fn find_flat<'a>(
+    sets: &[Option<&'a DescriptorSet>; MAX_SETS],
+    base: &[u8; MAX_SETS],
+    flat: u8,
+) -> Option<(&'a DescriptorSet, usize)> {
     (0..MAX_SETS).rev().find_map(|si| {
         let s = sets[si].filter(|_| base[si] != NO_SET)?;
         let b = (flat as usize).checked_sub(base[si] as usize)?;
@@ -159,8 +182,12 @@ pub fn desc_slot(m: &DescMap, binding: u32, mut elem: u32) -> Option<u32> {
     Some(m.slot[j] as u32 + elem)
 }
 
-pointee!(VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayoutSupport,
-    VkDescriptorPoolCreateInfo, VkDescriptorSetAllocateInfo);
+pointee!(
+    VkDescriptorSetLayoutCreateInfo,
+    VkDescriptorSetLayoutSupport,
+    VkDescriptorPoolCreateInfo,
+    VkDescriptorSetAllocateInfo
+);
 
 entrypoint! {
     fn borgvk_CreateDescriptorSetLayout(device: &Device,
@@ -227,8 +254,8 @@ fn free_pool_sets(dev: &Device, pool: &mut DescriptorPool) {
     let mut p = pool.sets.next;
     while p != head {
         let next = unsafe { (*p).next };
-        let set = unsafe { p.byte_sub(
-            std::mem::offset_of!(DescriptorSet, link)) }.cast::<DescriptorSet>();
+        let set = unsafe { p.byte_sub(std::mem::offset_of!(DescriptorSet, link)) }
+            .cast::<DescriptorSet>();
         unsafe { free_set(dev, set) };
         p = next;
     }
@@ -311,12 +338,27 @@ fn set_bit(mask: &mut u64, slot: u32, on: bool) {
 /// Copies slot `s` of `src` to slot `d` of `dst`, which may be the same set.
 unsafe fn copy_slot(dst: *mut DescriptorSet, d: usize, src: *const DescriptorSet, s: usize) {
     let from = unsafe { &*src };
-    let v = (from.buffers[s], from.offsets[s], from.ranges[s], from.images[s], from.views[s]);
-    let (sampled, sampler, bview) = (from.sampled_mask & bit(s as u32) != 0,
-        from.sampler_hw[s], from.buffer_views[s]);
+    let v = (
+        from.buffers[s],
+        from.offsets[s],
+        from.ranges[s],
+        from.images[s],
+        from.views[s],
+    );
+    let (sampled, sampler, bview) = (
+        from.sampled_mask & bit(s as u32) != 0,
+        from.sampler_hw[s],
+        from.buffer_views[s],
+    );
     let storage = from.storage_mask & bit(s as u32) != 0;
     let to = unsafe { &mut *dst };
-    (to.buffers[d], to.offsets[d], to.ranges[d], to.images[d], to.views[d]) = v;
+    (
+        to.buffers[d],
+        to.offsets[d],
+        to.ranges[d],
+        to.images[d],
+        to.views[d],
+    ) = v;
     set_bit(&mut to.sampled_mask, d as u32, sampled);
     set_bit(&mut to.storage_mask, d as u32, storage);
     to.buffer_views[d] = bview;
@@ -344,26 +386,40 @@ unsafe fn write(w: &VkWriteDescriptorSet) {
         {
             let b = unsafe { &*w.pBufferInfo.add(k) };
             (set.buffers[s], set.offsets[s], set.ranges[s]) = (b.buffer.ptr(), b.offset, b.range);
-            let storage = matches!(ty, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-                | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+            let storage = matches!(
+                ty,
+                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC
+            );
             set_bit(&mut set.storage_mask, slot, storage);
         }
         // Texel buffers: the view carries the buffer, format, offset and range.
         if !w.pTexelBufferView.is_null()
-            && matches!(ty, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
-                | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+            && matches!(
+                ty,
+                VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER
+            )
         {
             set.buffer_views[s] = unsafe { *w.pTexelBufferView.add(k) }.ptr().cast();
-            set_bit(&mut set.storage_mask, slot, ty == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
+            set_bit(
+                &mut set.storage_mask,
+                slot,
+                ty == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+            );
         }
-        let image = if w.pImageInfo.is_null() { None }
-            else { Some(unsafe { &*w.pImageInfo.add(k) }) };
+        let image = if w.pImageInfo.is_null() {
+            None
+        } else {
+            Some(unsafe { &*w.pImageInfo.add(k) })
+        };
         if let Some(info) = image {
             let sampler: *mut Sampler = info.sampler.ptr();
-            let typed = matches!(ty, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                | VK_DESCRIPTOR_TYPE_SAMPLER);
-            if let Some(smp) = unsafe { sampler.as_ref() }.filter(|_| typed
-                && set.immutable_mask & bit(slot) == 0) {
+            let typed = matches!(
+                ty,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER | VK_DESCRIPTOR_TYPE_SAMPLER
+            );
+            if let Some(smp) =
+                unsafe { sampler.as_ref() }.filter(|_| typed && set.immutable_mask & bit(slot) == 0)
+            {
                 set.sampler_hw[s] = smp.desc;
             }
             let is_image = matches!(
@@ -377,7 +433,11 @@ unsafe fn write(w: &VkWriteDescriptorSet) {
                 if let Some(view) = unsafe { info.imageView.get() } {
                     set.images[s] = view.image.cast();
                     set.views[s] = view;
-                    set_bit(&mut set.sampled_mask, slot, ty != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+                    set_bit(
+                        &mut set.sampled_mask,
+                        slot,
+                        ty != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    );
                 }
             }
         }
@@ -409,8 +469,12 @@ mod tests {
     use super::*;
 
     fn binding(binding: u32, count: u32, ty: VkDescriptorType) -> VkDescriptorSetLayoutBinding {
-        VkDescriptorSetLayoutBinding { binding, descriptorCount: count,
-            descriptorType: ty, ..Default::default() }
+        VkDescriptorSetLayoutBinding {
+            binding,
+            descriptorCount: count,
+            descriptorType: ty,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -421,8 +485,10 @@ mod tests {
             binding(4, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
         ];
         let (m, dyn_mask) = layout_map(&b);
-        assert_eq!((m.n, &m.num[..3], &m.slot[..3], &m.count[..3]),
-            (3, &[0, 1, 4][..], &[0, 1, 4][..], &[1, 3, 1][..]));
+        assert_eq!(
+            (m.n, &m.num[..3], &m.slot[..3], &m.count[..3]),
+            (3, &[0, 1, 4][..], &[0, 1, 4][..], &[1, 3, 1][..])
+        );
         assert_eq!((m.total, m.arrays, dyn_mask), (5, true, 0b1110));
         assert_eq!(desc_slot(&m, 1, 2), Some(3));
         assert_eq!(desc_slot(&m, 1, 3), Some(4));
@@ -433,9 +499,15 @@ mod tests {
     #[test]
     fn large_binding_numbers_take_the_next_slots() {
         let ty = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        let (m, _) = layout_map(&[binding(65534, 1, ty), binding(2, 2, ty), binding(32766, 1, ty)]);
-        assert_eq!((m.n, &m.num[..3], &m.slot[..3], m.total),
-            (3, &[2, 32766, 65534][..], &[0, 2, 3][..], 4));
+        let (m, _) = layout_map(&[
+            binding(65534, 1, ty),
+            binding(2, 2, ty),
+            binding(32766, 1, ty),
+        ]);
+        assert_eq!(
+            (m.n, &m.num[..3], &m.slot[..3], m.total),
+            (3, &[2, 32766, 65534][..], &[0, 2, 3][..], 4)
+        );
         assert_eq!(desc_slot(&m, 65534, 0), Some(3));
     }
 
@@ -448,8 +520,10 @@ mod tests {
 
     #[test]
     fn slots_stop_at_the_limit() {
-        let (m, _) = layout_map(&[binding(0, 70, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
-            binding(1, 1, VK_DESCRIPTOR_TYPE_SAMPLER)]);
+        let (m, _) = layout_map(&[
+            binding(0, 70, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+            binding(1, 1, VK_DESCRIPTOR_TYPE_SAMPLER),
+        ]);
         assert_eq!((m.n, m.count[0], m.total), (1, 64, 64));
     }
 
@@ -457,11 +531,13 @@ mod tests {
     fn a_fifth_set_has_slots() {
         // vkQuake's world vertex shader reads its instances from set 4.
         let (m, _) = layout_map(&[binding(0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)]);
-        let s: Vec<DescriptorSet> = (0..5).map(|_| {
-            let mut s: DescriptorSet = unsafe { std::mem::zeroed() };
-            s.map = m;
-            s
-        }).collect();
+        let s: Vec<DescriptorSet> = (0..5)
+            .map(|_| {
+                let mut s: DescriptorSet = unsafe { std::mem::zeroed() };
+                s.map = m;
+                s
+            })
+            .collect();
         let sets: [Option<&DescriptorSet>; MAX_SETS] = std::array::from_fn(|i| s.get(i));
         let mut base = [NO_SET; MAX_SETS];
         (0..5).for_each(|i| base[i] = i as u8);

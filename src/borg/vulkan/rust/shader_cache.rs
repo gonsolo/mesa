@@ -20,7 +20,9 @@ struct Entry {
 }
 
 fn fnv(h: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(h, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    bytes
+        .iter()
+        .fold(h, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 fn env_path(name: &str) -> Option<std::ffi::OsString> {
@@ -33,8 +35,8 @@ pub fn code(si: &VkPipelineShaderStageCreateInfo) -> Option<&[u8]> {
         let m = unsafe { &*si.module.cast::<vk_shader_module>() };
         (m.data.as_ptr().cast::<u8>(), m.size as usize)
     } else {
-        let ci = unsafe { chain(si.pNext as *mut _) }.find(
-            |&s| unsafe { (*s).sType } == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)?;
+        let ci = unsafe { chain(si.pNext as *mut _) }
+            .find(|&s| unsafe { (*s).sType } == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)?;
         let ci = unsafe { &*ci.cast::<VkShaderModuleCreateInfo>() };
         (ci.pCode.cast::<u8>(), ci.codeSize)
     };
@@ -62,14 +64,21 @@ fn read_entries(mut f: impl Read) -> Vec<Entry> {
         if len > MAX || f.read_exact(&mut data).is_err() {
             return out;
         }
-        out.push(Entry { key, flags: head[8], data });
+        out.push(Entry {
+            key,
+            flags: head[8],
+            data,
+        });
     }
 }
 
 fn entries() -> &'static [Entry] {
     static CACHE: OnceLock<Vec<Entry>> = OnceLock::new();
-    CACHE.get_or_init(|| env_path("BORGVK_SHADER_CACHE").and_then(|p| File::open(p).ok())
-        .map_or_else(Vec::new, read_entries))
+    CACHE.get_or_init(|| {
+        env_path("BORGVK_SHADER_CACHE")
+            .and_then(|p| File::open(p).ok())
+            .map_or_else(Vec::new, read_entries)
+    })
 }
 
 /// The cached blob of a stage and whether it reads gl_PointCoord.
@@ -78,8 +87,11 @@ pub fn active() -> bool {
     !entries().is_empty() || env_path("BORGVK_SHADER_CACHE_RECORD").is_some()
 }
 
-pub fn get(si: &VkPipelineShaderStageCreateInfo, vfetch: u32,
-    blob: &mut ShaderBlob) -> Option<bool> {
+pub fn get(
+    si: &VkPipelineShaderStageCreateInfo,
+    vfetch: u32,
+    blob: &mut ShaderBlob,
+) -> Option<bool> {
     let cache = entries();
     if cache.is_empty() {
         return None;
@@ -92,8 +104,12 @@ pub fn get(si: &VkPipelineShaderStageCreateInfo, vfetch: u32,
 }
 
 #[cfg(borgc)]
-pub fn record(si: &VkPipelineShaderStageCreateInfo, vfetch: u32, blob: &ShaderBlob,
-    reads_pntc: bool) {
+pub fn record(
+    si: &VkPipelineShaderStageCreateInfo,
+    vfetch: u32,
+    blob: &ShaderBlob,
+    reads_pntc: bool,
+) {
     use std::{fs::OpenOptions, io::Write};
     let Some(path) = env_path("BORGVK_SHADER_CACHE_RECORD") else {
         return;

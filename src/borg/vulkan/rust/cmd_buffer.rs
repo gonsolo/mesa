@@ -5,21 +5,25 @@
 //! recorders; push constants.
 
 use crate::arena::Arena;
-use crate::entrypoint::{entrypoint, handle, pointee};
 use crate::descriptor_set::{DescriptorSet, MAX_SETS};
+use crate::device::Device;
 use crate::draw::Run;
+use crate::entrypoint::{entrypoint, handle, pointee};
 use crate::ffi::*;
 use crate::image::Image;
-use crate::device::Device;
+use crate::object::{Owned, Zeroed, allocate};
 use crate::pipeline::Pipeline;
 use crate::query::{OccRun, QueryPool};
-use crate::object::{allocate, Owned, Zeroed};
 use crate::render::Target;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 
-handle!(VkCommandBuffer, vk_command_buffer, VK_OBJECT_TYPE_COMMAND_BUFFER);
+handle!(
+    VkCommandBuffer,
+    vk_command_buffer,
+    VK_OBJECT_TYPE_COMMAND_BUFFER
+);
 
 /// What the draws render to, as images: set at the start of rendering.
 #[derive(Clone, Copy)]
@@ -49,7 +53,7 @@ pub struct CommandBuffer {
     pub has_clear: bool,
     pub clear_color: [f32; 4],
     pub load_clear: Option<Box<crate::render::LoadClear>>, // the pass's, until a render takes it
-    pub batch_clears: bool, // the open batch takes it
+    pub batch_clears: bool,                                // the open batch takes it
     // Draw state, tracked as the recorded commands replay at submit.
     pub gfx_pipeline: *mut Pipeline,
     pub vb: [*const u8; BORGVK_MAX_VERTEX_BINDINGS as usize],
@@ -79,13 +83,13 @@ pub struct CommandBuffer {
     pub nocc: u32,
     pub region_set: *mut DescriptorSet, // the set whose buffer region is at region_base
     pub region_base: u32,
-    pub region_table: u32, // its binding table
+    pub region_table: u32,    // its binding table
     pub index_ptr: *const u8, // bound index buffer, at its offset
     pub index_gpu: u32,       // its GPU address in the device heap, or 0
     pub index_avail: VkDeviceSize,
-    pub index_size: u32,         // 2, 4, or 0 for an unsupported type
-    pub pc: [u32; 32],           // push-constant bytes
-    pub push_lo: u32,            // word range written so far; empty when lo >= hi
+    pub index_size: u32, // 2, 4, or 0 for an unsupported type
+    pub pc: [u32; 32],   // push-constant bytes
+    pub push_lo: u32,    // word range written so far; empty when lo >= hi
     pub push_hi: u32,
     pub record: Option<Box<Recorded>>, // passes built while recording
     pub dyn_off: [VkDeviceSize; BORGVK_MAX_BINDINGS as usize], // dynamic offsets of desc_set
@@ -119,7 +123,7 @@ pub struct Recorded {
     pub cursor: usize,       // replay: its next step
     pub nested: bool,        // replay: a secondary's command, part of a live one
     pub cmds: Vec<Option<(u32, u32)>>, // record.rs ring_commands: each one's stream, if built
-    pub rcmd: usize,                   // replay: the next of them
+    pub rcmd: usize,         // replay: the next of them
 }
 
 /// A step and the command it runs before; a batch's first command.
@@ -138,19 +142,32 @@ pub struct Pass {
 /// What a pass built while recording does at submit, in order.
 pub enum Step {
     Run(Run),
-    Clear { view: *const vk_image_view, aspect: VkImageAspectFlags,
-        value: VkClearValue, rect: VkRect2D, layer: u32, layers: u32 },
+    Clear {
+        view: *const vk_image_view,
+        aspect: VkImageAspectFlags,
+        value: VkClearValue,
+        rect: VkRect2D,
+        layer: u32,
+        layers: u32,
+    },
     Avail(*const QueryPool, u32), // a query that ended without a draw
     Load(Box<crate::render::LoadClear>),
     Pending(Option<Box<crate::render::LoadClear>>), // the load clear from here on
-    Store(Box<crate::render::StorePass>), // a pass's resolves on store after its draws
+    Store(Box<crate::render::StorePass>),           // a pass's resolves on store after its draws
 }
 
 impl Step {
     pub fn run(&self) {
         match self {
             Step::Run(r) => crate::draw::run(r),
-            Step::Clear { view, aspect, value, rect, layer, layers } => {
+            Step::Clear {
+                view,
+                aspect,
+                value,
+                rect,
+                layer,
+                layers,
+            } => {
                 crate::clear::clear_rect(unsafe { &**view }, *aspect, value, *rect, *layer, *layers)
             }
             Step::Load(l) => l.run(),
@@ -192,15 +209,23 @@ impl CommandBuffer {
     pub fn arena(&mut self) -> &mut Arena {
         let rec = self.recording();
         let fd = unsafe { (*self.vk.base.device.cast::<Device>()).drm_fd };
-        let m = self.mem.get_or_insert_with(|| Box::new(Mem { rec: Arena::new(fd),
-            run: Arena::new(fd) }));
+        let m = self.mem.get_or_insert_with(|| {
+            Box::new(Mem {
+                rec: Arena::new(fd),
+                run: Arena::new(fd),
+            })
+        });
         if rec { &mut m.rec } else { &mut m.run }
     }
 
     /// The push-constant words written so far and the first one's index.
     pub fn push_range(&self) -> Option<(u32, &[u32])> {
-        (self.push_lo < self.push_hi)
-            .then(|| (self.push_lo, &self.pc[self.push_lo as usize..self.push_hi as usize]))
+        (self.push_lo < self.push_hi).then(|| {
+            (
+                self.push_lo,
+                &self.pc[self.push_lo as usize..self.push_hi as usize],
+            )
+        })
     }
 
     /// The device next to the command buffer, for as long as it is borrowed.
@@ -231,7 +256,8 @@ impl CommandBuffer {
     /// Scissor 0 as x0, y0, x1, y1, clamped at 0, if set as dynamic state.
     pub fn dyn_scissor(&self) -> Option<[u32; 4]> {
         let r = &self.vk.dynamic_graphics_state.vp.scissors[0];
-        self.dyn_set(MESA_VK_DYNAMIC_VP_SCISSORS).then(|| crate::pipeline::scissor_box(r))
+        self.dyn_set(MESA_VK_DYNAMIC_VP_SCISSORS)
+            .then(|| crate::pipeline::scissor_box(r))
     }
 
     pub fn desc_set(&self) -> Option<&DescriptorSet> {
@@ -243,13 +269,26 @@ impl CommandBuffer {
     }
 
     pub fn gfx_set(&self, i: usize) -> Option<&DescriptorSet> {
-        unsafe { if i == 0 { self.desc_set } else { self.desc_sets[i] }.as_ref() }
+        unsafe {
+            if i == 0 {
+                self.desc_set
+            } else {
+                self.desc_sets[i]
+            }
+            .as_ref()
+        }
     }
 
     /// The graphics sets next to the command buffer, for as long as it is borrowed.
     pub fn split_sets(&mut self) -> ([Option<&DescriptorSet>; MAX_SETS], &mut Self) {
         let sets: [_; MAX_SETS] = std::array::from_fn(|i| unsafe {
-            if i == 0 { self.desc_set } else { self.desc_sets[i] }.as_ref() });
+            if i == 0 {
+                self.desc_set
+            } else {
+                self.desc_sets[i]
+            }
+            .as_ref()
+        });
         (sets, self)
     }
 
@@ -287,16 +326,27 @@ pub unsafe fn cmd<'a>(c: *mut vk_command_buffer) -> &'a mut CommandBuffer {
     unsafe { &mut *c.cast() }
 }
 
-unsafe extern "C" fn create(pool: *mut vk_command_pool, level: VkCommandBufferLevel,
-    out: *mut *mut vk_command_buffer) -> VkResult {
+unsafe extern "C" fn create(
+    pool: *mut vk_command_pool,
+    level: VkCommandBufferLevel,
+    out: *mut *mut vk_command_buffer,
+) -> VkResult {
     let alloc = unsafe { &(*pool).alloc };
-    let Some(c) = (unsafe { allocate::<CommandBuffer>(|n| vk_zalloc(alloc,
-        n, 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT)) }) else {
+    let Some(c) = (unsafe {
+        allocate::<CommandBuffer>(|n| vk_zalloc(alloc, n, 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT))
+    }) else {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     };
-    let mut c = Owned::new(c, |c| unsafe { vk_free(alloc, std::ptr::from_mut(c).cast()) });
-    let mut params = vk_command_buffer_init_params { pool, ops: &CMD_BUFFER_OPS,
-        level, needs_cmd_queue: true, ..unsafe { zeroed() } };
+    let mut c = Owned::new(c, |c| unsafe {
+        vk_free(alloc, std::ptr::from_mut(c).cast())
+    });
+    let mut params = vk_command_buffer_init_params {
+        pool,
+        ops: &CMD_BUFFER_OPS,
+        level,
+        needs_cmd_queue: true,
+        ..unsafe { zeroed() }
+    };
     let r = unsafe { vk_command_buffer_init_with_params(&mut c.vk, &mut params) };
     if r != VK_SUCCESS {
         return r;
@@ -324,8 +374,13 @@ unsafe extern "C" fn reset(vk: *mut vk_command_buffer, flags: VkCommandBufferRes
 pub fn clear_state(c: &mut CommandBuffer) {
     c.batch_draws = 0;
     (c.occ_pool, c.occ_open, c.nocc) = (null(), false, 0);
-    (c.batch_img, c.index_ptr, c.gfx_pipeline, c.desc_set, c.cs_pipeline) =
-        (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
+    (
+        c.batch_img,
+        c.index_ptr,
+        c.gfx_pipeline,
+        c.desc_set,
+        c.cs_pipeline,
+    ) = (null_mut(), null_mut(), null_mut(), null_mut(), null_mut());
     (c.index_gpu, c.push_lo, c.push_hi) = (0, 0, 0);
     if let Some(m) = c.mem.as_mut() {
         // The ring may still read what an earlier replay built.
@@ -339,8 +394,10 @@ pub fn clear_state(c: &mut CommandBuffer) {
         r.rcmd = 0;
     }
     (c.load_clear, c.batch_clears) = (None, false);
-    unsafe { (c.vb, c.vb_avail, c.vb_gpu, c.cs_sets, c.desc_sets) =
-        (zeroed(), zeroed(), zeroed(), zeroed(), zeroed()) };
+    unsafe {
+        (c.vb, c.vb_avail, c.vb_gpu, c.cs_sets, c.desc_sets) =
+            (zeroed(), zeroed(), zeroed(), zeroed(), zeroed())
+    };
     (c.color_attachment_count, c.depth_view, c.stencil_view) = (0, null_mut(), null_mut());
     (c.rendering.depth, c.rendering.stencil) = (null_mut(), null_mut());
 }
@@ -349,7 +406,12 @@ unsafe extern "C" fn destroy(vk: *mut vk_command_buffer) {
     let c = unsafe { cmd(vk) };
     unsafe {
         vk_command_buffer_finish(&mut c.vk);
-        drop((c.record.take(), c.list.take(), c.load_clear.take(), c.mem.take()));
+        drop((
+            c.record.take(),
+            c.list.take(),
+            c.load_clear.take(),
+            c.mem.take(),
+        ));
         crate::render::free_targets(c);
         vk_free(&(*c.vk.pool).alloc, (c as *mut CommandBuffer).cast());
     }
@@ -357,9 +419,12 @@ unsafe extern "C" fn destroy(vk: *mut vk_command_buffer) {
 
 pointee!(VkCommandBufferBeginInfo);
 
-pub static CMD_BUFFER_OPS: vk_command_buffer_ops =
-    vk_command_buffer_ops { create: Some(create), reset: Some(reset),
-        destroy: Some(destroy), ..unsafe { zeroed() } };
+pub static CMD_BUFFER_OPS: vk_command_buffer_ops = vk_command_buffer_ops {
+    create: Some(create),
+    reset: Some(reset),
+    destroy: Some(destroy),
+    ..unsafe { zeroed() }
+};
 
 entrypoint! {
     fn borgvk_BeginCommandBuffer(c: &mut CommandBuffer,
@@ -380,8 +445,12 @@ entrypoint! {
 /// Copies `values` to byte `offset` of `dst` when they fit.
 fn put(dst: &mut [u32], offset: u32, values: &[u8]) -> bool {
     let at = offset as usize;
-    let Some(d) = (at.checked_add(values.len()).filter(|&e| e <= size_of_val(dst))).map(|e| at..e)
-        else { return false };
+    let Some(d) = (at
+        .checked_add(values.len())
+        .filter(|&e| e <= size_of_val(dst)))
+    .map(|e| at..e) else {
+        return false;
+    };
     for (i, &b) in d.zip(values) {
         let w = &mut dst[i / 4];
         *w = *w & !(0xff << (i % 4 * 8)) | (b as u32) << (i % 4 * 8);

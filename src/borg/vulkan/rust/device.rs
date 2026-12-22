@@ -4,10 +4,10 @@
 //! The instance and the logical device.
 
 use crate::cmd_buffer::CMD_BUFFER_OPS;
-use crate::entrypoint::{chain, entrypoint, handle, vk_error, Handle};
+use crate::entrypoint::{Handle, chain, entrypoint, handle, vk_error};
 use crate::ffi::*;
-use crate::object::{allocate, Owned, Zeroed};
-use crate::physical_device::{destroy_physical_device, enumerate_devices, API_VERSION};
+use crate::object::{Owned, Zeroed, allocate};
+use crate::physical_device::{API_VERSION, destroy_physical_device, enumerate_devices};
 use crate::queue::borgvk_queue_submit;
 use std::ffi::{c_char, c_void};
 use std::ptr::null;
@@ -33,8 +33,13 @@ pub struct Device {
 }
 
 /// The lowering options of a compile with none set.
-pub const NO_LOWER_OPTS: borg_lower_opts = borg_lower_opts { vertex_pull: null(),
-    front_always: false, vertex_remat: false, no_flatten: false, pack_r11g11b10: 0 };
+pub const NO_LOWER_OPTS: borg_lower_opts = borg_lower_opts {
+    vertex_pull: null(),
+    front_always: false,
+    vertex_remat: false,
+    no_flatten: false,
+    pack_r11g11b10: 0,
+};
 
 /// What pipeline creation compiles into, and draws and submits upload from.
 pub struct Scratch {
@@ -46,7 +51,7 @@ pub struct Scratch {
     pub stage_ubo: [u128; 2],
     pub stage_ubo_window: [u128; 2],
     pub stage_push: [bool; 2],
-    pub stage_pwin: [bool; 2],  // the stage reads push constants from the heap window
+    pub stage_pwin: [bool; 2], // the stage reads push constants from the heap window
     pub stage_spill: [bool; 2], // the stage spills to the region's scratch slot
     pub frag_sample_mask: bool, // the fragment shader writes gl_SampleMask
     pub frag_tex_binding: i32,
@@ -54,7 +59,7 @@ pub struct Scratch {
     // the pipeline's descriptor indices: texture and sampler flat slots
     pub tex_pairs: Vec<[u8; 2]>,
     pub frag_targets: Option<[u32; 4]>, // several colour targets: each one's fragment options
-    pub frag_sample: i32, // a per-sample pipeline's gl_SampleID; -1 otherwise
+    pub frag_sample: i32,               // a per-sample pipeline's gl_SampleID; -1 otherwise
     pub frag_reads_sample_id: bool,
     pub frag_a2c_discard: bool, // alpha to coverage at one sample, in the shader
     pub frag_reads_pntc: bool,
@@ -92,7 +97,11 @@ impl Default for Scratch {
             frag_a2c_discard: false,
             frag_reads_pntc: false,
             frag_flat: 0,
-            hoist: borg_hoist { pre: std::ptr::null_mut(), first_slot: 0, slots: 0 },
+            hoist: borg_hoist {
+                pre: std::ptr::null_mut(),
+                first_slot: 0,
+                slots: 0,
+            },
             blend_cfg: 0,
             blend_const: 0,
             state_reg: [0; 5],
@@ -121,8 +130,15 @@ extern "C" {
 }
 
 fn error(r: VkResult) -> VkResult {
-    unsafe { __vk_errorf(null(), r, concat!(file!(), "\0").as_ptr().cast(),
-        line!() as i32, null()) }
+    unsafe {
+        __vk_errorf(
+            null(),
+            r,
+            concat!(file!(), "\0").as_ptr().cast(),
+            line!() as i32,
+            null(),
+        )
+    }
 }
 
 // The runtime keeps a pointer to it.
@@ -232,8 +248,12 @@ unsafe extern "C" fn noop_cmd() {}
 
 // The common CmdSetDepthBias goes through the device's table, which records: replay calls 2EXT
 // itself.
-unsafe extern "C" fn replay_set_depth_bias(cb: VkCommandBuffer, constant: f32,
-    clamp: f32, slope: f32) {
+unsafe extern "C" fn replay_set_depth_bias(
+    cb: VkCommandBuffer,
+    constant: f32,
+    clamp: f32,
+    slope: f32,
+) {
     let i = VkDepthBiasInfoEXT {
         sType: VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT,
         pNext: null(),
@@ -367,8 +387,10 @@ entrypoint! {
 /// # Safety
 /// `name` is a C string; `instance` is null or a borgvk instance.
 #[no_mangle]
-pub unsafe extern "C" fn borgvk_GetInstanceProcAddr(instance: VkInstance,
-    name: *const c_char) -> PFN_vkVoidFunction {
+pub unsafe extern "C" fn borgvk_GetInstanceProcAddr(
+    instance: VkInstance,
+    name: *const c_char,
+) -> PFN_vkVoidFunction {
     let vk = unsafe { instance.get() }.map_or(std::ptr::null_mut(), |i| &mut i.vk);
     unsafe { vk_instance_get_proc_addr(vk, &borgvk_instance_entrypoints, name) }
 }
@@ -376,7 +398,9 @@ pub unsafe extern "C" fn borgvk_GetInstanceProcAddr(instance: VkInstance,
 /// # Safety
 /// As `borgvk_GetInstanceProcAddr`.
 #[no_mangle]
-pub unsafe extern "C" fn vk_icdGetInstanceProcAddr(instance: VkInstance,
-    name: *const c_char) -> PFN_vkVoidFunction {
+pub unsafe extern "C" fn vk_icdGetInstanceProcAddr(
+    instance: VkInstance,
+    name: *const c_char,
+) -> PFN_vkVoidFunction {
     unsafe { borgvk_GetInstanceProcAddr(instance, name) }
 }

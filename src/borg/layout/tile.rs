@@ -6,12 +6,18 @@
 
 /// Tile of pixel (x, y) in a surface `w` pixels wide, and the pixel's index within the tile.
 pub fn index(w: u32, x: u32, y: u32) -> (usize, usize) {
-    (((y >> 2) * (w >> 2) + (x >> 2)) as usize, ((x & 3) | (y & 3) << 2) as usize)
+    (
+        ((y >> 2) * (w >> 2) + (x >> 2)) as usize,
+        ((x & 3) | (y & 3) << 2) as usize,
+    )
 }
 
 /// The same in a texture `w` texels wide, whose rows hold ceil(w / 4) tiles.
 pub fn texture_index(w: u32, x: u32, y: u32) -> (usize, usize) {
-    (((y >> 2) * w.div_ceil(4) + (x >> 2)) as usize, ((x & 3) | (y & 3) << 2) as usize)
+    (
+        ((y >> 2) * w.div_ceil(4) + (x >> 2)) as usize,
+        ((x & 3) | (y & 3) << 2) as usize,
+    )
 }
 
 /// Byte offset of pixel (x, y) with tiles of `tile_bytes` and pixels of `px_bytes`.

@@ -4,15 +4,15 @@
 //! Shaders for pipelines: from the shader cache, or through NIR and borgc.
 
 #[cfg(borgc)]
+pub use crate::compile::{clear_hoist, compile_compute_stage, compile_empty_frag, compile_stage};
+#[cfg(borgc)]
 use crate::descriptor_set::{DescriptorSetLayout, MAX_SETS, NO_SET};
-use crate::ffi::*;
 #[cfg(not(borgc))]
 use crate::device::Device;
 use crate::device::Scratch;
+use crate::ffi::*;
 #[cfg(not(borgc))]
 use crate::pipeline::Pipeline;
-#[cfg(borgc)]
-pub use crate::compile::{clear_hoist, compile_compute_stage, compile_empty_frag, compile_stage};
 
 /// The number of varyings a vertex shader blob writes, from its header (docs/spirb.md).
 pub fn num_varyings(b: &[u8]) -> u32 {
@@ -62,8 +62,12 @@ pub fn set_base(_sc: &Scratch) -> [u8; MAX_SETS] {
 }
 
 #[cfg(not(borgc))]
-pub fn compile_stage(_dev: &Device, sc: &mut Scratch, vfetch: u32,
-    si: &VkPipelineShaderStageCreateInfo) {
+pub fn compile_stage(
+    _dev: &Device,
+    sc: &mut Scratch,
+    vfetch: u32,
+    si: &VkPipelineShaderStageCreateInfo,
+) {
     let slot = match si.stage {
         VK_SHADER_STAGE_VERTEX_BIT => BORGVK_STAGE_VERT,
         VK_SHADER_STAGE_FRAGMENT_BIT => BORGVK_STAGE_FRAG,
@@ -76,13 +80,19 @@ pub fn compile_stage(_dev: &Device, sc: &mut Scratch, vfetch: u32,
         return;
     }
     sc.shader_blob[slot].len = 0;
-    crate::util::log(crate::util::MESA_LOG_WARN,
-        "borgvk: shader not in the cache and no compiler in this build".into());
+    crate::util::log(
+        crate::util::MESA_LOG_WARN,
+        "borgvk: shader not in the cache and no compiler in this build".into(),
+    );
 }
 
 #[cfg(not(borgc))]
-pub fn compile_compute_stage(_dev: &Device, _sc: &mut Scratch,
-    _si: &VkPipelineShaderStageCreateInfo, pipeline: &mut Pipeline) {
+pub fn compile_compute_stage(
+    _dev: &Device,
+    _sc: &mut Scratch,
+    _si: &VkPipelineShaderStageCreateInfo,
+    pipeline: &mut Pipeline,
+) {
     pipeline.cs_ok = false;
 }
 

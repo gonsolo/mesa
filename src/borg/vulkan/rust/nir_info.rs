@@ -67,9 +67,11 @@ fn slots(var: &nir_variable) -> u64 {
 /// The varying slots a fragment shader reads flat.
 pub fn flat_inputs(nir: &nir_shader) -> u64 {
     nir.iter_variables()
-        .filter(|v| v.data.mode() == nir_var_shader_in
-            && v.data.location >= VARYING_SLOT_VAR0 as i32
-            && v.data.interpolation() == INTERP_MODE_FLAT)
+        .filter(|v| {
+            v.data.mode() == nir_var_shader_in
+                && v.data.location >= VARYING_SLOT_VAR0 as i32
+                && v.data.interpolation() == INTERP_MODE_FLAT
+        })
         .fold(0, |m, v| m | slots(v))
 }
 
@@ -78,8 +80,16 @@ pub fn link_flat(nir: *mut nir_shader, flat: u64) {
     for var in unsafe { &*nir }.iter_variables() {
         if var.data.mode() == nir_var_shader_out && var.data.location >= VARYING_SLOT_VAR0 as i32 {
             let s = slots(var);
-            let mode = if s != 0 && flat & s == s { INTERP_MODE_FLAT } else { INTERP_MODE_NONE };
-            unsafe { (*std::ptr::from_ref(var).cast_mut()).data.set_interpolation(mode) };
+            let mode = if s != 0 && flat & s == s {
+                INTERP_MODE_FLAT
+            } else {
+                INTERP_MODE_NONE
+            };
+            unsafe {
+                (*std::ptr::from_ref(var).cast_mut())
+                    .data
+                    .set_interpolation(mode)
+            };
         }
     }
 }

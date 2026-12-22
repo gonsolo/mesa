@@ -31,8 +31,12 @@ pub struct ShaderBlob {
 
 impl Default for ShaderBlob {
     fn default() -> Self {
-        Self { data: [0; BORGVK_SHADER_BLOB_MAX as usize], len: 0,
-            cdata: [0; BORGVK_CDATA_MAX as usize], ncdata: 0 }
+        Self {
+            data: [0; BORGVK_SHADER_BLOB_MAX as usize],
+            len: 0,
+            cdata: [0; BORGVK_CDATA_MAX as usize],
+            ncdata: 0,
+        }
     }
 }
 
@@ -58,7 +62,14 @@ pub struct DescMap {
 impl Default for DescMap {
     fn default() -> Self {
         const N: usize = BORGVK_MAX_BINDINGS as usize;
-        Self { n: 0, num: [0; N], slot: [0; N], count: [0; N], total: 0, arrays: false }
+        Self {
+            n: 0,
+            num: [0; N],
+            slot: [0; N],
+            count: [0; N],
+            total: 0,
+            arrays: false,
+        }
     }
 }
 

@@ -42,9 +42,11 @@ pub struct Dev {
 
 /// The regions only the host writes: descriptor tables, push constants, uniforms and shader
 /// slots, render lists.
-const SHADOWED: [(u32, u32); 3] =
-    [(TEX_DESC_TABLE_ADDR, BORG_SCRATCH_SPI), (BORG_PUSH_CONST_SPI, BORG_HEAP_SPI),
-        (BORG_LIST_SPI, BORG_LIST_SPI + BORG_LIST_BYTES)];
+const SHADOWED: [(u32, u32); 3] = [
+    (TEX_DESC_TABLE_ADDR, BORG_SCRATCH_SPI),
+    (BORG_PUSH_CONST_SPI, BORG_HEAP_SPI),
+    (BORG_LIST_SPI, BORG_LIST_SPI + BORG_LIST_BYTES),
+];
 const CHUNK: usize = 64;
 
 /// What the board holds in the SHADOWED regions, by 64-byte chunk: a list word the board already
@@ -57,16 +59,25 @@ struct Shadow {
 impl Shadow {
     fn new() -> Self {
         let end = SHADOWED.iter().map(|r| r.1).max().unwrap() as usize;
-        Shadow { bytes: vec![0; end], valid: vec![0; end / CHUNK / 64 + 1] }
+        Shadow {
+            bytes: vec![0; end],
+            valid: vec![0; end / CHUNK / 64 + 1],
+        }
     }
 
     fn covers(off: u32, len: usize) -> bool {
-        SHADOWED.iter().any(|&(a, b)| off >= a && off as u64 + len as u64 <= b as u64)
+        SHADOWED
+            .iter()
+            .any(|&(a, b)| off >= a && off as u64 + len as u64 <= b as u64)
     }
 
     fn set(&mut self, c: usize, on: bool) {
         let (w, m) = (c / 64, 1u64 << (c % 64));
-        self.valid[w] = if on { self.valid[w] | m } else { self.valid[w] & !m };
+        self.valid[w] = if on {
+            self.valid[w] | m
+        } else {
+            self.valid[w] & !m
+        };
     }
 
     /// The ranges of `data`, to be written at `off`, the board does not hold yet.
@@ -78,8 +89,10 @@ impl Shadow {
             let a = o + i;
             let len = ((a / CHUNK + 1) * CHUNK).min(o + n) - a;
             let (c, full) = (a / CHUNK, len == CHUNK);
-            if !(full && self.valid[c / 64] >> (c % 64) & 1 != 0
-                && self.bytes[a..a + len] == data[i..i + len]) {
+            if !(full
+                && self.valid[c / 64] >> (c % 64) & 1 != 0
+                && self.bytes[a..a + len] == data[i..i + len])
+            {
                 self.bytes[a..a + len].copy_from_slice(&data[i..i + len]);
                 self.set(c, full);
                 match out.last_mut() {
@@ -113,8 +126,12 @@ fn open() -> Option<Dev> {
     let link = if let Some(raw) = std::env::var_os("BORG_HW_RAW") {
         // In a group of its own: a Ctrl-C to the application leaves the link to its last
         // answer, and the link ends when the application closes it.
-        let mut c = Command::new(raw).stdin(Stdio::piped()).stdout(Stdio::piped())
-            .process_group(0).spawn().ok()?;
+        let mut c = Command::new(raw)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .ok()?;
         let (to, from) = (c.stdin.take()?, c.stdout.take()?);
         let mut d = Dev::new(Link::Pipe(Box::new(to), Box::new(from), c));
         d.dirty(); // what an earlier session left
@@ -124,10 +141,15 @@ fn open() -> Option<Dev> {
     } else {
         let node = std::env::var("BORG_HW_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
         let f = (0..100).find_map(|_| {
-            OpenOptions::new().read(true).write(true).open(&node).ok().or_else(|| {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                None
-            })
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&node)
+                .ok()
+                .or_else(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    None
+                })
         })?;
         Link::Drm(f.into_raw_fd())
     };
@@ -136,8 +158,17 @@ fn open() -> Option<Dev> {
 
 impl Dev {
     fn new(link: Link) -> Self {
-        Dev { link, regs: Vec::with_capacity(MAX_REGS), mem: Vec::with_capacity(MAX_MEM),
-            mem_off: 0, shadow: None, asked: false, seen: None, fresh: false, ok: true }
+        Dev {
+            link,
+            regs: Vec::with_capacity(MAX_REGS),
+            mem: Vec::with_capacity(MAX_MEM),
+            mem_off: 0,
+            shadow: None,
+            asked: false,
+            seen: None,
+            fresh: false,
+            ok: true,
+        }
     }
 
     fn put(&mut self, b: &[u8]) {
@@ -158,7 +189,10 @@ impl Dev {
     fn ioctl<T>(&mut self, request: u64, arg: &mut T) {
         if let Link::Drm(fd) = self.link {
             if !drm::ioctl(fd, request, arg) && self.ok {
-                eprintln!("borgvk: DRM ioctl {request:#x}: {}", std::io::Error::last_os_error());
+                eprintln!(
+                    "borgvk: DRM ioctl {request:#x}: {}",
+                    std::io::Error::last_os_error()
+                );
                 self.ok = false;
             }
         }
@@ -170,14 +204,19 @@ impl Dev {
         }
         let regs = std::mem::take(&mut self.regs);
         if matches!(self.link, Link::Drm(_)) {
-            let mut rw = drm_borg_reg_writes { writes: regs.as_ptr() as u64,
-                count: regs.len() as u32, pad: 0 };
+            let mut rw = drm_borg_reg_writes {
+                writes: regs.as_ptr() as u64,
+                count: regs.len() as u32,
+                pad: 0,
+            };
             self.ioctl(drm::REG_WRITES, &mut rw);
         } else {
             let mut b = Vec::with_capacity(5 + regs.len() * 8);
             b.push(b'W');
             b.extend_from_slice(&(regs.len() as u32).to_le_bytes());
-            regs.iter().flatten().for_each(|w| b.extend_from_slice(&w.to_le_bytes()));
+            regs.iter()
+                .flatten()
+                .for_each(|w| b.extend_from_slice(&w.to_le_bytes()));
             self.put(&b);
         }
         self.regs = regs;
@@ -191,10 +230,15 @@ impl Dev {
         let mem = std::mem::take(&mut self.mem);
         let bytes = unsafe { std::slice::from_raw_parts(mem.as_ptr().cast::<u8>(), mem.len() * 4) };
         let off = self.mem_off;
-        match self.shadow.as_mut().filter(|_| Shadow::covers(off, bytes.len()))
-            .map(|s| s.changed(off, bytes)) {
-            Some(runs) =>
-                runs.into_iter().for_each(|(a, b)| self.write(off + a as u32, &bytes[a..b])),
+        match self
+            .shadow
+            .as_mut()
+            .filter(|_| Shadow::covers(off, bytes.len()))
+            .map(|s| s.changed(off, bytes))
+        {
+            Some(runs) => runs
+                .into_iter()
+                .for_each(|(a, b)| self.write(off + a as u32, &bytes[a..b])),
             None => self.write(off, bytes),
         }
         self.mem = mem;
@@ -203,8 +247,11 @@ impl Dev {
 
     fn write(&mut self, off: u32, p: &[u8]) {
         if matches!(self.link, Link::Drm(_)) {
-            let mut m = drm_borg_mem { data: p.as_ptr() as u64, offset: off,
-                length: p.len() as u32 };
+            let mut m = drm_borg_mem {
+                data: p.as_ptr() as u64,
+                offset: off,
+                length: p.len() as u32,
+            };
             self.ioctl(drm::MEM_WRITE, &mut m);
         } else {
             let mut b = Vec::with_capacity(9 + p.len());
@@ -235,8 +282,9 @@ impl Dev {
         }
         if matches!(self.link, Link::Drm(_)) {
             let words = vec![v; len as usize / 4];
-            self.write(off,
-                unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), len as usize) });
+            self.write(off, unsafe {
+                std::slice::from_raw_parts(words.as_ptr().cast(), len as usize)
+            });
             return;
         }
         let mut b = vec![b'F'];
@@ -295,7 +343,11 @@ impl Dev {
 
     /// The DRM device's file, or -1 over a link.
     pub fn drm_fd(&self) -> i32 {
-        if let Link::Drm(fd) = self.link { fd } else { -1 }
+        if let Link::Drm(fd) = self.link {
+            fd
+        } else {
+            -1
+        }
     }
 
     /// GPU memory at `off` into `p`.
@@ -309,8 +361,11 @@ impl Dev {
         self.flush_mem();
         if matches!(self.link, Link::Drm(_)) {
             for (off, p) in reads.iter_mut() {
-                let mut m = drm_borg_mem { data: p.as_mut_ptr() as u64,
-                    offset: *off, length: p.len() as u32 };
+                let mut m = drm_borg_mem {
+                    data: p.as_mut_ptr() as u64,
+                    offset: *off,
+                    length: p.len() as u32,
+                };
                 self.ioctl(drm::MEM_READ, &mut m);
             }
             return;
@@ -344,7 +399,10 @@ impl crate::list::Gpu for Dev {
         self.flush_mem();
         self.flush_regs();
         if matches!(self.link, Link::Drm(_)) {
-            let mut rr = drm_borg_reg_read { offset: off, value: 0 };
+            let mut rr = drm_borg_reg_read {
+                offset: off,
+                value: 0,
+            };
             self.ioctl(drm::REG_READ, &mut rr);
             return rr.value;
         }
@@ -359,10 +417,13 @@ impl crate::list::Gpu for Dev {
     /// Over a link all requests go first: one round trip per batch.
     fn reads(&mut self, ops: &[(Option<[u32; 2]>, u32)]) -> Vec<u32> {
         if matches!(self.link, Link::Drm(_)) {
-            return ops.iter().map(|&(w, off)| {
-                w.inspect(|&[o, v]| self.reg(o, v));
-                self.read(off)
-            }).collect();
+            return ops
+                .iter()
+                .map(|&(w, off)| {
+                    w.inspect(|&[o, v]| self.reg(o, v));
+                    self.read(off)
+                })
+                .collect();
         }
         self.flush_mem();
         self.flush_regs();
@@ -371,12 +432,16 @@ impl crate::list::Gpu for Dev {
         for (i, &(w, off)) in ops.iter().enumerate() {
             if let Some([o, v]) = w {
                 q.push(b'W');
-                [1, o, v].iter().for_each(|x| q.extend_from_slice(&x.to_le_bytes()));
+                [1, o, v]
+                    .iter()
+                    .for_each(|x| q.extend_from_slice(&x.to_le_bytes()));
             }
             q.push(b'R');
             q.extend_from_slice(&off.to_le_bytes());
             // As much in flight as LINK_READS memory reads.
-            let next = ops.get(i + 1).map_or(usize::MAX, |n| 5 + 13 * n.0.is_some() as usize);
+            let next = ops
+                .get(i + 1)
+                .map_or(usize::MAX, |n| 5 + 13 * n.0.is_some() as usize);
             if q.len().saturating_add(next) > 9 * LINK_READS {
                 self.put(&std::mem::take(&mut q));
                 let n = out.len();
@@ -411,8 +476,9 @@ impl crate::list::Gpu for Dev {
             if crate::hw::env_set("BORGVK_PERF") {
                 let _s = crate::stats::Span::new(crate::stats::Kind::Perf);
                 // A long run, every 200M cycles: total, frag, flush, stall, dma so far.
-                let p: Vec<u32> = (0..5).map(|j| self.read(std::mem::offset_of!(borg_gpu_t,
-                    perf_total) as u32 + 4 * j)).collect();
+                let p: Vec<u32> = (0..5)
+                    .map(|j| self.read(std::mem::offset_of!(borg_gpu_t, perf_total) as u32 + 4 * j))
+                    .collect();
                 let issue = std::mem::offset_of!(borg_gpu_t, perf_issue) as u32;
                 self.reg(issue, 15);
                 // core, flusher, DMA busy; binner clearing, state; tile sequencer, walker bin,
@@ -429,10 +495,17 @@ impl crate::list::Gpu for Dev {
     }
 
     fn cp_wait(&mut self, seqno: u32) -> Option<Result<(), u32>> {
-        let Link::Drm(fd) = self.link else { return Some(Err(0)) };
+        let Link::Drm(fd) = self.link else {
+            return Some(Err(0));
+        };
         let _s = crate::stats::Span::new(crate::stats::Kind::Wait);
         // Short sleeps: between them another thread may use the device.
-        let mut w = drm_borg_wait { seqno, timeout_ms: 20, status: 0, pad: 0 };
+        let mut w = drm_borg_wait {
+            seqno,
+            timeout_ms: 20,
+            status: 0,
+            pad: 0,
+        };
         if !drm::ioctl(fd, drm::WAIT, &mut w) {
             let e = std::io::Error::last_os_error();
             return match e.raw_os_error() {
@@ -457,7 +530,8 @@ impl crate::list::Gpu for Dev {
     fn mem(&mut self, addr: u32, v: u32) {
         self.flush_regs();
         if !self.mem.is_empty()
-            && (addr != self.mem_off + self.mem.len() as u32 * 4 || self.mem.len() == MAX_MEM) {
+            && (addr != self.mem_off + self.mem.len() as u32 * 4 || self.mem.len() == MAX_MEM)
+        {
             self.flush_mem();
         }
         if self.mem.is_empty() {
