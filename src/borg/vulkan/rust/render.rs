@@ -440,12 +440,6 @@ fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
             fits(ra.offset.y, ra.extent.height, i.vk.extent.height)?,
         ))
     });
-    let mrt = (0..c.color_attachment_count as usize)
-        .filter(|&i| !r.color[i.min(3)].is_null())
-        .count()
-        > 1;
-    // A location without an attachment shifts the passes' attachments: those clear on their own.
-    let gaps = (0..c.color_attachment_count as usize).any(|i| r.color[i.min(3)].is_null());
     let Some(([x0, x1], [y0, y1])) = tiles.filter(|_| c.layer_count == 1) else {
         return atts;
     };
@@ -471,9 +465,11 @@ fn tile_clears(c: &mut CommandBuffer, atts: Vec<Att>) -> Vec<Att> {
         }
         let f = unsafe { img.as_ref() }.map(|i| i.vk.format);
         let code = |f| target_format(f).map_or(0, |t| t.0);
+        // An empty location before it shifts its slot in the passes.
+        let shifted = (0..a.index.min(4)).any(|j| r.color[j].is_null());
         let ok = f.is_some_and(|f| {
             if k == 0 {
-                a.index < 4 && !(mrt && gaps) && color_clear(&mut n, a.index, f, code(f), &a.value)
+                a.index < 4 && !shifted && color_clear(&mut n, a.index, f, code(f), &a.value)
             } else {
                 depth_stencil_clear(&mut n, f, a.aspect, &a.value)
             }
