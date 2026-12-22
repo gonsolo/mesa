@@ -1113,7 +1113,7 @@ borg_draw_words(nir_builder *b, unsigned word, unsigned n)
                         .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER);
 }
 
-/* An attribute; past its buffer it reads the buffer's last bytes
+/* An attribute; past its buffer it reads zero, loaded from the last bytes
  * (robustBufferAccess), whose size the driver makes at least 16. */
 static nir_def *
 borg_pull_attr(nir_builder *b, const struct borg_pull_state *s,
@@ -1126,11 +1126,14 @@ borg_pull_attr(nir_builder *b, const struct borg_pull_state *s,
    nir_def *buf = s->buf[a->binding];
    nir_def *off = nir_iadd_imm(
       b, nir_imul_imm(b, a->instance ? s->iid : vid, a->stride), a->offset);
-   off =
-      nir_umin(b, off, nir_iadd_imm(b, nir_channel(b, buf, 1), -(int)bytes));
+   nir_def *last = nir_iadd_imm(b, nir_channel(b, buf, 1), -(int)bytes);
+   nir_def *out = nir_ult(b, last, off);
    nir_def *w[4];
-   borg_load_words(b, nir_iadd(b, nir_channel(b, buf, 0), off), bytes,
-                   borg_attr_align(d), w);
+   borg_load_words(
+      b, nir_iadd(b, nir_channel(b, buf, 0), nir_umin(b, off, last)), bytes,
+      borg_attr_align(d), w);
+   for (unsigned word = 0; word < DIV_ROUND_UP(bytes, 4); word++)
+      w[word] = nir_bcsel(b, out, nir_imm_int(b, 0), w[word]);
    return borg_unpack(b, w, f, n);
 }
 
