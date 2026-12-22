@@ -5,23 +5,25 @@
 
 #include "borgc_capture.h"
 
-#include "nir_serialize.h"
 #include "util/blob.h"
 #include "util/mesa-blake3.h"
+#include "nir_serialize.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 void
-borgc_capture(const struct nir_shader *nir, uint32_t kind, uint32_t vfetch, int32_t out_select)
+borgc_capture(const struct nir_shader *nir, uint32_t kind, uint32_t vfetch,
+              int32_t out_select)
 {
    const char *dir = getenv("BORGC_REPLAY_DIR");
    if (!dir || !nir)
       return;
    struct blob b;
    blob_init(&b);
-   const uint32_t head[] = { BORGC_CAPTURE_MAGIC, kind, vfetch, (uint32_t)out_select };
+   const uint32_t head[] = {BORGC_CAPTURE_MAGIC, kind, vfetch,
+                            (uint32_t)out_select};
    blob_write_bytes(&b, head, sizeof head);
    nir_serialize(&b, nir, false);
    if (!b.out_of_memory) {

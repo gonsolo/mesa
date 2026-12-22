@@ -2,26 +2,27 @@
  * Copyright © 2026 Andreas Wendleder
  * SPDX-License-Identifier: MIT
  *
- * borgc-replay IN OUT: recompiles every IN/<hash>.nir that borgc_capture wrote and stores all
- * of borgc's results in OUT/<hash>.out, with the driver's buffer sizes. Comparing two OUT
- * directories checks a compiler change byte for byte without running the CTS.
+ * borgc-replay IN OUT: recompiles every IN/<hash>.nir that borgc_capture
+ * wrote and stores all of borgc's results in OUT/<hash>.out, with the
+ * driver's buffer sizes. Comparing two OUT directories checks a compiler
+ * change byte for byte without running the CTS.
  */
 #include "borg_nir_passes.h"
 #include "borgc_capture.h"
 
 #include "compiler/glsl_types.h"
-#include "nir_serialize.h"
 #include "util/blob.h"
 #include "util/ralloc.h"
+#include "nir_serialize.h"
 
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define BLOB_MAX 4096
+#define BLOB_MAX     4096
 #define CS_WORDS_MAX 16384
-#define CS_REGS_MAX 32
+#define CS_REGS_MAX  32
 
 static void
 put(struct blob *o, const void *p, size_t n)
@@ -36,19 +37,22 @@ put32(struct blob *o, uint32_t v)
 }
 
 static void
-compile_graphics(struct blob *o, nir_shader *nir, uint32_t vfetch, int32_t out_select)
+compile_graphics(struct blob *o, nir_shader *nir, uint32_t vfetch,
+                 int32_t out_select)
 {
    static uint8_t buf[BLOB_MAX];
    struct borgc_info info;
    uint32_t len = 0;
    (void)out_select;
-   uint32_t ret = borgc_compile_nir(nir, buf, BLOB_MAX, &len, vfetch, NULL, &info);
+   uint32_t ret =
+      borgc_compile_nir(nir, buf, BLOB_MAX, &len, vfetch, NULL, &info);
    put32(o, ret);
    put32(o, len);
    put(o, buf, len <= BLOB_MAX ? len : 0);
    put32(o, info.push_window);
    put32(o, info.spill_slots);
-   /* An empty constant pool, as before borgc dropped it: old outputs stay comparable. */
+   /* An empty constant pool, as before borgc dropped it: old outputs stay
+    * comparable. */
    put32(o, 0);
 }
 
@@ -56,9 +60,10 @@ static void
 compile_compute(struct blob *o, nir_shader *nir)
 {
    static uint32_t words[CS_WORDS_MAX], regs[2 * CS_REGS_MAX];
-   uint32_t nwords = 0, nregs = 0, local[3] = { 0 }, flags = 0;
-   uint32_t rc = borgc_compile_compute(nir, words, CS_WORDS_MAX, &nwords, regs, CS_REGS_MAX,
-                                       &nregs, local, &flags);
+   uint32_t nwords = 0, nregs = 0, local[3] = {0}, flags = 0;
+   uint32_t rc =
+      borgc_compile_compute(nir, words, CS_WORDS_MAX, &nwords, regs,
+                            CS_REGS_MAX, &nregs, local, &flags);
    put32(o, rc);
    if (rc == 0) {
       put32(o, nwords);
@@ -91,7 +96,8 @@ replay(const char *in, const char *out)
       return false;
    }
    struct blob_reader r;
-   blob_reader_init(&r, (const uint8_t *)data + sizeof head, sz - sizeof head);
+   blob_reader_init(&r, (const uint8_t *)data + sizeof head,
+                    sz - sizeof head);
    nir_shader *nir = nir_deserialize(NULL, &borg_nir_options, &r);
    /* Captures from before borgc took phis hold NIR registers. */
    nir_lower_reg_intrinsics_to_ssa(nir);
@@ -132,7 +138,8 @@ main(int argc, char **argv)
          continue;
       char in[4096], out[4096];
       snprintf(in, sizeof in, "%s/%s", argv[1], e->d_name);
-      snprintf(out, sizeof out, "%s/%.*s.out", argv[2], (int)(n - 4), e->d_name);
+      snprintf(out, sizeof out, "%s/%.*s.out", argv[2], (int)(n - 4),
+               e->d_name);
       if (replay(in, out))
          done++;
       else
@@ -140,6 +147,7 @@ main(int argc, char **argv)
    }
    closedir(d);
    glsl_type_singleton_decref();
-   fprintf(stderr, "borgc-replay: %u shader(s) replayed, %u unreadable\n", done, failed);
+   fprintf(stderr, "borgc-replay: %u shader(s) replayed, %u unreadable\n",
+           done, failed);
    return failed ? 1 : 0;
 }

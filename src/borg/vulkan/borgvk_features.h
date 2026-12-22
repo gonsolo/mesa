@@ -10,8 +10,10 @@
 struct vk_features;
 struct vk_device_extension_table;
 
-/* The features borgvk offers and the extensions that change what a shader may use; the driver
- * adds its platform extensions. borgc-cli derives its SPIR-V capabilities from the same call. */
-void borgvk_features(struct vk_features *f, struct vk_device_extension_table *e);
+/* The features borgvk offers and the extensions that change what a shader may
+ * use; the driver adds its platform extensions. borgc-cli derives its SPIR-V
+ * capabilities from the same call. */
+void borgvk_features(struct vk_features *f,
+                     struct vk_device_extension_table *e);
 
 #endif
