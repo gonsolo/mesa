@@ -16,6 +16,8 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 const MEM_BYTES: usize = 0x800_0000;
 
@@ -141,7 +143,7 @@ impl Server {
 
 static SERVER: Mutex<Server> = Mutex::new(Server::new());
 
-static LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOST: AtomicBool = AtomicBool::new(false);
 
 /// A simulator that failed loses the device: its work did not happen.
 pub fn lose(why: &str) {
@@ -359,6 +361,8 @@ impl Stage {
     }
 }
 
+pub static STAGE_ALL: AtomicBool = AtomicBool::new(false);
+
 /// Where a pass renders: in place, its planes of another pitch than the pass's staged in `a`,
 /// which the pass's lists live in too.
 pub fn staged(
@@ -383,7 +387,7 @@ pub fn staged(
     for (k, q) in p.iter().enumerate() {
         let Some(q) = q else { continue };
         at[k] = q.at;
-        if q.tiles == pitch && q.linear.is_none() {
+        if q.tiles == pitch && q.linear.is_none() && !STAGE_ALL.load(Ordering::Relaxed) {
             continue;
         }
         use crate::engine::{Copy, Side};

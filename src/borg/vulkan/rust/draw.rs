@@ -30,6 +30,7 @@ use crate::wire::{
     send_target, send_texture_slot, send_vattr,
 };
 use std::ptr::{null, null_mut};
+use std::sync::atomic::Ordering;
 
 entrypoint! {
     fn borgvk_CmdBindPipeline(c: &mut CommandBuffer, bind_point: VkPipelineBindPoint,
@@ -586,6 +587,7 @@ impl Ctx<'_> {
         if reads && self.c.batch_draws != 0 {
             flush_draws(self.c);
         }
+        crate::sim::STAGE_ALL.store(reads, Ordering::Relaxed);
         if reads {
             crate::render::load_clears(self.c);
         }
