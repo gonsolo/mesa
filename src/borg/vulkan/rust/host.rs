@@ -511,7 +511,7 @@ impl crate::list::Gpu for Raw<'_> {
 /// The command processor's ring, made on first use; None without a CP.
 fn ring(s: &mut Server) -> Option<&mut crate::cp::Ring> {
     if s.ring.is_none() {
-        let r = if s.hw {
+        let ring = if s.hw {
             crate::dev::with(|d| crate::cp::Ring::new(d.drm_fd(), d))
         } else {
             let mut g = Raw {
@@ -524,17 +524,17 @@ fn ring(s: &mut Server) -> Option<&mut crate::cp::Ring> {
             g.send();
             Some(r).filter(|_| g.ok)
         };
-        s.ring = r;
+        s.ring = ring;
     }
     s.ring.as_mut().filter(|r| r.on)
 }
 
 /// Runs what the ring holds and waits for it: false when the GPU failed.
 fn finish(s: &mut Server) -> bool {
-    let Some(mut r) = s.ring.take() else {
+    let Some(mut ring) = s.ring.take() else {
         return true;
     };
-    let ok = if r.idle() {
+    let ok = if ring.idle() {
         true
     } else if s.hw {
         use crate::stats::{Kind, Span};
@@ -543,11 +543,11 @@ fn finish(s: &mut Server) -> bool {
         let sp = Span::new(Kind::Up);
         crate::dev::with(|d| {
             heap.inspect(|h| h.to_board(d));
-            r.kick(d);
+            ring.kick(d);
         });
         drop(sp);
         let sp = Span::new(Kind::Run);
-        let ok = hw_wait(&mut r);
+        let ok = hw_wait(&mut ring);
         drop(sp);
         let _s = Span::new(Kind::Fetch);
         crate::dev::with(|d| {
@@ -562,11 +562,11 @@ fn finish(s: &mut Server) -> bool {
             n: 0,
             ok: true,
         };
-        let ok = r.finish(&mut g);
+        let ok = ring.finish(&mut g);
         g.send();
         ok && g.ok
     };
-    s.ring = Some(r);
+    s.ring = Some(ring);
     if let Some(a) = s.ring_mem.as_mut() {
         a.reset();
     }
@@ -577,11 +577,11 @@ fn finish(s: &mut Server) -> bool {
 /// between polls, so a host event the ring waits for gets through. A wait of 2^28 GPU cycles
 /// logs what the GPU does; every 2^32 it logs it again and the device is lost when cp_head,
 /// perf_total and perf_frag equal the previous sample.
-fn hw_wait(r: &mut crate::cp::Ring) -> bool {
+fn hw_wait(ring: &mut crate::cp::Ring) -> bool {
     use std::time::{Duration, Instant};
     let (mut t0, mut checked, mut next, mut last) = (None, Instant::now(), 1u64 << 28, None);
     loop {
-        match crate::dev::with(|d| r.poll(d).or(Some(false).filter(|_| !d.ok))) {
+        match crate::dev::with(|d| ring.poll(d).or(Some(false).filter(|_| !d.ok))) {
             Some(None) => {}
             Some(Some(ok)) => return ok,
             None => return false,
@@ -618,11 +618,11 @@ fn hw_wait(r: &mut crate::cp::Ring) -> bool {
                 format!(
                     "borgvk: the ring waits for {}M cycles: {}",
                     c >> 20,
-                    r.snapshot(d)
+                    ring.snapshot(d)
                 ),
             );
             if stuck {
-                r.abandon(d);
+                ring.abandon(d);
             }
         });
         if stuck {
@@ -711,7 +711,7 @@ pub fn ring_fd() -> i32 {
         .unwrap_or_else(|e| e.into_inner())
         .ring
         .as_ref()
-        .map_or(-1, |r| r.fd())
+        .map_or(-1, |ring| ring.fd())
 }
 
 /// The end of a submit, or a host step that reads or writes what the GPU may still be
@@ -750,12 +750,12 @@ pub fn cp_push(w: &[u32]) -> bool {
     if !s.start(direct.as_deref()) || ring(&mut s).is_none() {
         return false;
     }
-    if !s.ring.as_ref().is_some_and(|r| r.fits(w.len())) && !finish(&mut s) {
+    if !s.ring.as_ref().is_some_and(|ring| ring.fits(w.len())) && !finish(&mut s) {
         lose("the command processor failed");
         s.stop();
         return false;
     }
-    s.ring.as_mut().is_some_and(|r| r.push(w))
+    s.ring.as_mut().is_some_and(|ring| ring.push(w))
 }
 
 /// Asks the device for its bin table's size.
@@ -823,22 +823,22 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
         }
         None => prog.stream(),
     };
-    let Some(mut r) = s.ring.take() else {
+    let Some(mut ring) = s.ring.take() else {
         return false;
     };
-    if !r.fits(words.len()) && !r.idle() {
-        s.ring = Some(r);
+    if !ring.fits(words.len()) && !ring.idle() {
+        s.ring = Some(ring);
         if !finish(s) {
             return false;
         }
-        r = s.ring.take().unwrap();
+        ring = s.ring.take().unwrap();
     }
-    if !r.push(&words) {
-        s.ring = Some(r);
+    if !ring.push(&words) {
+        s.ring = Some(ring);
         return false;
     }
     if defer {
-        s.ring = Some(r);
+        s.ring = Some(ring);
         return true;
     }
     let ok = if s.hw {
@@ -849,11 +849,11 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
             let _s = Span::new(Kind::Up);
             heap.inspect(|h| h.to_board(d));
             prog.write_mem(Some(d));
-            r.kick(d)
+            ring.kick(d)
         })
         .is_some_and(|k| {
             let sp = Span::new(Kind::Run);
-            let ok = !k || hw_wait(&mut r);
+            let ok = !k || hw_wait(&mut ring);
             drop(sp);
             let _s = Span::new(Kind::Fetch);
             crate::dev::with(|d| {
@@ -870,11 +870,11 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
             ok: true,
         };
         prog.write_mem(Some(&mut g));
-        let ok = r.finish(&mut g);
+        let ok = ring.finish(&mut g);
         g.send();
         ok && g.ok
     };
-    s.ring = Some(r);
+    s.ring = Some(ring);
     ok
 }
 
