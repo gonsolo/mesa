@@ -29,8 +29,8 @@ struct Server {
     hw: bool,
     mem: *mut u8,
     memfd: i32,
-    w: u32,
-    h: u32,
+    width: u32,
+    height: u32,
     ring: Option<crate::cp::Ring>, // the command processor's, once a pass asked for it
     ring_mem: Option<crate::arena::Arena>, // what the ring's commands read, until it finishes
 }
@@ -47,8 +47,8 @@ impl Server {
             hw: false,
             mem: std::ptr::null_mut(),
             memfd: -1,
-            w: 0,
-            h: 0,
+            width: 0,
+            height: 0,
             ring: None,
             ring_mem: None,
         }
@@ -68,11 +68,11 @@ impl Server {
                 return false;
             }
             let flags = (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as i32;
-            let m = unsafe { mmap(std::ptr::null_mut(), MEM_BYTES as _, prot, flags, -1, 0) };
-            if m as usize == usize::MAX {
+            let mapping = unsafe { mmap(std::ptr::null_mut(), MEM_BYTES as _, prot, flags, -1, 0) };
+            if mapping as usize == usize::MAX {
                 return false;
             }
-            (self.mem, self.hw) = (m.cast(), true);
+            (self.mem, self.hw) = (mapping.cast(), true);
             return true;
         };
         if self.mem.is_null() {
@@ -80,7 +80,7 @@ impl Server {
             if fd < 0 || unsafe { ftruncate(fd, MEM_BYTES as _) } < 0 {
                 return false;
             }
-            let m = unsafe {
+            let mapping = unsafe {
                 mmap(
                     std::ptr::null_mut(),
                     MEM_BYTES as _,
@@ -90,11 +90,11 @@ impl Server {
                     0,
                 )
             };
-            if m as usize == usize::MAX {
+            if mapping as usize == usize::MAX {
                 unsafe { close(fd) };
                 return false;
             }
-            (self.mem, self.memfd) = (m.cast(), fd);
+            (self.mem, self.memfd) = (mapping.cast(), fd);
         }
         // SIG_IGN
         unsafe {
@@ -105,8 +105,8 @@ impl Server {
         };
         let mut cmd = Command::new(bin);
         cmd.arg(self.memfd.to_string());
-        if let Some(h) = crate::heap::get() {
-            cmd.arg(h.fd().to_string());
+        if let Some(heap) = crate::heap::get() {
+            cmd.arg(heap.fd().to_string());
         }
         // As the device's link (dev.rs): a Ctrl-C to the application does not stop it.
         let child = cmd
@@ -119,15 +119,15 @@ impl Server {
         };
         (self.to, self.from) = (child.stdin.take(), child.stdout.take());
         self.child = Some(child);
-        (self.w, self.h) = (0, 0);
+        (self.width, self.height) = (0, 0);
         true
     }
 
-    fn set_size(&mut self, w: u32, h: u32) -> bool {
-        if (self.w, self.h) == (w, h) {
+    fn set_size(&mut self, width: u32, height: u32) -> bool {
+        if (self.width, self.height) == (width, height) {
             return true;
         }
-        (self.w, self.h) = (w, h);
+        (self.width, self.height) = (width, height);
         true
     }
 
@@ -137,7 +137,7 @@ impl Server {
         if let Some(mut child) = self.child.take() {
             let _ = child.wait();
         }
-        (self.w, self.h) = (0, 0);
+        (self.width, self.height) = (0, 0);
     }
 }
 
@@ -157,41 +157,41 @@ pub fn lost() -> bool {
 
 /// `f` on the simulator that renders the passes (BORGVK_SIM_DIRECT) or on the device, with the
 /// heap mirrored around it; None without either.
-pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
-    let Some(direct) = std::env::var_os("BORGVK_SIM_DIRECT").filter(|d| !d.is_empty()) else {
+pub fn on_gpu<R>(func: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
+    let Some(direct) = std::env::var_os("BORGVK_SIM_DIRECT").filter(|path| !path.is_empty()) else {
         use crate::stats::{Kind, Span};
         if !crate::hw::enabled() {
             return None;
         }
-        return crate::dev::with(|d| {
+        return crate::dev::with(|dev| {
             let heap = crate::heap::get();
             crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let span = Span::new(Kind::Up);
-            heap.inspect(|h| h.to_board(d));
+            heap.inspect(|heap| heap.to_board(dev));
             drop(span);
-            let s = Span::new(Kind::Run);
-            let result = f(d);
-            drop(s);
+            let span = Span::new(Kind::Run);
+            let result = func(dev);
+            drop(span);
             let _s = Span::new(Kind::Fetch);
-            heap.inspect(|h| h.from_board(d));
+            heap.inspect(|heap| heap.from_board(dev));
             result
         });
     };
-    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
     if !server.start(Some(&direct)) {
         lose("cannot start the simulator");
         server.stop();
         return None;
     }
-    let mut g = Raw {
+    let mut gpu = Raw {
         server: &mut server,
         regs: Vec::new(),
-        n: 0,
+        count: 0,
         ok: true,
     };
-    let result = f(&mut g);
-    g.send();
-    if !g.ok {
+    let result = func(&mut gpu);
+    gpu.send();
+    if !gpu.ok {
         lose("the simulator stopped answering");
         server.stop();
         return None;
@@ -199,18 +199,18 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
     Some(result)
 }
 
-fn blocksize(f: VkFormat) -> u32 {
-    fmt::blocksize(fmt::pipe(f))
+fn blocksize(format: VkFormat) -> u32 {
+    fmt::blocksize(fmt::pipe(format))
 }
 
-fn image_backed(img: &Image, w: u32, h: u32) -> bool {
-    let e = img.vk.extent;
-    img.backed() && e.width >= w && e.height >= h
+fn image_backed(img: &Image, width: u32, height: u32) -> bool {
+    let extent = img.vk.extent;
+    img.backed() && extent.width >= width && extent.height >= height
 }
 
 /// A colour attachment's flush code.
 fn att_format(img: &Image) -> u8 {
-    crate::pipeline::target_format(img.vk.format).map_or(0, |t| t.0)
+    crate::pipeline::target_format(img.vk.format).map_or(0, |target| target.0)
 }
 
 /// Bytes per pixel of a flush format in the GPU's tile.
@@ -256,16 +256,16 @@ fn planes(
     simg: Option<&Image>,
     area: [u32; 2],
 ) -> Option<[Option<Plane>; 6]> {
-    let (w, h) = extent(color, zimg, simg, area)?;
-    let fmt = color.map_or(0, |c| att_format(c));
-    let samples = color.or(zimg).or(simg).map_or(1, |i| i.vk.samples);
+    let (width, height) = extent(color, zimg, simg, area)?;
+    let fmt = color.map_or(0, |color| att_format(color));
+    let samples = color.or(zimg).or(simg).map_or(1, |img| img.vk.samples);
     let ms = if samples == 4 { 4 } else { 1 };
-    let plane = |img: &Image, p: usize| -> Option<Plane> {
+    let plane = |img: &Image, plane_index: usize| -> Option<Plane> {
         let gpu = img.memory()?.gpu;
-        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, w, h) {
+        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, width, height) {
             return None;
         }
-        let Some((t, _)) = crate::texels::tiled_of(img) else {
+        let Some((layout, _)) = crate::texels::tiled_of(img) else {
             let (side, bs) =
                 crate::engine::image_side(img, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, [0, 0])
                     .filter(|(_, bs)| bs.is_power_of_two() && *bs <= 16)?;
@@ -277,36 +277,38 @@ fn planes(
             });
         };
         Some(Plane {
-            at: gpu + (img.offset + t.texel(p, 0, 0, [0, 0, 0], 0)) as u32,
+            at: gpu + (img.offset + layout.texel(plane_index, 0, 0, [0, 0, 0], 0)) as u32,
             tiles: img.vk.extent.width.div_ceil(4),
-            tile: t.tile_bytes(p) as u32,
+            tile: layout.tile_bytes(plane_index) as u32,
             linear: None,
         })
     };
     let mut at: [Option<Plane>; 6] = Default::default();
-    if let Some(c) = color {
+    if let Some(color) = color {
         let same = if fmt == 0 {
-            c.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16
+            color.vk.format == VK_FORMAT_R5G6B5_UNORM_PACK16
         } else {
-            blocksize(c.vk.format) == flush_bytes(fmt)
+            blocksize(color.vk.format) == flush_bytes(fmt)
         };
-        at[0] = Some(plane(c, 0).filter(|_| same)?);
+        at[0] = Some(plane(color, 0).filter(|_| same)?);
     }
-    for (k, e) in extra.iter().enumerate() {
-        let f = att_format(e);
-        at[3 + k] =
-            Some(plane(e, 0).filter(|_| f != 0 && blocksize(e.vk.format) == flush_bytes(f))?);
+    for (index, img) in extra.iter().enumerate() {
+        let format = att_format(img);
+        at[3 + index] = Some(
+            plane(img, 0)
+                .filter(|_| format != 0 && blocksize(img.vk.format) == flush_bytes(format))?,
+        );
     }
-    if let Some(z) = zimg {
-        at[1] = Some(plane(z, 0)?);
+    if let Some(depth) = zimg {
+        at[1] = Some(plane(depth, 0)?);
     }
     if let Some(stencil) = simg {
-        let p = match crate::texels::tiled_of(stencil)?.1 {
+        let plane_index = match crate::texels::tiled_of(stencil)?.1 {
             Planes::Depth { stencil: true, .. } => 1,
             Planes::Stencil => 0,
             _ => return None,
         };
-        at[2] = Some(plane(stencil, p)?);
+        at[2] = Some(plane(stencil, plane_index)?);
     }
     Some(at)
 }
@@ -331,12 +333,20 @@ pub fn placement(
     simg: Option<&Image>,
     area: [u32; 2],
 ) -> Option<([u32; 6], u32)> {
-    let p = planes(color, extra, zimg, simg, area)?;
-    let pitch = p.iter().flatten().next()?.tiles;
-    p.iter()
+    let planes = planes(color, extra, zimg, simg, area)?;
+    let pitch = planes.iter().flatten().next()?.tiles;
+    planes
+        .iter()
         .flatten()
-        .all(|q| q.tiles == pitch && q.linear.is_none())
-        .then(|| (p.each_ref().map(|q| q.as_ref().map_or(0, |q| q.at)), pitch))
+        .all(|plane| plane.tiles == pitch && plane.linear.is_none())
+        .then(|| {
+            (
+                planes
+                    .each_ref()
+                    .map(|plane| plane.as_ref().map_or(0, |plane| plane.at)),
+                pitch,
+            )
+        })
 }
 
 /// A plane of another pitch than the pass's, or a linear one, in a tiled copy at the pass's
@@ -346,7 +356,7 @@ pub struct Stage(crate::engine::Copy);
 impl Stage {
     /// The copies before (or after) the pass, on the copy engine.
     pub fn run(stages: &[Stage], out: bool) -> bool {
-        let c = |stage: &Stage| {
+        let copy_of = |stage: &Stage| {
             if out {
                 crate::engine::Copy {
                     src: stage.0.dst,
@@ -357,7 +367,8 @@ impl Stage {
                 stage.0
             }
         };
-        stages.is_empty() || crate::engine::run(&stages.iter().map(c).collect::<Vec<_>>(), &[])
+        stages.is_empty()
+            || crate::engine::run(&stages.iter().map(copy_of).collect::<Vec<_>>(), &[])
     }
 }
 
@@ -366,59 +377,59 @@ pub static STAGE_ALL: AtomicBool = AtomicBool::new(false);
 /// Where a pass renders: in place, its planes of another pitch than the pass's staged in `a`,
 /// which the pass's lists live in too.
 pub fn staged(
-    a: &mut crate::arena::Arena,
+    arena: &mut crate::arena::Arena,
     color: Option<&Image>,
     extra: &[&Image],
     zimg: Option<&Image>,
     simg: Option<&Image>,
     area: [u32; 2],
 ) -> Option<([u32; 6], u32, Vec<Stage>)> {
-    let p = planes(color, extra, zimg, simg, area)?;
-    let (w, h) = extent(color, zimg, simg, area)?;
+    let planes = planes(color, extra, zimg, simg, area)?;
+    let (width, height) = extent(color, zimg, simg, area)?;
     // The pass's pitch: the first tiled plane's, each plane of another one staged.
-    let pitch = p
+    let pitch = planes
         .iter()
         .flatten()
-        .find(|q| q.linear.is_none())
-        .map_or(w.div_ceil(4), |q| q.tiles);
-    let (cols, rows) = (w.div_ceil(4), h.div_ceil(4));
+        .find(|plane| plane.linear.is_none())
+        .map_or(width.div_ceil(4), |plane| plane.tiles);
+    let (cols, rows) = (width.div_ceil(4), height.div_ceil(4));
     let mut stages = Vec::new();
     let mut at = [0; 6];
-    for (k, q) in p.iter().enumerate() {
-        let Some(q) = q else { continue };
-        at[k] = q.at;
-        if q.tiles == pitch && q.linear.is_none() && !STAGE_ALL.load(Ordering::Relaxed) {
+    for (index, plane) in planes.iter().enumerate() {
+        let Some(plane) = plane else { continue };
+        at[index] = plane.at;
+        if plane.tiles == pitch && plane.linear.is_none() && !STAGE_ALL.load(Ordering::Relaxed) {
             continue;
         }
         use crate::engine::{Copy, Side};
-        let temp = a.alloc(pitch * rows * q.tile, 256)?;
+        let temp = arena.alloc(pitch * rows * plane.tile, 256)?;
         let tiled = Side {
             base: temp as u64,
-            pitch: (pitch * q.tile) as u64,
+            pitch: (pitch * plane.tile) as u64,
             slice: 0,
             tiled: true,
             x0: 0,
             y0: 0,
         };
         // Rows of whole tiles, every sample, or a linear image's texels.
-        let copy = match q.linear {
+        let copy = match plane.linear {
             Some((side, bs)) => Copy {
                 lbs: bs.trailing_zeros(),
                 src: side,
                 dst: tiled,
-                extent: [w, h, 1],
+                extent: [width, height, 1],
                 fill: None,
             },
             None => Copy {
                 lbs: 4,
-                src: Side::linear(q.at as u64, (q.tiles * q.tile) as u64, 0),
-                dst: Side::linear(temp as u64, (pitch * q.tile) as u64, 0),
-                extent: [cols * q.tile / 16, rows, 1],
+                src: Side::linear(plane.at as u64, (plane.tiles * plane.tile) as u64, 0),
+                dst: Side::linear(temp as u64, (pitch * plane.tile) as u64, 0),
+                extent: [cols * plane.tile / 16, rows, 1],
                 fill: None,
             },
         };
         stages.push(Stage(copy));
-        at[k] = temp;
+        at[index] = temp;
     }
     Some((at, pitch, stages))
 }
@@ -427,84 +438,88 @@ pub fn staged(
 struct Raw<'a> {
     server: &'a mut Server,
     regs: Vec<u8>,
-    n: u32,
+    count: u32,
     ok: bool,
 }
 
 impl Raw<'_> {
     fn send(&mut self) {
-        if self.n == 0 {
+        if self.count == 0 {
             return;
         }
-        let mut b = vec![b'W'];
-        b.extend_from_slice(&self.n.to_le_bytes());
-        b.append(&mut self.regs);
-        self.n = 0;
+        let mut batch = vec![b'W'];
+        batch.extend_from_slice(&self.count.to_le_bytes());
+        batch.append(&mut self.regs);
+        self.count = 0;
         self.ok &= self
             .server
             .to
             .as_mut()
-            .is_some_and(|to| to.write_all(&b).is_ok());
+            .is_some_and(|to| to.write_all(&batch).is_ok());
     }
 
-    fn ask(&mut self, q: &[u8]) -> u32 {
+    fn ask(&mut self, request: &[u8]) -> u32 {
         self.send();
         let mut reply = [0u8; 4];
-        self.ok &= self.server.to.as_mut().is_some_and(|to| to.write_all(q).is_ok())
+        self.ok &= self
+            .server
+            .to
+            .as_mut()
+            .is_some_and(|to| to.write_all(request).is_ok())
             && self
                 .server
                 .from
                 .as_mut()
-                .is_some_and(|f| f.read_exact(&mut reply).is_ok());
+                .is_some_and(|from| from.read_exact(&mut reply).is_ok());
         u32::from_le_bytes(reply)
     }
 }
 
 impl crate::list::Gpu for Raw<'_> {
-    fn reg(&mut self, off: u32, v: u32) {
+    fn reg(&mut self, off: u32, value: u32) {
         self.regs.extend_from_slice(&off.to_le_bytes());
-        self.regs.extend_from_slice(&v.to_le_bytes());
-        self.n += 1;
-        if self.n == 4096 {
+        self.regs.extend_from_slice(&value.to_le_bytes());
+        self.count += 1;
+        if self.count == 4096 {
             self.send();
         }
     }
 
     fn read(&mut self, off: u32) -> u32 {
-        let mut q = vec![b'R'];
-        q.extend_from_slice(&off.to_le_bytes());
-        self.ask(&q)
+        let mut request = vec![b'R'];
+        request.extend_from_slice(&off.to_le_bytes());
+        self.ask(&request)
     }
 
     // A poll answers after 200M cycles even when the condition does not hold yet.
     fn wait(&mut self, off: u32, mask: u32, val: u32) -> u32 {
-        let mut q = vec![b'P'];
-        for w in [off, mask, val] {
-            q.extend_from_slice(&w.to_le_bytes());
+        let mut request = vec![b'P'];
+        for word in [off, mask, val] {
+            request.extend_from_slice(&word.to_le_bytes());
         }
         loop {
-            let v = self.ask(&q);
-            if v & mask == val || !self.ok {
-                return v;
+            let value = self.ask(&request);
+            if value & mask == val || !self.ok {
+                return value;
             }
         }
     }
 
     fn fence(&mut self, addr: u32, seq: u32) -> bool {
-        let mut q = vec![b'V'];
-        q.extend_from_slice(&addr.to_le_bytes());
-        q.extend_from_slice(&seq.to_le_bytes());
-        let v = self.ask(&q);
-        !self.ok || v.wrapping_sub(seq) as i32 >= 0
+        let mut request = vec![b'V'];
+        request.extend_from_slice(&addr.to_le_bytes());
+        request.extend_from_slice(&seq.to_le_bytes());
+        let value = self.ask(&request);
+        !self.ok || value.wrapping_sub(seq) as i32 >= 0
     }
 
-    fn mem(&mut self, addr: u32, v: u32) {
-        let p = match crate::heap::get().and_then(|h| h.host(addr)) {
-            Some(p) => p,
+    fn mem(&mut self, addr: u32, value: u32) {
+        let ptr = match crate::heap::get().and_then(|heap| heap.host(addr)) {
+            Some(ptr) => ptr,
             None if (addr as usize) + 4 <= MEM_BYTES => self.server.mem(addr),
             None => return,
         };
-        unsafe { p.cast::<u32>().write_unaligned(v) };
+        unsafe { ptr.cast::<u32>().write_unaligned(value) };
     }
 }
 
@@ -512,63 +527,63 @@ impl crate::list::Gpu for Raw<'_> {
 fn ring(server: &mut Server) -> Option<&mut crate::cp::Ring> {
     if server.ring.is_none() {
         let ring = if server.hw {
-            crate::dev::with(|d| crate::cp::Ring::new(d.drm_fd(), d))
+            crate::dev::with(|dev| crate::cp::Ring::new(dev.drm_fd(), dev))
         } else {
-            let mut g = Raw {
+            let mut gpu = Raw {
                 server: &mut *server,
                 regs: Vec::new(),
-                n: 0,
+                count: 0,
                 ok: true,
             };
-            let r = crate::cp::Ring::new(-1, &mut g);
-            g.send();
-            Some(r).filter(|_| g.ok)
+            let ring = crate::cp::Ring::new(-1, &mut gpu);
+            gpu.send();
+            Some(ring).filter(|_| gpu.ok)
         };
         server.ring = ring;
     }
-    server.ring.as_mut().filter(|r| r.on)
+    server.ring.as_mut().filter(|ring| ring.on)
 }
 
 /// Runs what the ring holds and waits for it: false when the GPU failed.
-fn finish(s: &mut Server) -> bool {
-    let Some(mut ring) = s.ring.take() else {
+fn finish(server: &mut Server) -> bool {
+    let Some(mut ring) = server.ring.take() else {
         return true;
     };
     let ok = if ring.idle() {
         true
-    } else if s.hw {
+    } else if server.hw {
         use crate::stats::{Kind, Span};
         let heap = crate::heap::get();
         crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let sp = Span::new(Kind::Up);
-        crate::dev::with(|d| {
-            heap.inspect(|h| h.to_board(d));
-            ring.kick(d);
+        crate::dev::with(|dev| {
+            heap.inspect(|heap| heap.to_board(dev));
+            ring.kick(dev);
         });
         drop(sp);
         let sp = Span::new(Kind::Run);
         let ok = hw_wait(&mut ring);
         drop(sp);
         let _s = Span::new(Kind::Fetch);
-        crate::dev::with(|d| {
-            heap.inspect(|h| h.from_board(d));
-            ok && d.ok
+        crate::dev::with(|dev| {
+            heap.inspect(|heap| heap.from_board(dev));
+            ok && dev.ok
         })
         .unwrap_or(false)
     } else {
-        let mut g = Raw {
-            server: &mut *s,
+        let mut gpu = Raw {
+            server: &mut *server,
             regs: Vec::new(),
-            n: 0,
+            count: 0,
             ok: true,
         };
-        let ok = ring.finish(&mut g);
-        g.send();
-        ok && g.ok
+        let ok = ring.finish(&mut gpu);
+        gpu.send();
+        ok && gpu.ok
     };
-    s.ring = Some(ring);
-    if let Some(a) = s.ring_mem.as_mut() {
-        a.reset();
+    server.ring = Some(ring);
+    if let Some(arena) = server.ring_mem.as_mut() {
+        arena.reset();
     }
     ok
 }
@@ -581,7 +596,7 @@ fn hw_wait(ring: &mut crate::cp::Ring) -> bool {
     use std::time::{Duration, Instant};
     let (mut t0, mut checked, mut next, mut last) = (None, Instant::now(), 1u64 << 28, None);
     loop {
-        match crate::dev::with(|d| ring.poll(d).or(Some(false).filter(|_| !d.ok))) {
+        match crate::dev::with(|dev| ring.poll(dev).or(Some(false).filter(|_| !dev.ok))) {
             Some(None) => {}
             Some(Some(ok)) => return ok,
             None => return false,
@@ -590,39 +605,39 @@ fn hw_wait(ring: &mut crate::cp::Ring) -> bool {
             continue;
         }
         checked = Instant::now();
-        let Some(now) = crate::dev::with(|d| {
+        let Some(now) = crate::dev::with(|dev| {
             let lo = std::mem::offset_of!(borg_gpu_t, timestamp_lo) as u32;
-            let t = crate::list::Gpu::reads(d, &[(None, lo), (None, lo + 4)]);
-            (t[1] as u64) << 32 | t[0] as u64
+            let words = crate::list::Gpu::reads(dev, &[(None, lo), (None, lo + 4)]);
+            (words[1] as u64) << 32 | words[0] as u64
         }) else {
             continue;
         };
-        let c = now - *t0.get_or_insert(now);
-        if c < next {
+        let cycles = now - *t0.get_or_insert(now);
+        if cycles < next {
             continue;
         }
-        let Some(progress) = crate::dev::with(|d| {
+        let Some(progress) = crate::dev::with(|dev| {
             let head = std::mem::offset_of!(borg_gpu_t, cp_head) as u32;
             let total = std::mem::offset_of!(borg_gpu_t, perf_total) as u32;
             let frag = std::mem::offset_of!(borg_gpu_t, perf_frag) as u32;
-            crate::list::Gpu::reads(d, &[(None, head), (None, total), (None, frag)])
+            crate::list::Gpu::reads(dev, &[(None, head), (None, total), (None, frag)])
         }) else {
             continue;
         };
         let stuck = last.as_ref() == Some(&progress);
         last = Some(progress);
-        next = c + (1 << 32);
-        crate::dev::with(|d| {
+        next = cycles + (1 << 32);
+        crate::dev::with(|dev| {
             log(
                 MESA_LOG_WARN,
                 format!(
                     "borgvk: the ring waits for {}M cycles: {}",
-                    c >> 20,
-                    ring.snapshot(d)
+                    cycles >> 20,
+                    ring.snapshot(dev)
                 ),
             );
             if stuck {
-                ring.abandon(d);
+                ring.abandon(dev);
             }
         });
         if stuck {
@@ -645,7 +660,7 @@ thread_local! {
 
 /// `f` with what it puts into the ring collected instead, its memory from `arena`: the words,
 /// None when it needs the host at submit.
-pub fn record(arena: &mut crate::arena::Arena, f: impl FnOnce()) -> Option<Vec<u32>> {
+pub fn record(arena: &mut crate::arena::Arena, func: impl FnOnce()) -> Option<Vec<u32>> {
     let arena: *mut _ = arena;
     REC.with(|cell| {
         *cell.borrow_mut() = Some(Rec {
@@ -654,7 +669,7 @@ pub fn record(arena: &mut crate::arena::Arena, f: impl FnOnce()) -> Option<Vec<u
             failed: false,
         })
     });
-    f();
+    func();
     let rec = REC.with(|cell| cell.borrow_mut().take())?;
     (!rec.failed).then_some(rec.words)
 }
@@ -678,29 +693,32 @@ pub fn host() -> bool {
 }
 
 /// `f` with device memory for commands about to go into the ring, kept until it finishes.
-pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
+pub fn ring_arena<R>(func: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
     thread_local! {
         static OUTER: std::cell::Cell<*mut crate::arena::Arena> =
             const { std::cell::Cell::new(std::ptr::null_mut()) };
     }
-    if let Some(a) = REC.with(|r| r.borrow().as_ref().map(|r| r.arena)) {
+    if let Some(arena) = REC.with(|cell| cell.borrow().as_ref().map(|rec| rec.arena)) {
         // The command buffer's: it outlives the recording.
-        return f(unsafe { &mut *a });
+        return func(unsafe { &mut *arena });
     }
     // Inside another's `f` (a resolve's temp and its pass): that arena.
-    if let Some(a) = unsafe { OUTER.get().as_mut() } {
-        return f(a);
+    if let Some(arena) = unsafe { OUTER.get().as_mut() } {
+        return func(arena);
     }
-    let a = SERVER
+    let arena = SERVER
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|error| error.into_inner())
         .ring_mem
         .take();
-    let mut a = a.unwrap_or_else(|| crate::arena::Arena::new(ring_fd()));
-    OUTER.set(&mut a);
-    let result = f(&mut a);
+    let mut arena = arena.unwrap_or_else(|| crate::arena::Arena::new(ring_fd()));
+    OUTER.set(&mut arena);
+    let result = func(&mut arena);
     OUTER.set(std::ptr::null_mut());
-    SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem = Some(a);
+    SERVER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .ring_mem = Some(arena);
     result
 }
 
@@ -708,7 +726,7 @@ pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
 pub fn ring_fd() -> i32 {
     SERVER
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|error| error.into_inner())
         .ring
         .as_ref()
         .map_or(-1, |ring| ring.fd())
@@ -720,7 +738,7 @@ pub fn cp_finish() {
     if !host_now() {
         return;
     }
-    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
     if !finish(&mut server) {
         lose("the command processor failed");
         server.stop();
@@ -729,85 +747,100 @@ pub fn cp_finish() {
 
 /// While recording, marks the command for submit: false.
 fn host_now() -> bool {
-    !REC.with(|r| r.borrow_mut().as_mut().map(|r| r.failed = true).is_some())
+    !REC.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|rec| rec.failed = true)
+            .is_some()
+    })
 }
 
 /// Appends commands to the ring, to run in order with the passes; false without a command
 /// processor. While recording they are collected.
-pub fn cp_push(w: &[u32]) -> bool {
+pub fn cp_push(words: &[u32]) -> bool {
     if recording() {
         let on = cp_on();
-        REC.with(|r| {
-            r.borrow_mut().as_mut().map(|r| match on {
-                true => r.words.extend_from_slice(w),
-                false => r.failed = true,
+        REC.with(|cell| {
+            cell.borrow_mut().as_mut().map(|rec| match on {
+                true => rec.words.extend_from_slice(words),
+                false => rec.failed = true,
             })
         });
         return on;
     }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
-    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
     if !server.start(direct.as_deref()) || ring(&mut server).is_none() {
         return false;
     }
-    if !server.ring.as_ref().is_some_and(|ring| ring.fits(w.len())) && !finish(&mut server) {
+    if !server
+        .ring
+        .as_ref()
+        .is_some_and(|ring| ring.fits(words.len()))
+        && !finish(&mut server)
+    {
         lose("the command processor failed");
         server.stop();
         return false;
     }
-    server.ring.as_mut().is_some_and(|ring| ring.push(w))
+    server.ring.as_mut().is_some_and(|ring| ring.push(words))
 }
 
 /// Asks the device for its bin table's size.
 pub fn read_bin_tiles() {
     let off = std::mem::offset_of!(borg_gpu_t, bin_tiles) as u32;
-    if let Some(n) = on_gpu(|g| g.read(off)).filter(|&n| n != 0) {
-        crate::list::BIN_TILES.store(n, std::sync::atomic::Ordering::Relaxed);
+    if let Some(tiles) = on_gpu(|gpu| gpu.read(off)).filter(|&tiles| tiles != 0) {
+        crate::list::BIN_TILES.store(tiles, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 /// Whether the simulator or the device has a command processor.
 pub fn cp_on() -> bool {
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
-    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
     server.start(direct.as_deref()) && ring(&mut server).is_some()
 }
 
 /// The simulator renders the lists: the occlusion counts, None when it stopped answering.
-fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
-    let mut g = Raw {
-        server: s,
+fn run_sim(server: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
+    let mut gpu = Raw {
+        server,
         regs: Vec::new(),
-        n: 0,
+        count: 0,
         ok: true,
     };
-    let counts = prog.run(&mut g);
-    g.send();
+    let counts = prog.run(&mut gpu);
+    gpu.send();
     let mut sync = [0u8];
-    (g.ok
-        && g.server.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
-        && g.server
+    (gpu.ok
+        && gpu
+            .server
+            .to
+            .as_mut()
+            .is_some_and(|to| to.write_all(b"S").is_ok())
+        && gpu
+            .server
             .from
             .as_mut()
-            .is_some_and(|f| f.read_exact(&mut sync).is_ok()))
+            .is_some_and(|from| from.read_exact(&mut sync).is_ok()))
     .then_some(counts)
 }
 
 /// The device: the heap's changes up, the lists run, what Borg wrote back; the occlusion counts.
-fn run_on_device(d: &mut Dev, prog: &Prog) -> Vec<(u32, u32)> {
+fn run_on_device(dev: &mut Dev, prog: &Prog) -> Vec<(u32, u32)> {
     use crate::stats::{Kind, Span};
     let heap = crate::heap::get();
     crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     {
         let _s = Span::new(Kind::Up);
-        heap.inspect(|h| h.to_board(d));
+        heap.inspect(|heap| heap.to_board(dev));
     }
     let counts = {
         let _s = Span::new(Kind::Run);
-        prog.run(d)
+        prog.run(dev)
     };
     let _s = Span::new(Kind::Fetch);
-    heap.inspect(|h| h.from_board(d));
+    heap.inspect(|heap| heap.from_board(dev));
     counts
 }
 
@@ -816,10 +849,10 @@ fn run_on_device(d: &mut Dev, prog: &Prog) -> Vec<(u32, u32)> {
 /// memory words written first. False when the GPU failed.
 fn cp_pass(server: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> bool {
     let words = match cp {
-        Some((a, n)) => {
-            let mut w = crate::cp::Words::default();
-            w.call(a, n);
-            w.0
+        Some((addr, count)) => {
+            let mut words = crate::cp::Words::default();
+            words.call(addr, count);
+            words.0
         }
         None => prog.stream(),
     };
@@ -843,36 +876,36 @@ fn cp_pass(server: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool
     }
     let ok = if server.hw {
         use crate::stats::{Kind, Span};
-        crate::dev::with(|d| {
+        crate::dev::with(|dev| {
             let heap = crate::heap::get();
             crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let _s = Span::new(Kind::Up);
-            heap.inspect(|h| h.to_board(d));
-            prog.write_mem(Some(d));
-            ring.kick(d)
+            heap.inspect(|heap| heap.to_board(dev));
+            prog.write_mem(Some(dev));
+            ring.kick(dev)
         })
-        .is_some_and(|k| {
+        .is_some_and(|kicked| {
             let sp = Span::new(Kind::Run);
-            let ok = !k || hw_wait(&mut ring);
+            let ok = !kicked || hw_wait(&mut ring);
             drop(sp);
             let _s = Span::new(Kind::Fetch);
-            crate::dev::with(|d| {
-                crate::heap::get().inspect(|h| h.from_board(d));
-                ok && d.ok
+            crate::dev::with(|dev| {
+                crate::heap::get().inspect(|heap| heap.from_board(dev));
+                ok && dev.ok
             })
             .unwrap_or(false)
         })
     } else {
-        let mut g = Raw {
+        let mut gpu = Raw {
             server: &mut *server,
             regs: Vec::new(),
-            n: 0,
+            count: 0,
             ok: true,
         };
-        prog.write_mem(Some(&mut g));
-        let ok = ring.finish(&mut g);
-        g.send();
-        ok && g.ok
+        prog.write_mem(Some(&mut gpu));
+        let ok = ring.finish(&mut gpu);
+        gpu.send();
+        ok && gpu.ok
     };
     server.ring = Some(ring);
     ok
@@ -894,19 +927,19 @@ pub fn render(
     placed: bool,
 ) -> Option<Vec<u64>> {
     let none = Some(vec![0; occ.len()]);
-    let Some((w, h)) = extent(color, zimg, simg, area) else {
+    let Some((width, height)) = extent(color, zimg, simg, area) else {
         return none;
     };
-    let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
+    let (wp, hp) = ((width + 3) & !3, (height + 3) & !3);
     if !placed
-        || color.is_some_and(|c| !image_backed(c, w, h))
-        || extra.iter().any(|e| !image_backed(e, w, h))
+        || color.is_some_and(|color| !image_backed(color, width, height))
+        || extra.iter().any(|img| !image_backed(img, width, height))
     {
         return none;
     }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
     let hw = direct.is_none();
-    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
     if !(server.start(direct.as_deref()) && server.set_size(wp, hp)) {
         lose("cannot start the simulator");
         server.stop();
@@ -928,12 +961,12 @@ pub fn render(
         }
         None
     } else if hw {
-        if let Some(i) = shadow_due() {
-            shadow(i, prog, wp, hp);
+        if let Some(index) = shadow_due() {
+            shadow(index, prog, wp, hp);
         }
-        crate::dev::with(|d| run_on_device(d, prog)).or(Some(Vec::new()))
-    } else if let Some(c) = run_sim(&mut server, prog) {
-        Some(c)
+        crate::dev::with(|dev| run_on_device(dev, prog)).or(Some(Vec::new()))
+    } else if let Some(counts) = run_sim(&mut server, prog) {
+        Some(counts)
     } else {
         lose("the simulator stopped answering");
         server.stop();
@@ -941,12 +974,12 @@ pub fn render(
     };
     counts.map(|counts| {
         occ.iter()
-            .map(|&o| {
+            .map(|&slot| {
                 counts
                     .iter()
                     .rev()
-                    .find(|c| c.0 == o)
-                    .map_or(0, |c| c.1 as u64)
+                    .find(|count| count.0 == slot)
+                    .map_or(0, |count| count.1 as u64)
             })
             .collect()
     })
@@ -961,21 +994,21 @@ fn shadow_due() -> Option<u32> {
     static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     static DONE: AtomicU32 = AtomicU32::new(0);
     let spec = std::env::var("BORGVK_SHADOW").ok()?;
-    let (secs, n) = spec.split_once(':').unwrap_or((&spec, "3"));
-    let (secs, n) = (secs.parse::<u64>().ok()?, n.parse::<u32>().ok()?);
+    let (secs, count) = spec.split_once(':').unwrap_or((&spec, "3"));
+    let (secs, count) = (secs.parse::<u64>().ok()?, count.parse::<u32>().ok()?);
     if T0.get_or_init(std::time::Instant::now).elapsed().as_secs() < secs {
         return None;
     }
-    let i = DONE.fetch_add(1, Relaxed);
-    (i < n).then_some(i)
+    let index = DONE.fetch_add(1, Relaxed);
+    (index < count).then_some(index)
 }
 
-fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
+fn shadow(index: u32, prog: &Prog, wp: u32, hp: u32) {
     let Some(bin) = std::env::var_os("BORGVK_SHADOW_SIM") else {
         return;
     };
     let out = std::env::var("BORGVK_SHADOW_OUT").unwrap_or_else(|_| "/tmp/borg-shadow".into());
-    let heap = crate::heap::get().and_then(|h| Some((h.fd(), h.host(BORG_DEVICE_BASE)?)));
+    let heap = crate::heap::get().and_then(|heap| Some((heap.fd(), heap.host(BORG_DEVICE_BASE)?)));
     let Some((_, heap_base)) = heap else { return };
     let t0 = std::time::Instant::now();
     let prot = (PROT_READ | PROT_WRITE) as i32;
@@ -984,7 +1017,7 @@ fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
         if fd < 0 || unsafe { ftruncate(fd, bytes as _) } < 0 {
             return None;
         }
-        let m = unsafe {
+        let mapping = unsafe {
             mmap(
                 std::ptr::null_mut(),
                 bytes as _,
@@ -994,7 +1027,7 @@ fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
                 0,
             )
         };
-        (m as usize != usize::MAX).then_some((fd, m.cast()))
+        (mapping as usize != usize::MAX).then_some((fd, mapping.cast()))
     };
     let heap_bytes = BORG_DEVICE_BYTES as usize;
     let (Some((lfd, low)), Some((hfd, hmem))) = (
@@ -1004,16 +1037,16 @@ fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
         return;
     };
     let lowm = unsafe { std::slice::from_raw_parts_mut(low, MEM_BYTES) };
-    crate::dev::with(|d| {
+    crate::dev::with(|dev| {
         lowm.chunks_mut(1 << 20)
             .enumerate()
-            .for_each(|(k, c)| d.mem_read((k << 20) as u32, c))
+            .for_each(|(index, chunk)| dev.mem_read((index << 20) as u32, chunk))
     });
     unsafe { std::ptr::copy_nonoverlapping(heap_base, hmem, heap_bytes) };
     let read_s = t0.elapsed().as_secs_f32();
     let child = Command::new(&bin)
         .args([lfd.to_string(), hfd.to_string()])
-        .env("DIRECT_TIMELINE", format!("{out}-{i}.bin:64"))
+        .env("DIRECT_TIMELINE", format!("{out}-{index}.bin:64"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn();
@@ -1041,7 +1074,7 @@ fn shadow(i: u32, prog: &Prog, wp: u32, hp: u32) {
     log(
         MESA_LOG_INFO,
         format!(
-            "borgvk: shadow pass {i} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
+            "borgvk: shadow pass {index} on {}: {} (board memory read in {read_s:.1} s, {:.1} s total)",
             bin.to_string_lossy(),
             if ok { "done" } else { "failed" },
             t0.elapsed().as_secs_f32()
