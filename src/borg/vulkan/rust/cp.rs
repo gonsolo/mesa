@@ -257,7 +257,7 @@ impl Ring {
                 Ok(()) => return Some(true),
                 Err(st) => st,
             };
-            crate::sim::lose(&format!("the command processor stopped: {st:#x}"));
+            crate::host::lose(&format!("the command processor stopped: {st:#x}"));
             let mut c = drm_borg_cp_ring {
                 handle: self.gem,
                 size: 4 * RING_WORDS,
@@ -276,7 +276,7 @@ impl Ring {
         if st & 2 == 0 {
             return None;
         }
-        crate::sim::lose(&format!("the command processor stopped: {st:#x}"));
+        crate::host::lose(&format!("the command processor stopped: {st:#x}"));
         self.abandon(g);
         Some(false)
     }

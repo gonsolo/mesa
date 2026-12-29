@@ -152,7 +152,7 @@ pub fn depth_planes(pf: pipe_format, data: &[u8]) -> ([u8; 4], u8) {
 impl<'a> Texels<'a> {
     /// The image's texels on the host, once what the ring holds has rendered.
     pub fn of(img: &'a Image) -> Option<Self> {
-        if !crate::sim::host() {
+        if !crate::host::host() {
             return None;
         }
         let kind = kind(img);

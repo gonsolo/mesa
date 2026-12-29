@@ -185,7 +185,7 @@ fn place(c: &mut CommandBuffer, mut g: Gathered) -> Option<u32> {
                 Tex::None => continue,
                 Tex::Desc(d) => *d,
                 // Converted by the host: at submit.
-                Tex::Texels(..) if crate::sim::recording() && !crate::sim::host() => return None,
+                Tex::Texels(..) if crate::host::recording() && !crate::host::host() => return None,
                 Tex::Texels(d, data) => {
                     let ta = a.alloc(data.len() as u32, 256)?;
                     a.write(ta, data);
@@ -272,10 +272,10 @@ entrypoint! {
         // drops the invocations past it.
         let addr = buffer.and_then(|b| Some(b.memory()?.gpu).filter(|&g| g != 0)
             .map(|g| g + (b.offset + offset) as u32));
-        if let Some(addr) = addr.filter(|_| crate::sim::cp_on()) {
+        if let Some(addr) = addr.filter(|_| crate::host::cp_on()) {
             return run_on(c, [1; 3], Some(addr));
         }
-        if !crate::sim::host() {
+        if !crate::host::host() {
             return;
         }
         for d in crate::draw::indirect::<VkDispatchIndirectCommand>(buffer, offset, 1, 0) {
@@ -312,7 +312,7 @@ fn push(pl: &Pipeline, runs: &[Vec<[u32; 2]>], indirect: Option<u32>) -> bool {
         }
         w.run_compute(indirect);
     }
-    crate::sim::cp_on() && crate::sim::cp_push(&w.0)
+    crate::host::cp_on() && crate::host::cp_push(&w.0)
 }
 
 /// A dispatch of `g` groups, or of the counts at `indirect` in device memory.
@@ -329,8 +329,8 @@ fn run_on(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
     };
     let bufs = gathered.bufs.clone();
     let Some(root) = place(c, gathered) else {
-        if !crate::sim::recording() {
-            crate::sim::lose("compute: device memory is out");
+        if !crate::host::recording() {
+            crate::host::lose("compute: device memory is out");
         }
         return;
     };
@@ -338,17 +338,17 @@ fn run_on(c: &mut CommandBuffer, g: [u32; 3], indirect: Option<u32>) {
     let ran = if push(pl, &runs, indirect) {
         // What the corpus hashes is the dispatch's result.
         if borgvk_corpus_on() {
-            crate::sim::cp_finish();
+            crate::host::cp_finish();
         }
         Some(true)
-    } else if indirect.is_some() || !crate::sim::host() {
+    } else if indirect.is_some() || !crate::host::host() {
         None
     } else {
-        crate::sim::on_gpu(|gpu| runs.iter().all(|r| run(gpu, r)))
+        crate::host::on_gpu(|gpu| runs.iter().all(|r| run(gpu, r)))
     };
     match ran {
         Some(true) => c.dispatched = true,
-        Some(false) => crate::sim::lose("compute dispatch failed"),
+        Some(false) => crate::host::lose("compute dispatch failed"),
         None => return,
     }
     if borgvk_corpus_on() {

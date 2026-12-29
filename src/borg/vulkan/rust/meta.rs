@@ -56,8 +56,8 @@ fn upload(vs: &[u8], fs: &[u8]) -> Option<[Code; 2]> {
         b.len = s.len() as u32;
     }
     // On a DRM device its buffer objects; else the device heap.
-    let fd = if crate::sim::cp_on() {
-        crate::sim::ring_fd()
+    let fd = if crate::host::cp_on() {
+        crate::host::ring_fd()
     } else {
         -1
     };
@@ -160,7 +160,7 @@ pub fn run(
 ) -> bool {
     let (w, h) = (target.vk.extent.width, target.vk.extent.height);
     let (wp, hp) = ((w + 3) & !3, (h + 3) & !3);
-    let Some((at, pitch)) = crate::sim::placement(Some(target), &[], None, None, [w, h])
+    let Some((at, pitch)) = crate::host::placement(Some(target), &[], None, None, [w, h])
         .filter(|_| crate::hw::serves_extent(w, h, false))
     else {
         return false;
@@ -214,7 +214,7 @@ pub fn run(
 
 /// The batch as a pass of its own, in the ring with the passes around it.
 fn render(mut b: Box<Batch>, size: (u32, u32), target: Option<&Image>, area: [u32; 2]) -> bool {
-    crate::sim::ring_arena(|a| {
+    crate::host::ring_arena(|a| {
         b.build(Some(size), std::ptr::null(), a);
         let (Some(prog), _) = b.end(a) else {
             return false;
@@ -226,14 +226,14 @@ fn render(mut b: Box<Batch>, size: (u32, u32), target: Option<&Image>, area: [u3
         else {
             return false;
         };
-        if crate::sim::recording() {
+        if crate::host::recording() {
             // In place and without memory words the pass is only its stream.
             let mut w = crate::cp::Words::default();
             w.call(cp.0, cp.1);
-            return (!prog.write_mem(None) || crate::sim::host()) && crate::sim::cp_push(&w.0);
+            return (!prog.write_mem(None) || crate::host::host()) && crate::host::cp_push(&w.0);
         }
-        crate::sim::render(&prog, Some(cp), target, &[], None, None, area, &[], true);
-        !crate::sim::lost()
+        crate::host::render(&prog, Some(cp), target, &[], None, None, area, &[], true);
+        !crate::host::lost()
     })
 }
 

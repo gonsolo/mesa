@@ -375,7 +375,7 @@ macro_rules! record_ring {
                 let arena: *mut crate::arena::Arena = c.arena();
                 let run = unsafe { borgvk_device_entrypoints.$name.unwrap() };
                 // The arena is the command buffer's; the command only appends to it.
-                crate::sim::record(unsafe { &mut *arena }, || unsafe { run(cb, $($a),*) })
+                crate::host::record(unsafe { &mut *arena }, || unsafe { run(cb, $($a),*) })
                     .and_then(|w| stream(unsafe { &mut *arena }, &w))
             };
             unsafe { cmd(cb.cast()) }.rec().cmds.push(s);
@@ -407,7 +407,7 @@ macro_rules! replay_ring {
                 if let Some((at, n)) = recorded(c) {
                     let mut w = crate::cp::Words::default();
                     w.call(at, n);
-                    if n == 0 || crate::sim::cp_push(&w.0) {
+                    if n == 0 || crate::host::cp_push(&w.0) {
                         return;
                     }
                 }

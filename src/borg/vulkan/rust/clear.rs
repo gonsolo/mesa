@@ -301,7 +301,7 @@ fn draw_clear(
                 view.format,
             )
             .filter(|t| {
-                crate::sim::placement(
+                crate::host::placement(
                     Some(t),
                     &[],
                     None,
@@ -443,7 +443,7 @@ fn clear_rect_host(
     layers: u32,
 ) {
     let Some(image) = view.image() else { return };
-    if !crate::sim::host() {
+    if !crate::host::host() {
         return;
     }
     discard_cleared(image, view, aspect, rect, base_layer, layers);
@@ -683,7 +683,7 @@ pub fn on_gpu(
         }
         _ => return false,
     };
-    let Some((at, pitch)) = crate::sim::placement(color, &[], zimg, None, [w, h]) else {
+    let Some((at, pitch)) = crate::host::placement(color, &[], zimg, None, [w, h]) else {
         return false;
     };
     let mut b = crate::list::Batch::new();

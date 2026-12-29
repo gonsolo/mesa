@@ -32,6 +32,7 @@ mod fmt;
 #[deny(unsafe_code)]
 mod format;
 mod heap;
+mod host;
 mod hw;
 mod image;
 mod list;
@@ -53,7 +54,6 @@ mod render;
 mod sampler;
 mod scanout;
 mod shader_cache;
-mod sim;
 mod stage_cache;
 mod state_upload;
 mod stats;

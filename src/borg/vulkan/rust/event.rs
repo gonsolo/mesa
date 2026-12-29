@@ -43,7 +43,7 @@ impl Event {
     fn command(&self, set: bool) {
         let mut w = crate::cp::Words::default();
         w.write(self.gpu, set as u32);
-        if (self.gpu == 0 || !crate::sim::cp_push(&w.0)) && crate::sim::host() {
+        if (self.gpu == 0 || !crate::host::cp_push(&w.0)) && crate::host::host() {
             self.store(set);
         }
     }
@@ -146,7 +146,7 @@ fn wait(events: &[VkEvent]) {
         }
     }
     if !w.0.is_empty() {
-        crate::sim::cp_push(&w.0);
+        crate::host::cp_push(&w.0);
     }
 }
 

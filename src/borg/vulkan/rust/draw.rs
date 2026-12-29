@@ -13,13 +13,13 @@ use crate::entrypoint::{Handle, entrypoint};
 use crate::ffi::*;
 use crate::fmt;
 use crate::format::{Fetch, depth_is_d32, flush_format, raw32, vertex_fetch};
+use crate::host::{Stage, extent};
 use crate::hw::{enabled, serves_extent};
 use crate::image::Image;
 use crate::list::Cmd;
 use crate::memory::Buffer;
 use crate::pipeline::{Pipeline, Topology, target_format};
 use crate::query::OccRun;
-use crate::sim::{Stage, extent};
 use crate::state_upload::{DEFAULT_SAMPLER, send_draw_state};
 use crate::texel::Texel;
 use crate::texture_upload::{send_buffer_texture, send_generic_texture};
@@ -184,7 +184,7 @@ pub struct Run {
     placed: bool,
     occ: Vec<OccRun>,
     pub clears: bool, // takes the pass's load clears
-    stages: Vec<crate::sim::Stage>,
+    stages: Vec<crate::host::Stage>,
 }
 
 /// Runs the draws batched so far.
@@ -205,7 +205,7 @@ pub fn flush_draws(c: &mut CommandBuffer) {
         // What a batch built at submit wrote is read only while it runs: kept to the next
         // replay unless it grows large.
         if c.mem.as_ref().is_some_and(|m| m.run.large()) {
-            crate::sim::cp_finish();
+            crate::host::cp_finish();
             c.mem.as_mut().unwrap().run.reset();
         }
     }
@@ -254,7 +254,7 @@ pub(crate) fn stream(a: &mut Arena, p: &crate::list::Prog, occ: &[OccRun]) -> Op
     if !p.prepare.is_empty() {
         let pushes: Vec<Vec<u32>> = p.prepare.iter().map(|k| k.to_vec()).collect();
         let Some(pre) = crate::meta::free_stream(a, crate::meta::Kind::Indirect, &pushes) else {
-            crate::sim::lose("the indirect draws' parameters cannot be filled");
+            crate::host::lose("the indirect draws' parameters cannot be filled");
             return None;
         };
         w.0 = pre;
@@ -311,7 +311,7 @@ pub fn run(r: &Run) {
     let counts = if r.serve {
         let n = match &r.prog {
             Some(p) if p.ok && Stage::run(&r.stages, false) => {
-                let n = crate::sim::render(
+                let n = crate::host::render(
                     p, r.cp, img, &extra, depth, stencil, r.area, &words, r.placed,
                 );
                 Stage::run(&r.stages, true);
@@ -323,7 +323,7 @@ pub fn run(r: &Run) {
             std::env::var_os("BORGVK_DUMP_PPM").filter(|p| !p.is_empty()),
             img,
         ) {
-            crate::sim::cp_finish();
+            crate::host::cp_finish();
             dump_ppm(i, std::path::Path::new(&path));
         }
         n
@@ -437,7 +437,7 @@ impl Ctx<'_> {
         !self.c.rendering.depth.is_null() || !self.c.rendering.stencil.is_null()
     }
 
-    /// The pass's attachments in device memory, in place or staged (sim::staged).
+    /// The pass's attachments in device memory, in place or staged (host::staged).
     fn placement(&mut self, stage: bool) -> Option<([u32; 6], u32, Vec<Stage>)> {
         let r = self.c.rendering;
         let extra: Vec<&Image> = self.extra[..self.nextra]
@@ -446,9 +446,9 @@ impl Ctx<'_> {
             .collect();
         let (c, z, s) = unsafe { (self.color.as_ref(), r.depth.as_ref(), r.stencil.as_ref()) };
         if stage {
-            crate::sim::staged(self.c.arena(), c, &extra, z, s, [self.w, self.h])
+            crate::host::staged(self.c.arena(), c, &extra, z, s, [self.w, self.h])
         } else {
-            crate::sim::placeable(c, &extra, z, s, [self.w, self.h])
+            crate::host::placeable(c, &extra, z, s, [self.w, self.h])
                 .then(|| ([0; 6], 0, Vec::new()))
         }
     }
@@ -462,7 +462,7 @@ impl Ctx<'_> {
             .collect();
         let (c, z, s) = unsafe { (self.color.as_ref(), r.depth.as_ref(), r.stencil.as_ref()) };
         serves_extent(self.w, self.h, false)
-            && crate::sim::placeable(c, &extra, z, s, [self.w, self.h])
+            && crate::host::placeable(c, &extra, z, s, [self.w, self.h])
     }
 
     fn validate(&mut self) -> Result<(), Reject> {
@@ -587,7 +587,7 @@ impl Ctx<'_> {
         if reads && self.c.batch_draws != 0 {
             flush_draws(self.c);
         }
-        crate::sim::STAGE_ALL.store(reads, Ordering::Relaxed);
+        crate::host::STAGE_ALL.store(reads, Ordering::Relaxed);
         if reads {
             crate::render::load_clears(self.c);
         }
@@ -1424,7 +1424,7 @@ fn on_gpu(
     } else {
         size as u64
     };
-    (crate::sim::cp_on() && crate::meta::kernel(crate::meta::Kind::Indirect, 0).is_some())
+    (crate::host::cp_on() && crate::meta::kernel(crate::meta::Kind::Indirect, 0).is_some())
         .then(|| {
             (0..count as u64)
                 .map(|i| u32::try_from(gpu + i * stride).ok())

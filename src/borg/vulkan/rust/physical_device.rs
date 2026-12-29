@@ -108,7 +108,7 @@ fn optimal_features(f: VkFormat) -> VkFormatFeatureFlags {
     let code = flush_format(f);
     if fmt::is_srgb(fmt::pipe(f)) && srgb8888(f).is_none()
         || code == 0
-        || blocks(f).bs != crate::sim::flush_bytes(code)
+        || blocks(f).bs != crate::host::flush_bytes(code)
     {
         r &= !VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
     }

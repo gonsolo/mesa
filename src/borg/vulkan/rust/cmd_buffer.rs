@@ -385,7 +385,7 @@ pub fn clear_state(c: &mut CommandBuffer) {
     if let Some(m) = c.mem.as_mut() {
         // The ring may still read what an earlier replay built.
         if m.run.used() {
-            crate::sim::cp_finish();
+            crate::host::cp_finish();
         }
         m.run.reset();
     }

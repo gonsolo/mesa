@@ -1594,7 +1594,7 @@ pub struct Batch {
     pub pending: Vec<Cmd>,
     pub sent: Vec<Cmd>,
     key: u64,
-    pub stages: Vec<crate::sim::Stage>, // the planes it renders staged
+    pub stages: Vec<crate::host::Stage>, // the planes it renders staged
 }
 
 impl Batch {

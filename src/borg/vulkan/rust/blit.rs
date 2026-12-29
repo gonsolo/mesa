@@ -232,7 +232,7 @@ pub fn run(src: &Image, dst: &Image, regions: &[Region], nearest: bool) -> bool 
     .pack();
     // Every pass placed before the first runs: nothing is half done when one is not.
     if jobs.iter().any(|j| {
-        crate::sim::placement(
+        crate::host::placement(
             Some(&j.target),
             &[],
             None,

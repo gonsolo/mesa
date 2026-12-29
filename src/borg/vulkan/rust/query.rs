@@ -93,7 +93,7 @@ impl QueryPool {
 
     /// Commands to the ring; the host does them now without a command processor.
     fn command(&self, w: crate::cp::Words, host: impl FnOnce()) {
-        if (self.gpu == 0 || !crate::sim::cp_push(&w.0)) && crate::sim::host() {
+        if (self.gpu == 0 || !crate::host::cp_push(&w.0)) && crate::host::host() {
             host();
         }
     }
@@ -260,9 +260,9 @@ fn copy_on_gpu(
     let Some(pushes) = pushes.filter(|p| !p.is_empty()) else {
         return false;
     };
-    crate::sim::ring_arena(|a| {
+    crate::host::ring_arena(|a| {
         crate::meta::free_stream(a, crate::meta::Kind::Query, &pushes)
-            .is_some_and(|w| crate::sim::cp_on() && crate::sim::cp_push(&w))
+            .is_some_and(|w| crate::host::cp_on() && crate::host::cp_push(&w))
     })
 }
 
@@ -278,7 +278,7 @@ entrypoint! {
             copy_on_gpu(pool, r.clone(), d, stride, flags)) {
             return;
         }
-        if !crate::sim::host() {
+        if !crate::host::host() {
             return;
         }
         let Some(h) = buffer.host() else { return };

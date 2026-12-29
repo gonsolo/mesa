@@ -240,7 +240,7 @@ impl List {
 
     /// The list into the ring, after the commands it holds; whether it went in.
     pub fn push(&self) -> bool {
-        crate::sim::ring_arena(|a| {
+        crate::host::ring_arena(|a| {
             let data = if self.data.is_empty() {
                 0
             } else {
@@ -290,7 +290,7 @@ fn push(a: &mut Arena, list: u32) -> bool {
     );
     let mut c = crate::cp::Words::default();
     c.call(at, 2);
-    crate::sim::cp_on() && crate::sim::cp_push(&c.0)
+    crate::host::cp_on() && crate::host::cp_push(&c.0)
 }
 
 /// Runs the copies on Borg; false (and nothing done) when the engine does not take them.

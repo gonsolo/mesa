@@ -11,12 +11,12 @@ use crate::entrypoint::{Handle, entrypoint, pointee};
 use crate::ffi::*;
 use crate::fmt;
 use crate::format::{FLUSH_SRGB, depth_is_d32, flush_format};
+use crate::host::{extent, placement};
 use crate::hw::serves_extent;
 use crate::image::Image;
 use crate::image::{ViewImage, blocks, shape};
 use crate::list::{Batch, Cmd, TileClear, fp16_of_byte, fp16_of_srgb};
 use crate::pipeline::target_format;
-use crate::sim::{extent, placement};
 use crate::texel::{Texel, pack_clear_color, write_depth_stencil};
 use crate::texels::depth_planes;
 use crate::vk::*;
@@ -186,7 +186,7 @@ pub fn ring_pass(
     s: Option<&Image>,
     [w, h]: [u32; 2],
 ) -> bool {
-    crate::sim::ring_arena(|a| {
+    crate::host::ring_arena(|a| {
         b.build(Some(((w + 3) & !3, (h + 3) & !3)), alloc, a);
         let (Some(prog), _) = b.end(a) else {
             return false;
@@ -198,13 +198,13 @@ pub fn ring_pass(
         else {
             return false;
         };
-        if crate::sim::recording() {
+        if crate::host::recording() {
             let mut w = crate::cp::Words::default();
             w.call(cp.0, cp.1);
-            return (!prog.write_mem(None) || crate::sim::host()) && crate::sim::cp_push(&w.0);
+            return (!prog.write_mem(None) || crate::host::host()) && crate::host::cp_push(&w.0);
         }
-        crate::sim::render(&prog, Some(cp), color, extra, z, s, [w, h], &[], true);
-        !crate::sim::lost()
+        crate::host::render(&prog, Some(cp), color, extra, z, s, [w, h], &[], true);
+        !crate::host::lost()
     })
 }
 
@@ -724,7 +724,7 @@ pub fn resolve_image(s: &Image, d: &Image, so: [i32; 3], doff: [i32; 3], extent:
         return false;
     };
     // The temp lives in the ring's memory until the ring has run.
-    crate::sim::ring_arena(|a| {
+    crate::host::ring_arena(|a| {
         let Some(temp) = a.alloc(pitch * y1.div_ceil(4) * tile, 256) else {
             return false;
         };

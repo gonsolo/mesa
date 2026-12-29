@@ -69,7 +69,7 @@ entrypoint! {
             engine::run(&linear_copies(0, g + offset, size, Some(data)), &[])) {
             return;
         }
-        if !crate::sim::host() {
+        if !crate::host::host() {
             return;
         }
         let Some(h) = buffer.host() else { return };
@@ -88,7 +88,7 @@ entrypoint! {
             engine::run(&linear_copies(0, g + offset, size, None), bytes)) {
             return;
         }
-        if !crate::sim::host() {
+        if !crate::host::host() {
             return;
         }
         let Some(h) = buffer.host() else { return };
@@ -107,7 +107,7 @@ fn copy_buffer(src: &Buffer, dst: &Buffer, regions: impl Iterator<Item = (u64, u
             return;
         }
     }
-    if !crate::sim::host() {
+    if !crate::host::host() {
         return;
     }
     let (Some(s), Some(d)) = (src.host(), dst.host()) else {
@@ -746,7 +746,7 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
         i = j;
     }
     if !cpu.is_empty() {
-        if !crate::sim::host() {
+        if !crate::host::host() {
             return;
         }
         let (Some(_), Some(_)) = (img.host(), buf.host()) else {
@@ -765,7 +765,7 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
         && crate::scanout::wants(img, regions[0].extent)
     {
         // Which frame a present shows is known at submit.
-        if crate::sim::at_submit() {
+        if crate::host::at_submit() {
             return;
         }
         let r = &regions[0];
@@ -774,7 +774,7 @@ fn buffer_image_copies(img: &Image, buf: &Buffer, regions: &[BufferRegion], to_b
         }
     }
     if to_buffer && borgvk_corpus_on() {
-        if !crate::sim::host() {
+        if !crate::host::host() {
             return;
         }
         let Some(bh) = buf.host() else { return };

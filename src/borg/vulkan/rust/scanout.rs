@@ -162,7 +162,7 @@ pub fn present(in_place: Option<[u32; 4]>) {
     if !crate::engine::run(&[c], &[]) {
         return;
     }
-    crate::sim::cp_finish();
+    crate::host::cp_finish();
     let desc = [base, pitch, w | h << 16, if f.bgra { 1 } else { 2 }];
     crate::dev::with(|d| {
         d.mem_write(
