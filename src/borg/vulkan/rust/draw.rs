@@ -281,7 +281,7 @@ fn build(c: &mut CommandBuffer) {
     };
     let size = extent(img, depth, stencil, c.batch_area)
         .filter(|_| c.batch_serve)
-        .map(|(w, h)| ((w + 3) & !3, (h + 3) & !3));
+        .map(|size| ((size.width + 3) & !3, (size.height + 3) & !3));
     let alloc = unsafe { &(*c.vk.pool).alloc } as *const VkAllocationCallbacks;
     if let Some(mut l) = c.list.take() {
         l.build(size, alloc, c.arena());

@@ -29,8 +29,6 @@ struct Server {
     hw: bool,
     mem: *mut u8,
     memfd: i32,
-    width: u32,
-    height: u32,
     ring: Option<crate::cp::Ring>, // the command processor's, once a pass asked for it
     ring_mem: Option<crate::arena::Arena>, // what the ring's commands read, until it finishes
 }
@@ -47,8 +45,6 @@ impl Server {
             hw: false,
             mem: std::ptr::null_mut(),
             memfd: -1,
-            width: 0,
-            height: 0,
             ring: None,
             ring_mem: None,
         }
@@ -119,15 +115,6 @@ impl Server {
         };
         (self.to, self.from) = (child.stdin.take(), child.stdout.take());
         self.child = Some(child);
-        (self.width, self.height) = (0, 0);
-        true
-    }
-
-    fn set_size(&mut self, width: u32, height: u32) -> bool {
-        if (self.width, self.height) == (width, height) {
-            return true;
-        }
-        (self.width, self.height) = (width, height);
         true
     }
 
@@ -137,7 +124,6 @@ impl Server {
         if let Some(mut child) = self.child.take() {
             let _ = child.wait();
         }
-        (self.width, self.height) = (0, 0);
     }
 }
 
@@ -203,9 +189,9 @@ fn blocksize(format: VkFormat) -> u32 {
     fmt::blocksize(fmt::pipe(format))
 }
 
-fn image_backed(img: &Image, width: u32, height: u32) -> bool {
+fn image_backed(img: &Image, size: VkExtent2D) -> bool {
     let extent = img.vk.extent;
-    img.backed() && extent.width >= width && extent.height >= height
+    img.backed() && extent.width >= size.width && extent.height >= size.height
 }
 
 /// A colour attachment's flush code.
@@ -230,10 +216,16 @@ pub fn extent(
     zimg: Option<&Image>,
     simg: Option<&Image>,
     area: [u32; 2],
-) -> Option<(u32, u32)> {
+) -> Option<VkExtent2D> {
     match color.or(zimg).or(simg) {
-        _ if area[0] != 0 => Some((area[0], area[1])),
-        Some(size) => Some((size.vk.extent.width, size.vk.extent.height)),
+        _ if area[0] != 0 => Some(VkExtent2D {
+            width: area[0],
+            height: area[1],
+        }),
+        Some(size) => Some(VkExtent2D {
+            width: size.vk.extent.width,
+            height: size.vk.extent.height,
+        }),
         None => None,
     }
 }
@@ -256,13 +248,13 @@ fn planes(
     simg: Option<&Image>,
     area: [u32; 2],
 ) -> Option<[Option<Plane>; 6]> {
-    let (width, height) = extent(color, zimg, simg, area)?;
+    let size = extent(color, zimg, simg, area)?;
     let fmt = color.map_or(0, |color| att_format(color));
     let samples = color.or(zimg).or(simg).map_or(1, |img| img.vk.samples);
     let ms = if samples == 4 { 4 } else { 1 };
     let plane = |img: &Image, plane_index: usize| -> Option<Plane> {
         let gpu = img.memory()?.gpu;
-        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, width, height) {
+        if gpu == 0 || img.vk.samples.max(1) != ms || !image_backed(img, size) {
             return None;
         }
         let Some((layout, _)) = crate::texels::tiled_of(img) else {
@@ -385,14 +377,14 @@ pub fn staged(
     area: [u32; 2],
 ) -> Option<([u32; 6], u32, Vec<Stage>)> {
     let planes = planes(color, extra, zimg, simg, area)?;
-    let (width, height) = extent(color, zimg, simg, area)?;
+    let size = extent(color, zimg, simg, area)?;
     // The pass's pitch: the first tiled plane's, each plane of another one staged.
     let pitch = planes
         .iter()
         .flatten()
         .find(|plane| plane.linear.is_none())
-        .map_or(width.div_ceil(4), |plane| plane.tiles);
-    let (cols, rows) = (width.div_ceil(4), height.div_ceil(4));
+        .map_or(size.width.div_ceil(4), |plane| plane.tiles);
+    let (cols, rows) = (size.width.div_ceil(4), size.height.div_ceil(4));
     let mut stages = Vec::new();
     let mut at = [0; 6];
     for (index, plane) in planes.iter().enumerate() {
@@ -417,7 +409,7 @@ pub fn staged(
                 lbs: bs.trailing_zeros(),
                 src: side,
                 dst: tiled,
-                extent: [width, height, 1],
+                extent: [size.width, size.height, 1],
                 fill: None,
             },
             None => Copy {
@@ -927,20 +919,19 @@ pub fn render(
     placed: bool,
 ) -> Option<Vec<u64>> {
     let none = Some(vec![0; occ.len()]);
-    let Some((width, height)) = extent(color, zimg, simg, area) else {
+    let Some(size) = extent(color, zimg, simg, area) else {
         return none;
     };
-    let (wp, hp) = ((width + 3) & !3, (height + 3) & !3);
     if !placed
-        || color.is_some_and(|color| !image_backed(color, width, height))
-        || extra.iter().any(|img| !image_backed(img, width, height))
+        || color.is_some_and(|color| !image_backed(color, size))
+        || extra.iter().any(|img| !image_backed(img, size))
     {
         return none;
     }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
     let hw = direct.is_none();
     let mut server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
-    if !(server.start(direct.as_deref()) && server.set_size(wp, hp)) {
+    if !(server.start(direct.as_deref())) {
         lose("cannot start the simulator");
         server.stop();
         return none;
@@ -962,7 +953,7 @@ pub fn render(
         None
     } else if hw {
         if let Some(index) = shadow_due() {
-            shadow(index, prog, wp, hp);
+            shadow(index, prog);
         }
         crate::dev::with(|dev| run_on_device(dev, prog)).or(Some(Vec::new()))
     } else if let Some(counts) = run_sim(&mut server, prog) {
@@ -1003,7 +994,7 @@ fn shadow_due() -> Option<u32> {
     (index < count).then_some(index)
 }
 
-fn shadow(index: u32, prog: &Prog, wp: u32, hp: u32) {
+fn shadow(index: u32, prog: &Prog) {
     let Some(bin) = std::env::var_os("BORGVK_SHADOW_SIM") else {
         return;
     };
@@ -1060,9 +1051,7 @@ fn shadow(index: u32, prog: &Prog, wp: u32, hp: u32) {
             ..Server::new()
         };
         sh.child = Some(child);
-        if sh.set_size(wp, hp) {
-            ok = run_sim(&mut sh, prog).is_some();
-        }
+        ok = run_sim(&mut sh, prog).is_some();
         sh.stop();
     }
     unsafe {

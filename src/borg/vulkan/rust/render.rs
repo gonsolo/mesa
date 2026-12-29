@@ -309,11 +309,11 @@ impl LoadClear {
         if extra.len() != n {
             return false;
         }
-        let Some((w, h)) = extent(color, z, s, [0, 0]) else {
+        let Some(extent) = extent(color, z, s, [0, 0]) else {
             return false;
         };
-        let Some((at, pitch)) =
-            placement(color, &extra, z, s, [w, h]).filter(|_| serves_extent(w, h, false))
+        let Some((at, pitch)) = placement(color, &extra, z, s, [extent.width, extent.height])
+            .filter(|_| serves_extent(extent.width, extent.height, false))
         else {
             return false;
         };
@@ -340,7 +340,7 @@ impl LoadClear {
         if self.tile.aspects & 1 == 0 && color.is_some() {
             b.pending.push(Cmd::LoadPass(1));
         }
-        ring_pass(b, self.alloc, color, &extra, z, s, [w, h])
+        ring_pass(b, self.alloc, color, &extra, z, s, [extent.width, extent.height])
     }
 }
 
