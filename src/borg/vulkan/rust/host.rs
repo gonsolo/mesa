@@ -166,9 +166,9 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
         return crate::dev::with(|d| {
             let heap = crate::heap::get();
             crate::stats::JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let s = Span::new(Kind::Up);
+            let span = Span::new(Kind::Up);
             heap.inspect(|h| h.to_board(d));
-            drop(s);
+            drop(span);
             let s = Span::new(Kind::Run);
             let result = f(d);
             drop(s);
@@ -177,14 +177,14 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
             result
         });
     };
-    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    if !s.start(Some(&direct)) {
+    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !server.start(Some(&direct)) {
         lose("cannot start the simulator");
-        s.stop();
+        server.stop();
         return None;
     }
     let mut g = Raw {
-        s: &mut s,
+        server: &mut server,
         regs: Vec::new(),
         n: 0,
         ok: true,
@@ -193,7 +193,7 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
     g.send();
     if !g.ok {
         lose("the simulator stopped answering");
-        s.stop();
+        server.stop();
         return None;
     }
     Some(result)
@@ -300,13 +300,13 @@ fn planes(
     if let Some(z) = zimg {
         at[1] = Some(plane(z, 0)?);
     }
-    if let Some(s) = simg {
-        let p = match crate::texels::tiled_of(s)?.1 {
+    if let Some(stencil) = simg {
+        let p = match crate::texels::tiled_of(stencil)?.1 {
             Planes::Depth { stencil: true, .. } => 1,
             Planes::Stencil => 0,
             _ => return None,
         };
-        at[2] = Some(plane(s, p)?);
+        at[2] = Some(plane(stencil, p)?);
     }
     Some(at)
 }
@@ -346,15 +346,15 @@ pub struct Stage(crate::engine::Copy);
 impl Stage {
     /// The copies before (or after) the pass, on the copy engine.
     pub fn run(stages: &[Stage], out: bool) -> bool {
-        let c = |s: &Stage| {
+        let c = |stage: &Stage| {
             if out {
                 crate::engine::Copy {
-                    src: s.0.dst,
-                    dst: s.0.src,
-                    ..s.0
+                    src: stage.0.dst,
+                    dst: stage.0.src,
+                    ..stage.0
                 }
             } else {
-                s.0
+                stage.0
             }
         };
         stages.is_empty() || crate::engine::run(&stages.iter().map(c).collect::<Vec<_>>(), &[])
@@ -425,7 +425,7 @@ pub fn staged(
 
 /// The raw device of one server: register writes in batches, memory through the shared mappings.
 struct Raw<'a> {
-    s: &'a mut Server,
+    server: &'a mut Server,
     regs: Vec<u8>,
     n: u32,
     ok: bool,
@@ -441,7 +441,7 @@ impl Raw<'_> {
         b.append(&mut self.regs);
         self.n = 0;
         self.ok &= self
-            .s
+            .server
             .to
             .as_mut()
             .is_some_and(|to| to.write_all(&b).is_ok());
@@ -450,9 +450,9 @@ impl Raw<'_> {
     fn ask(&mut self, q: &[u8]) -> u32 {
         self.send();
         let mut reply = [0u8; 4];
-        self.ok &= self.s.to.as_mut().is_some_and(|to| to.write_all(q).is_ok())
+        self.ok &= self.server.to.as_mut().is_some_and(|to| to.write_all(q).is_ok())
             && self
-                .s
+                .server
                 .from
                 .as_mut()
                 .is_some_and(|f| f.read_exact(&mut reply).is_ok());
@@ -501,7 +501,7 @@ impl crate::list::Gpu for Raw<'_> {
     fn mem(&mut self, addr: u32, v: u32) {
         let p = match crate::heap::get().and_then(|h| h.host(addr)) {
             Some(p) => p,
-            None if (addr as usize) + 4 <= MEM_BYTES => self.s.mem(addr),
+            None if (addr as usize) + 4 <= MEM_BYTES => self.server.mem(addr),
             None => return,
         };
         unsafe { p.cast::<u32>().write_unaligned(v) };
@@ -509,13 +509,13 @@ impl crate::list::Gpu for Raw<'_> {
 }
 
 /// The command processor's ring, made on first use; None without a CP.
-fn ring(s: &mut Server) -> Option<&mut crate::cp::Ring> {
-    if s.ring.is_none() {
-        let ring = if s.hw {
+fn ring(server: &mut Server) -> Option<&mut crate::cp::Ring> {
+    if server.ring.is_none() {
+        let ring = if server.hw {
             crate::dev::with(|d| crate::cp::Ring::new(d.drm_fd(), d))
         } else {
             let mut g = Raw {
-                s: &mut *s,
+                server: &mut *server,
                 regs: Vec::new(),
                 n: 0,
                 ok: true,
@@ -524,9 +524,9 @@ fn ring(s: &mut Server) -> Option<&mut crate::cp::Ring> {
             g.send();
             Some(r).filter(|_| g.ok)
         };
-        s.ring = ring;
+        server.ring = ring;
     }
-    s.ring.as_mut().filter(|r| r.on)
+    server.ring.as_mut().filter(|r| r.on)
 }
 
 /// Runs what the ring holds and waits for it: false when the GPU failed.
@@ -557,7 +557,7 @@ fn finish(s: &mut Server) -> bool {
         .unwrap_or(false)
     } else {
         let mut g = Raw {
-            s: &mut *s,
+            server: &mut *s,
             regs: Vec::new(),
             n: 0,
             ok: true,
@@ -720,10 +720,10 @@ pub fn cp_finish() {
     if !host_now() {
         return;
     }
-    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    if !finish(&mut s) {
+    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !finish(&mut server) {
         lose("the command processor failed");
-        s.stop();
+        server.stop();
     }
 }
 
@@ -746,16 +746,16 @@ pub fn cp_push(w: &[u32]) -> bool {
         return on;
     }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
-    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    if !s.start(direct.as_deref()) || ring(&mut s).is_none() {
+    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !server.start(direct.as_deref()) || ring(&mut server).is_none() {
         return false;
     }
-    if !s.ring.as_ref().is_some_and(|ring| ring.fits(w.len())) && !finish(&mut s) {
+    if !server.ring.as_ref().is_some_and(|ring| ring.fits(w.len())) && !finish(&mut server) {
         lose("the command processor failed");
-        s.stop();
+        server.stop();
         return false;
     }
-    s.ring.as_mut().is_some_and(|ring| ring.push(w))
+    server.ring.as_mut().is_some_and(|ring| ring.push(w))
 }
 
 /// Asks the device for its bin table's size.
@@ -769,14 +769,14 @@ pub fn read_bin_tiles() {
 /// Whether the simulator or the device has a command processor.
 pub fn cp_on() -> bool {
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
-    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    s.start(direct.as_deref()) && ring(&mut s).is_some()
+    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    server.start(direct.as_deref()) && ring(&mut server).is_some()
 }
 
 /// The simulator renders the lists: the occlusion counts, None when it stopped answering.
 fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
     let mut g = Raw {
-        s,
+        server: s,
         regs: Vec::new(),
         n: 0,
         ok: true,
@@ -785,8 +785,8 @@ fn run_sim(s: &mut Server, prog: &Prog) -> Option<Vec<(u32, u32)>> {
     g.send();
     let mut sync = [0u8];
     (g.ok
-        && g.s.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
-        && g.s
+        && g.server.to.as_mut().is_some_and(|to| to.write_all(b"S").is_ok())
+        && g.server
             .from
             .as_mut()
             .is_some_and(|f| f.read_exact(&mut sync).is_ok()))
@@ -814,7 +814,7 @@ fn run_on_device(d: &mut Dev, prog: &Prog) -> Vec<(u32, u32)> {
 /// The pass on the command processor: its stream called, or the program's words in the ring.
 /// Deferred, it runs with the submit's end; else the ring is idle and the pass runs now, its
 /// memory words written first. False when the GPU failed.
-fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> bool {
+fn cp_pass(server: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> bool {
     let words = match cp {
         Some((a, n)) => {
             let mut w = crate::cp::Words::default();
@@ -823,25 +823,25 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
         }
         None => prog.stream(),
     };
-    let Some(mut ring) = s.ring.take() else {
+    let Some(mut ring) = server.ring.take() else {
         return false;
     };
     if !ring.fits(words.len()) && !ring.idle() {
-        s.ring = Some(ring);
-        if !finish(s) {
+        server.ring = Some(ring);
+        if !finish(server) {
             return false;
         }
-        ring = s.ring.take().unwrap();
+        ring = server.ring.take().unwrap();
     }
     if !ring.push(&words) {
-        s.ring = Some(ring);
+        server.ring = Some(ring);
         return false;
     }
     if defer {
-        s.ring = Some(ring);
+        server.ring = Some(ring);
         return true;
     }
-    let ok = if s.hw {
+    let ok = if server.hw {
         use crate::stats::{Kind, Span};
         crate::dev::with(|d| {
             let heap = crate::heap::get();
@@ -864,7 +864,7 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
         })
     } else {
         let mut g = Raw {
-            s: &mut *s,
+            server: &mut *server,
             regs: Vec::new(),
             n: 0,
             ok: true,
@@ -874,7 +874,7 @@ fn cp_pass(s: &mut Server, prog: &Prog, cp: Option<(u32, u32)>, defer: bool) -> 
         g.send();
         ok && g.ok
     };
-    s.ring = Some(ring);
+    server.ring = Some(ring);
     ok
 }
 
@@ -906,24 +906,24 @@ pub fn render(
     }
     let direct = std::env::var_os("BORGVK_SIM_DIRECT");
     let hw = direct.is_none();
-    let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    if !(s.start(direct.as_deref()) && s.set_size(wp, hp)) {
+    let mut server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !(server.start(direct.as_deref()) && server.set_size(wp, hp)) {
         lose("cannot start the simulator");
-        s.stop();
+        server.stop();
         return none;
     }
     // Nothing waits for a pass: it runs with the submit's end.
-    let on_cp = ring(&mut s).is_some();
+    let on_cp = ring(&mut server).is_some();
     let defer = on_cp && cp.is_some() && !prog.write_mem(None);
-    if on_cp && !defer && !finish(&mut s) {
+    if on_cp && !defer && !finish(&mut server) {
         lose("the command processor failed");
-        s.stop();
+        server.stop();
         return none;
     }
     let counts = if on_cp {
-        if !cp_pass(&mut s, prog, cp, defer) {
+        if !cp_pass(&mut server, prog, cp, defer) {
             lose("the command processor failed");
-            s.stop();
+            server.stop();
             return none;
         }
         None
@@ -932,11 +932,11 @@ pub fn render(
             shadow(i, prog, wp, hp);
         }
         crate::dev::with(|d| run_on_device(d, prog)).or(Some(Vec::new()))
-    } else if let Some(c) = run_sim(&mut s, prog) {
+    } else if let Some(c) = run_sim(&mut server, prog) {
         Some(c)
     } else {
         lose("the simulator stopped answering");
-        s.stop();
+        server.stop();
         return none;
     };
     counts.map(|counts| {
