@@ -170,11 +170,11 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
             heap.inspect(|h| h.to_board(d));
             drop(s);
             let s = Span::new(Kind::Run);
-            let r = f(d);
+            let result = f(d);
             drop(s);
             let _s = Span::new(Kind::Fetch);
             heap.inspect(|h| h.from_board(d));
-            r
+            result
         });
     };
     let mut s = SERVER.lock().unwrap_or_else(|e| e.into_inner());
@@ -189,14 +189,14 @@ pub fn on_gpu<R>(f: impl FnOnce(&mut dyn crate::list::Gpu) -> R) -> Option<R> {
         n: 0,
         ok: true,
     };
-    let r = f(&mut g);
+    let result = f(&mut g);
     g.send();
     if !g.ok {
         lose("the simulator stopped answering");
         s.stop();
         return None;
     }
-    Some(r)
+    Some(result)
 }
 
 fn blocksize(f: VkFormat) -> u32 {
@@ -449,14 +449,14 @@ impl Raw<'_> {
 
     fn ask(&mut self, q: &[u8]) -> u32 {
         self.send();
-        let mut r = [0u8; 4];
+        let mut reply = [0u8; 4];
         self.ok &= self.s.to.as_mut().is_some_and(|to| to.write_all(q).is_ok())
             && self
                 .s
                 .from
                 .as_mut()
-                .is_some_and(|f| f.read_exact(&mut r).is_ok());
-        u32::from_le_bytes(r)
+                .is_some_and(|f| f.read_exact(&mut reply).is_ok());
+        u32::from_le_bytes(reply)
     }
 }
 
@@ -647,20 +647,20 @@ thread_local! {
 /// None when it needs the host at submit.
 pub fn record(arena: &mut crate::arena::Arena, f: impl FnOnce()) -> Option<Vec<u32>> {
     let arena: *mut _ = arena;
-    REC.with(|r| {
-        *r.borrow_mut() = Some(Rec {
+    REC.with(|cell| {
+        *cell.borrow_mut() = Some(Rec {
             words: Vec::new(),
             arena,
             failed: false,
         })
     });
     f();
-    let r = REC.with(|r| r.borrow_mut().take())?;
-    (!r.failed).then_some(r.words)
+    let rec = REC.with(|cell| cell.borrow_mut().take())?;
+    (!rec.failed).then_some(rec.words)
 }
 
 pub fn recording() -> bool {
-    REC.with(|r| r.borrow().is_some())
+    REC.with(|cell| cell.borrow().is_some())
 }
 
 /// While recording, the command runs at submit instead: true.
@@ -698,10 +698,10 @@ pub fn ring_arena<R>(f: impl FnOnce(&mut crate::arena::Arena) -> R) -> R {
         .take();
     let mut a = a.unwrap_or_else(|| crate::arena::Arena::new(ring_fd()));
     OUTER.set(&mut a);
-    let r = f(&mut a);
+    let result = f(&mut a);
     OUTER.set(std::ptr::null_mut());
     SERVER.lock().unwrap_or_else(|e| e.into_inner()).ring_mem = Some(a);
-    r
+    result
 }
 
 /// The DRM device the ring is on, or -1 for the device heap.
