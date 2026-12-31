@@ -20,6 +20,9 @@ pub fn send_shader(stage: u8, code: Code) {
     if code.addr == 0 {
         return;
     }
+    if stage == 0 {
+        log(MESA_LOG_INFO, "borgvk: uploaded vertex shader (draw)".to_string());
+    }
     emit(Cmd::Shader(stage, code));
 }
 

@@ -517,6 +517,9 @@ impl crate::list::Gpu for Raw<'_> {
 
 /// The command processor's ring, made on first use; None without a CP.
 fn ring(server: &mut Server) -> Option<&mut crate::cp::Ring> {
+    if crate::hw::env_set("BORGVK_PERF") {
+        return None;
+    }
     if server.ring.is_none() {
         let ring = if server.hw {
             crate::dev::with(|dev| crate::cp::Ring::new(dev.drm_fd(), dev))
